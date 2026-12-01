@@ -121,3 +121,24 @@ jobs:
             --latest=false \
             --title "冻小梨 iOS 自签版 ${VERSION}" \
             --notes-file release_body.md
+
+      # 只保留当前最新 iOS Release 的 IPA 附件；旧 iOS Release 说明保留，旧 IPA 删除。
+      - name: Prune old IPA assets
+        if: startsWith(github.ref, 'refs/tags/ios-v')
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          CURRENT="${GITHUB_REF_NAME}"
+          gh api --paginate "repos/${{ github.repository }}/releases" \
+            --jq '.[] | select(.tag_name != "'"$CURRENT"'") | .id' |
+          while read -r rid; do
+            [ -z "$rid" ] && continue
+            gh api "repos/${{ github.repository }}/releases/$rid/assets" \
+              --jq '.[] | select(.name | endswith(".ipa")) | .id' |
+            while read -r aid; do
+              [ -z "$aid" ] && continue
+              echo "Deleting old IPA asset $aid from release $rid"
+              gh api -X DELETE "repos/${{ github.repository }}/releases/assets/$aid" || true
+            done
+          done

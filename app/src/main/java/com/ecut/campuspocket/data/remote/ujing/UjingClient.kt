@@ -101,8 +101,34 @@ data class UjingOrder(
     val createAt: String,
     val status: String,
     val statusRemark: String,
-    val remainTime: Int
-)
+    val remainTime: Int,
+    val programName: String = "",
+    val remainSeconds: Int = if (remainTime > 0) remainTime * 60 else 0,
+    val endTimeMillis: Long = 0L,
+    val fetchedAtMillis: Long = System.currentTimeMillis()
+) {
+    /** 计算在 [nowMillis] 时刻的预计剩余秒数（支持本地平滑倒计时）。 */
+    fun remainingSecondsAt(nowMillis: Long = System.currentTimeMillis()): Int {
+        if (endTimeMillis > 0L) {
+            return ((endTimeMillis - nowMillis) / 1000L).toInt().coerceAtLeast(0)
+        }
+        val baseSeconds = when {
+            remainSeconds > 0 -> remainSeconds
+            remainTime > 0 -> remainTime * 60
+            else -> 0
+        }
+        if (baseSeconds <= 0) return 0
+        val elapsedSeconds = ((nowMillis - fetchedAtMillis) / 1000L).toInt().coerceAtLeast(0)
+        return (baseSeconds - elapsedSeconds).coerceAtLeast(0)
+    }
+
+    /** 预计完成时间戳（毫秒）；无法估算时返回 0。 */
+    fun estimatedEndMillis(nowMillis: Long = System.currentTimeMillis()): Long {
+        if (endTimeMillis > 0L) return endTimeMillis
+        val remSec = remainingSecondsAt(nowMillis)
+        return if (remSec > 0) nowMillis + remSec * 1000L else 0L
+    }
+}
 
 /**
  * U净洗衣只读接口。
@@ -298,11 +324,54 @@ class UjingClient(
             }
         }
 
-    private fun parseOrder(element: com.google.gson.JsonElement): UjingOrder? {
+    /** 用订单详情补全进行中订单的剩余时间、预计结束时间与洗护程序名。 */
+    suspend fun enrichRunningOrder(order: UjingOrder, token: String): UjingOrder =
+        withContext(Dispatchers.IO) {
+            val root = get("$baseUrl/orders/${order.orderId}/detail", token)
+            val data = root.obj("data")
+            val detail = parseOrder(data) ?: return@withContext order
+            order.copy(
+                deviceTypeName = order.deviceTypeName.ifBlank { detail.deviceTypeName },
+                deviceNo = order.deviceNo.ifBlank { detail.deviceNo },
+                storeName = order.storeName.ifBlank { detail.storeName },
+                statusRemark = order.statusRemark.ifBlank { detail.statusRemark },
+                programName = order.programName.ifBlank { detail.programName },
+                remainTime = if (detail.remainTime > 0) detail.remainTime else order.remainTime,
+                remainSeconds = if (detail.remainSeconds > 0) detail.remainSeconds else order.remainSeconds,
+                endTimeMillis = if (detail.endTimeMillis > 0L) detail.endTimeMillis else order.endTimeMillis,
+                fetchedAtMillis = detail.fetchedAtMillis
+            )
+        }
+
+    internal fun parseOrder(
+        element: com.google.gson.JsonElement,
+        nowMillis: Long = System.currentTimeMillis()
+    ): UjingOrder? {
         if (!element.isJsonObject) return null
         val obj = element.asJsonObject
+        val rawSecField = listOf("remainSeconds", "leftSeconds", "remainingSeconds")
+            .firstNotNullOfOrNull { key -> obj.int(key).takeIf { it > 0 } }
+            ?: 0
+        val rawTimeField = listOf("remainTime", "leftTime", "remainingTime", "surplusTime")
+            .firstNotNullOfOrNull { key -> obj.int(key).takeIf { it > 0 } }
+            ?: 0
+        val endTimeMillis = parseEndTimeMillis(obj)
+        val remainSeconds = normalizeRemainSeconds(
+            rawSeconds = rawSecField,
+            rawRemainTime = rawTimeField,
+            endTimeMillis = endTimeMillis,
+            nowMillis = nowMillis
+        )
+        val remainMinutes = if (remainSeconds > 0) {
+            ((remainSeconds + 59) / 60).coerceAtLeast(1)
+        } else {
+            0
+        }
+        val programName = listOf("workModelName", "programName", "washModelName", "modelName")
+            .firstNotNullOfOrNull { key -> obj.str(key).takeIf { it.isNotBlank() } }
+            .orEmpty()
         return UjingOrder(
-            orderId = obj.long("orderId"),
+            orderId = obj.long("orderId").takeIf { it > 0L } ?: obj.long("id"),
             deviceTypeId = obj.int("deviceTypeId"),
             deviceTypeName = obj.str("deviceTypeName"),
             deviceNo = obj.str("deviceNo"),
@@ -310,8 +379,28 @@ class UjingClient(
             createAt = obj.str("createAt"),
             status = obj.str("status"),
             statusRemark = obj.str("statusRemark"),
-            remainTime = obj.int("remainTime")
+            remainTime = remainMinutes,
+            programName = programName,
+            remainSeconds = remainSeconds,
+            endTimeMillis = endTimeMillis,
+            fetchedAtMillis = nowMillis
         )
+    }
+
+    private fun parseEndTimeMillis(obj: JsonObject): Long {
+        val keys = listOf("expectEndTime", "estimatedEndTime", "endTime", "finishTime", "endAt")
+        for (key in keys) {
+            val rawNum = obj.long(key)
+            if (rawNum > 1_000_000_000L) {
+                return if (rawNum < 100_000_000_000L) rawNum * 1000L else rawNum
+            }
+            val rawStr = obj.str(key)
+            if (rawStr.isNotBlank()) {
+                val parsed = runCatching { java.time.Instant.parse(rawStr).toEpochMilli() }.getOrNull()
+                if (parsed != null && parsed > 0L) return parsed
+            }
+        }
+        return 0L
     }
 
     private fun get(url: String, token: String?): JsonObject =
@@ -431,9 +520,31 @@ class UjingClient(
         return if (value.isJsonArray) value.asJsonArray else JsonArray()
     }
 
-    private companion object {
-        const val APP_CODE = "BO"
-        const val APP_VERSION = "1.1.4"
-        val JSON = "application/json; charset=utf-8".toMediaType()
+    companion object {
+        private const val APP_CODE = "BO"
+        private const val APP_VERSION = "1.1.4"
+        private val JSON = "application/json; charset=utf-8".toMediaType()
+
+        /**
+         * 统一把 U净 订单剩余时间规范为秒：
+         * - 明确秒字段（remainSeconds / leftSeconds）直接按秒；
+         * - remainTime <= 240 按分钟（×60），> 240 按秒（单次洗护不超过 4 小时）；
+         * - 若剩余字段缺失但存在预计结束时间戳，用 (endTimeMillis - nowMillis) 推算。
+         */
+        internal fun normalizeRemainSeconds(
+            rawSeconds: Int,
+            rawRemainTime: Int,
+            endTimeMillis: Long,
+            nowMillis: Long
+        ): Int {
+            if (rawSeconds > 0) return rawSeconds
+            if (rawRemainTime > 0) {
+                return if (rawRemainTime > 240) rawRemainTime else rawRemainTime * 60
+            }
+            if (endTimeMillis > nowMillis) {
+                return ((endTimeMillis - nowMillis) / 1000L).toInt().coerceAtLeast(0)
+            }
+            return 0
+        }
     }
 }

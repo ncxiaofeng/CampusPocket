@@ -353,6 +353,7 @@ fun CampusPocketRoot(
                     onOpenSchedule = { openTab(Routes.SCHEDULE) },
                     onOpenChaoxing = { navController.navigate(Routes.CHAOXING) },
                     onOpenHuiLife = { navController.navigate(Routes.WATER) },
+                    onOpenUjing = { navController.navigate(Routes.LAUNDRY) },
                     vpnAuthenticated = vpnCredential != null
                 )
             }
@@ -407,7 +408,12 @@ fun CampusPocketRoot(
                         detectSessionLost = false,
                         sourceName = "教务系统",
                         rememberCasLogin = true,
-                        autoLoginMode = WebAutoLoginMode.CAS
+                        autoLoginMode = WebAutoLoginMode.CAS,
+                        onFallbackPortal = {
+                            navController.navigate(Routes.VPN_PORTAL) {
+                                popUpTo(Routes.LOGIN) { inclusive = true }
+                            }
+                        }
                     )
                 } else {
                     // 校外：教务内网地址不可达，先完成统一认证（落到 ehall）。

@@ -55,16 +55,16 @@ class CampusCardClient(
             path = "/psfw/sys/psxykapp/modules/WisCardViewController/getWisCardInformation.do",
             payload = """{"XFNY":"${YearMonth.now()}"}"""
         )
-        val infoData = info.getAsJsonObject("data")
-        val csxx = infoData.getAsJsonObject("CSXX")
+        val infoData = info.objOrNull("data")
+        val csxx = infoData?.objOrNull("CSXX")
         val csdm = csxx?.string("CSDM").orEmpty()
         val jkfs = csxx?.string("JKFS").orEmpty()
         val base = postData(
             path = "/psfw/sys/psxykapp/modules/CampusCardActionController/queryBaseInfo.do",
             payload = """{"CSDM":"$csdm","JKFS":"$jkfs"}"""
         )
-        val baseData = base.getAsJsonObject("data")
-        val month = infoData.getAsJsonObject("MONTHBILL")
+        val baseData = base.objOrNull("data")
+        val month = infoData?.objOrNull("MONTHBILL")
         CampusCardOverview(
             balance = baseData?.double("BALANCE") ?: 0.0,
             cardState = baseData?.string("CARD_STATE").orEmpty(),
@@ -85,9 +85,10 @@ class CampusCardClient(
                 path = "/psfw/sys/psxykapp/modules/WisCardViewController/getWisCardBill.do",
                 payload = payload
             )
-            val data = root.getAsJsonObject("data")
-            val items = data?.getAsJsonArray("BILL_ARRAY")?.mapNotNull { element ->
-                val item = element.asJsonObject
+            val data = root.objOrNull("data")
+            val items = data?.arrOrNull("BILL_ARRAY")?.mapNotNull { element ->
+                val item = element.takeIf { it.isJsonObject }?.asJsonObject
+                    ?: return@mapNotNull null
                 val amount = item.double("JE")
                 CampusCardBill(
                     time = item.string("SJ"),
@@ -98,7 +99,7 @@ class CampusCardClient(
                     typeCode = item.string("LXDM")
                 )
             }.orEmpty()
-            val total = data?.getAsJsonObject("COUNT")?.int("COUNT") ?: items.size
+            val total = data?.objOrNull("COUNT")?.int("COUNT") ?: items.size
             CampusCardBillPage(items = items, total = total)
         }
 
@@ -210,21 +211,32 @@ class CampusCardClient(
         val status: Int
     )
 
+    private fun JsonObject.objOrNull(key: String): JsonObject? {
+        val value = get(key) ?: return null
+        return if (value.isJsonObject) value.asJsonObject else null
+    }
+
+    private fun JsonObject.arrOrNull(key: String): com.google.gson.JsonArray? {
+        val value = get(key) ?: return null
+        return if (value.isJsonArray) value.asJsonArray else null
+    }
+
     private fun JsonObject.string(key: String): String {
         val value = get(key) ?: return ""
-        return if (value.isJsonNull) "" else value.asString
+        if (value.isJsonNull || !value.isJsonPrimitive) return ""
+        return runCatching { value.asString }.getOrDefault("")
     }
 
     private fun JsonObject.double(key: String): Double {
         val value = get(key) ?: return 0.0
-        if (value.isJsonNull) return 0.0
+        if (value.isJsonNull || !value.isJsonPrimitive) return 0.0
         return runCatching { value.asDouble }
             .getOrElse { value.asString.toDoubleOrNull() ?: 0.0 }
     }
 
     private fun JsonObject.int(key: String): Int {
         val value = get(key) ?: return 0
-        if (value.isJsonNull) return 0
+        if (value.isJsonNull || !value.isJsonPrimitive) return 0
         return runCatching { value.asInt }
             .getOrElse { value.asString.toIntOrNull() ?: 0 }
     }

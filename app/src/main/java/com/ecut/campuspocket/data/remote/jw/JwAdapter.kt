@@ -211,9 +211,9 @@ class JwAdapter(
             .build()
         val json = postForm(SCHEDULE_API, body, SCHEDULE_PAGE)
         val root = parseObject(json)
-        val kbList = root.getAsJsonArray("kbList") ?: JsonArray()
+        val kbList = root.arrOrNull("kbList") ?: JsonArray()
         val courses = kbList.mapNotNull { element ->
-            val item = element.asJsonObject
+            val item = element.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
             toCourse(item)
         }
         JwScheduleResult(xnm = xnm, xqm = xqm, courses = courses)
@@ -240,9 +240,9 @@ class JwAdapter(
             .build()
         val json = postForm(GRADE_API, body, GRADE_PAGE)
         val root = parseObject(json)
-        val items = root.getAsJsonArray("items") ?: JsonArray()
+        val items = root.arrOrNull("items") ?: JsonArray()
         items.mapNotNull { element ->
-            val item = element.asJsonObject
+            val item = element.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
             toGrade(item)
         }
     }
@@ -271,10 +271,11 @@ class JwAdapter(
             .build()
         val json = postForm(EXAM_API, body, EXAM_PAGE)
         val root = parseObject(json)
-        val items = root.getAsJsonArray("items") ?: JsonArray()
+        val items = root.arrOrNull("items") ?: JsonArray()
         val term = termLabel(xnm, xqm)
         items.mapNotNull { element ->
-            toExam(element.asJsonObject, term)
+            val item = element.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+            toExam(item, term)
         }
     }
 
@@ -313,9 +314,9 @@ class JwAdapter(
         val path = "$CLASSROOM_BUILDING_API?xqh_id=$campusId&xnm=$xnm&xqm=$xqm&gnmkdm=N2155"
         val json = get(path)
         val root = parseObject(json)
-        val list = root.getAsJsonArray("lhList") ?: JsonArray()
+        val list = root.arrOrNull("lhList") ?: JsonArray()
         val buildings = list.mapNotNull { element ->
-            val item = element.asJsonObject
+            val item = element.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
             val id = item.string("JXLDM")
             val name = item.string("JXLMC")
             if (id.isBlank() && name.isBlank()) null else JwClassroomBuilding(id, name)
@@ -368,10 +369,13 @@ class JwAdapter(
                 .add("time", "0")
                 .build()
             val root = parseObject(postForm(CLASSROOM_API, body, CLASSROOM_PAGE))
-            val items = root.getAsJsonArray("items") ?: break
-            val pageItems = items.mapNotNull { element -> toClassroom(element.asJsonObject) }
+            val items = root.arrOrNull("items") ?: break
+            val pageItems = items.mapNotNull { element ->
+                val item = element.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+                toClassroom(item)
+            }
             result += pageItems
-            root.get("totalResult")?.takeIf { !it.isJsonNull }?.asString?.toIntOrNull()?.let {
+            root.string("totalResult").toIntOrNull()?.let {
                 total = it
             }
             if (items.size() < CLASSROOM_PAGE_SIZE || pageItems.isEmpty()) break
@@ -410,8 +414,15 @@ class JwAdapter(
                 SessionExpiredException("教务会话已失效")
             }
         }
-        val array = parseArray(json)
-        array.mapNotNull { element -> toNotice(element.asJsonObject) }
+        val array = if (first == '[') {
+            parseArray(json)
+        } else {
+            parseObject(json).arrOrNull("items") ?: JsonArray()
+        }
+        array.mapNotNull { element ->
+            val item = element.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+            toNotice(item)
+        }
     }
 
     /**
@@ -433,7 +444,9 @@ class JwAdapter(
         var lastError: IOException? = null
         for (base in baseCandidates()) {
             try {
-                val first = getRaw(base.url + path, base.url)
+                val first = executeWithResetRetry { forceClose ->
+                    getRaw(base.url + path, base.url, forceClose)
+                }
                 if (!first.sessionExpired) {
                     preferredBaseUrl = base.url
                     return first.body
@@ -443,7 +456,9 @@ class JwAdapter(
 
                 // 校内直连时可以用 CASTGC 自动续会话；代理模式不在这里处理。
                 if (!base.isProxy && bootstrapDirectSession(base.url)) {
-                    val second = getRaw(base.url + path, base.url)
+                    val second = executeWithResetRetry { forceClose ->
+                        getRaw(base.url + path, base.url, forceClose)
+                    }
                     if (!second.sessionExpired) {
                         preferredBaseUrl = base.url
                         return second.body
@@ -451,12 +466,15 @@ class JwAdapter(
                     lastError = SessionExpiredException(
                         second.detail ?: first.detail ?: "教务会话已失效"
                     )
+                    // 校内直连是会话问题而非网络问题时，不继续回退到代理，避免报错变成“代理过期”。
+                    break
                 } else {
                     lastError = SessionExpiredException(
                         listOfNotNull(first.detail, lastBootstrapDiagnostic)
                             .joinToString("；")
                             .ifBlank { "教务会话已失效" }
                     )
+                    if (!base.isProxy) break
                 }
             } catch (error: IOException) {
                 lastError = error
@@ -466,21 +484,24 @@ class JwAdapter(
         throw terminalError(proxyAttempted, lastError)
     }
 
-    private suspend fun getRaw(url: String, base: String): RawResponse {
-        val request = Request.Builder()
+    private suspend fun getRaw(url: String, base: String, forceClose: Boolean = false): RawResponse {
+        val builder = Request.Builder()
             .url(url)
             .header("User-Agent", CampusEndpoints.DESKTOP_USER_AGENT)
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             .header("Referer", base + "/jwglxt/xtgl/index_initMenu.html?jsdm=xs")
             .get()
-            .build()
+        if (forceClose) builder.header("Connection", "close")
+        val request = builder.build()
         return try {
             client.newCall(request).execute().use { response ->
                 Log.d(
                     "JwDiag",
                     "GET ${request.url} code=${response.code} redirect=${response.isRedirect}"
                 )
-                if (response.isRedirect) return RawResponse("", true)
+                if (response.isRedirect || response.code == 401 || response.code == 403) {
+                    return RawResponse("", true, "教务返回 HTTP ${response.code}")
+                }
                 if (!response.isSuccessful) {
                     throw IOException("教务系统返回 ${response.code}")
                 }
@@ -517,7 +538,9 @@ class JwAdapter(
         var lastError: IOException? = null
         for (base in baseCandidates()) {
             try {
-                val first = postRaw(base.url, path, body, refererPath)
+                val first = executeWithResetRetry { forceClose ->
+                    postRaw(base.url, path, body, refererPath, forceClose)
+                }
                 if (!first.sessionExpired) {
                     preferredBaseUrl = base.url
                     return first.body
@@ -526,7 +549,9 @@ class JwAdapter(
                 if (base.isProxy) proxyAttempted = true
 
                 if (!base.isProxy && bootstrapDirectSession(base.url)) {
-                    val second = postRaw(base.url, path, body, refererPath)
+                    val second = executeWithResetRetry { forceClose ->
+                        postRaw(base.url, path, body, refererPath, forceClose)
+                    }
                     if (!second.sessionExpired) {
                         preferredBaseUrl = base.url
                         return second.body
@@ -534,12 +559,14 @@ class JwAdapter(
                     lastError = SessionExpiredException(
                         second.detail ?: first.detail ?: "教务会话已失效"
                     )
+                    break
                 } else {
                     lastError = SessionExpiredException(
                         listOfNotNull(first.detail, lastBootstrapDiagnostic)
                             .joinToString("；")
                             .ifBlank { "教务会话已失效" }
                     )
+                    if (!base.isProxy) break
                 }
             } catch (error: IOException) {
                 lastError = error
@@ -549,13 +576,24 @@ class JwAdapter(
         throw terminalError(proxyAttempted, lastError)
     }
 
+    /** 热点/校园网 NAT 下 Keep-Alive 连接偶发被 RST；遇到 SocketException 时自动改用短连接重试一次。 */
+    private suspend fun <T> executeWithResetRetry(block: suspend (forceClose: Boolean) -> T): T {
+        return try {
+            block(false)
+        } catch (error: java.net.SocketException) {
+            Log.d("JwDiag", "SocketException (${error.message}), retrying with Connection: close")
+            block(true)
+        }
+    }
+
     private suspend fun postRaw(
         base: String,
         path: String,
         body: FormBody,
-        refererPath: String
+        refererPath: String,
+        forceClose: Boolean = false
     ): RawResponse {
-        val request = Request.Builder()
+        val builder = Request.Builder()
             .url(base + path)
             .post(body)
             .header("User-Agent", CampusEndpoints.DESKTOP_USER_AGENT)
@@ -564,14 +602,17 @@ class JwAdapter(
             .header("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
             .header("Origin", base)
             .header("Referer", base + refererPath)
-            .build()
+        if (forceClose) builder.header("Connection", "close")
+        val request = builder.build()
         return try {
             client.newCall(request).execute().use { response ->
                 Log.d(
                     "JwDiag",
                     "POST ${request.url} code=${response.code} redirect=${response.isRedirect}"
                 )
-                if (response.isRedirect) return RawResponse("", true)
+                if (response.isRedirect || response.code == 401 || response.code == 403) {
+                    return RawResponse("", true, "教务返回 HTTP ${response.code}")
+                }
                 if (!response.isSuccessful) {
                     throw IOException("教务系统返回 ${response.code}")
                 }
@@ -787,9 +828,15 @@ class JwAdapter(
             .joinToString(" · ")
     }
 
+    private fun JsonObject.arrOrNull(key: String): JsonArray? {
+        val value = get(key) ?: return null
+        return if (value.isJsonArray) value.asJsonArray else null
+    }
+
     private fun JsonObject.string(key: String): String {
         val value = get(key) ?: return ""
-        return if (value.isJsonNull) "" else value.asString
+        if (value.isJsonNull || !value.isJsonPrimitive) return ""
+        return runCatching { value.asString }.getOrDefault("")
     }
 
     companion object {

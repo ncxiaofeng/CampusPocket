@@ -63,6 +63,7 @@ class ChaoxingViewModel(
                     }
                 },
                 onFailure = {
+                    lastRefreshAt = 0L
                     error = it.message ?: "学习通数据读取失败"
                     if (it is com.ecut.campuspocket.network.ChaoxingSessionExpiredException) {
                         loggedIn = false

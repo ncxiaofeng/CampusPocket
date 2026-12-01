@@ -67,8 +67,17 @@ class UjingRepository(
     suspend fun waitTime(storeId: String, deviceTypeId: Int): Int =
         client.waitTime(storeId, deviceTypeId, requireToken())
 
-    suspend fun runningOrders(): List<UjingOrder> =
-        client.runningOrders(requireToken())
+    suspend fun runningOrders(): List<UjingOrder> {
+        val token = requireToken()
+        val orders = client.runningOrders(token)
+        return orders.map { order ->
+            if (order.orderId > 0L && (order.remainSeconds <= 0 || order.programName.isBlank())) {
+                runCatching { client.enrichRunningOrder(order, token) }.getOrDefault(order)
+            } else {
+                order
+            }
+        }
+    }
 
     suspend fun historyOrders(limit: Int = 10): List<UjingOrder> =
         client.historyOrders(requireToken(), limit)

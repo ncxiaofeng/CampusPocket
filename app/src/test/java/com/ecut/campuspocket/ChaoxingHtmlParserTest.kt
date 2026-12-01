@@ -1,11 +1,13 @@
 package com.ecut.campuspocket
 
+import com.ecut.campuspocket.data.remote.chaoxing.ChaoxingClient
 import com.ecut.campuspocket.data.remote.chaoxing.ChaoxingCourse
 import com.ecut.campuspocket.data.remote.chaoxing.ChaoxingHtmlParser
 import com.ecut.campuspocket.data.remote.chaoxing.ChaoxingTerm
 import com.ecut.campuspocket.data.remote.chaoxing.ChaoxingUserAgent
 import com.ecut.campuspocket.network.CasAutoLogin
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
@@ -139,6 +141,15 @@ class ChaoxingHtmlParserTest {
             "test_salt_1234567890"
         )
         assertEquals("332420bfa8f97555aebfe376661f2a15", sign)
+    }
+
+    @Test
+    fun `Chaoxing redirect classifier distinguishes business hops from login redirects`() {
+        assertTrue(ChaoxingClient.isLoginRedirect("https://passport2.chaoxing.com/login?fid=12"))
+        assertTrue(ChaoxingClient.isLoginRedirect("https://passport2.chaoxing.com/mlogin"))
+        assertTrue(ChaoxingClient.isLoginRedirect("https://i.chaoxing.com/errorTips-403.html"))
+        assertFalse(ChaoxingClient.isLoginRedirect("https://mooc2-ans.chaoxing.com/mooc2/work/list?courseId=1"))
+        assertFalse(ChaoxingClient.isLoginRedirect("https://mooc1.chaoxing.com/work/getAllWork"))
     }
 
     @Test

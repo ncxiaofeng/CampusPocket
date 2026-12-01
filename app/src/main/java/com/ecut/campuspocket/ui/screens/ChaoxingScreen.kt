@@ -163,6 +163,17 @@ fun ChaoxingScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             if (!viewModel.loggedIn) {
+                if (viewModel.error != null) {
+                    item {
+                        AppCard(containerColor = MaterialTheme.colorScheme.errorContainer) {
+                            Text(
+                                viewModel.error.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                }
                 item { ChaoxingLoginCard(onOpenLogin) }
             } else {
                 item {

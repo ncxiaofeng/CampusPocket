@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,10 +40,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,7 +71,9 @@ import com.ecut.campuspocket.data.schedule.ScheduleDayAdjustment
 import com.ecut.campuspocket.data.remote.card.CampusCardBill
 import com.ecut.campuspocket.data.remote.card.CampusCardOverview
 import com.ecut.campuspocket.data.remote.chaoxing.ChaoxingSnapshot
+import com.ecut.campuspocket.data.remote.huilife.HuiLifeDevice
 import com.ecut.campuspocket.data.remote.huilife.HuiLifeDeviceStatus
+import com.ecut.campuspocket.data.remote.ujing.UjingOrder
 import com.ecut.campuspocket.data.repository.HuiLifeDashboard
 import com.ecut.campuspocket.data.remote.weather.WeatherClient
 import com.ecut.campuspocket.data.remote.weather.WeatherDaily
@@ -117,6 +124,47 @@ private data class TodayCourse(
     val isExam: Boolean = false
 )
 
+private data class UpcomingDayCourses(
+    val date: LocalDate,
+    val dayOffset: Int,
+    val adjustment: ScheduleDayAdjustment?,
+    val courses: List<TodayCourse>
+)
+
+private fun isCourseEnded(course: TodayCourse, now: LocalTime): Boolean =
+    runCatching { now.isAfter(LocalTime.parse(course.end)) }.getOrDefault(false)
+
+private fun buildDayItems(
+    date: LocalDate,
+    courses: List<CourseEntity>,
+    exams: List<com.ecut.campuspocket.data.local.ExamEntity>,
+    adjustmentsByDate: Map<String, ScheduleDayAdjustment>
+): List<TodayCourse> {
+    val iso = date.toString()
+    val courseItems = ScheduleAdjustments.resolveDayCourses(courses, date, adjustmentsByDate)
+        .map { it.course.toTodayCourse() }
+    val examItems = exams
+        .filter { it.examDate == iso }
+        .map { exam ->
+            TodayCourse(
+                start = exam.startClock.ifBlank { "待定" },
+                end = exam.endClock.ifBlank { "考试" },
+                name = exam.courseName,
+                room = listOf(
+                    exam.campus,
+                    exam.location,
+                    exam.seatNo.takeIf { it.isNotBlank() }?.let { "座$it" }.orEmpty()
+                )
+                    .filter { it.isNotBlank() }
+                    .joinToString(" · ")
+                    .ifBlank { "考场待定" },
+                color = Color(0xFFD93848),
+                isExam = true
+            )
+        }
+    return (courseItems + examItems).sortedBy { it.start }
+}
+
 private val coursePalette = listOf(CourseTeal, CourseBlue, CourseAmber, CourseLavender, CourseRose)
 
 @Composable
@@ -126,6 +174,7 @@ fun TodayScreen(
     onOpenSchedule: () -> Unit,
     onOpenChaoxing: () -> Unit,
     onOpenHuiLife: () -> Unit,
+    onOpenUjing: () -> Unit = {},
     modifier: Modifier = Modifier,
     vpnAuthenticated: Boolean = false,
     scheduleViewModel: ScheduleViewModel = viewModel(factory = ScheduleViewModel.Factory),
@@ -133,7 +182,8 @@ fun TodayScreen(
     campusCardViewModel: CampusCardViewModel = viewModel(factory = CampusCardViewModel.Factory),
     weatherViewModel: WeatherViewModel = viewModel(factory = WeatherViewModel.Factory),
     chaoxingViewModel: ChaoxingViewModel = viewModel(factory = ChaoxingViewModel.Factory),
-    huiLifeViewModel: HuiLifeViewModel = viewModel(factory = HuiLifeViewModel.Factory)
+    huiLifeViewModel: HuiLifeViewModel = viewModel(factory = HuiLifeViewModel.Factory),
+    ujingViewModel: UjingViewModel = viewModel(factory = UjingViewModel.Factory)
 ) {
     val today = remember { LocalDate.now() }
     val dateText = remember {
@@ -160,27 +210,33 @@ fun TodayScreen(
     val todayIso = remember(today) { today.toString() }
     val todayAdjustment = adjustmentsByDate[todayIso]
     val currentWeek = com.ecut.campuspocket.data.SemesterConfig.weekFor(today)
-    val todayItems = remember(courses, exams, adjustmentsByDate, today, todayIso) {
-        val courseItems = ScheduleAdjustments.resolveDayCourses(courses, today, adjustmentsByDate)
-            .map { it.course.toTodayCourse() }
-        val examItems = exams
-            .filter { it.examDate == todayIso }
-            .map { exam ->
-                TodayCourse(
-                    start = exam.startClock.ifBlank { "待定" },
-                    end = exam.endClock.ifBlank { "考试" },
-                    name = exam.courseName,
-                    room = listOf(exam.campus, exam.location, exam.seatNo.takeIf { it.isNotBlank() }?.let { "座$it" }.orEmpty())
-                        .filter { it.isNotBlank() }
-                        .joinToString(" · ")
-                        .ifBlank { "考场待定" },
-                    color = Color(0xFFD93848),
-                    isExam = true
-                )
-            }
-        (courseItems + examItems).sortedBy { it.start }
+    val todayCourses = remember(courses, exams, adjustmentsByDate, today) {
+        buildDayItems(today, courses, exams, adjustmentsByDate)
     }
-    val todayCourses = todayItems
+    val nowTime = remember(today) { LocalTime.now() }
+    val todayAllEnded = remember(todayCourses, nowTime) {
+        todayCourses.isNotEmpty() && todayCourses.all { isCourseEnded(it, nowTime) }
+    }
+    val upcomingPreview = remember(courses, exams, adjustmentsByDate, today, todayCourses, todayAllEnded) {
+        if (todayCourses.isNotEmpty() && !todayAllEnded) {
+            null
+        } else {
+            (1..7).firstNotNullOfOrNull { offset ->
+                val date = today.plusDays(offset.toLong())
+                val items = buildDayItems(date, courses, exams, adjustmentsByDate)
+                if (items.isNotEmpty()) {
+                    UpcomingDayCourses(
+                        date = date,
+                        dayOffset = offset,
+                        adjustment = adjustmentsByDate[date.toString()],
+                        courses = items
+                    )
+                } else {
+                    null
+                }
+            }
+        }
+    }
     val latestDay = electricityDays.lastOrNull()
     val latestBalanceDay = remember(electricityDays) {
         electricityDays.lastOrNull { it.balance != null }
@@ -224,8 +280,43 @@ fun TodayScreen(
         campusCardViewModel.ensureFresh()
         chaoxingViewModel.refresh()
         huiLifeViewModel.refresh()
+        ujingViewModel.refreshRunningOrdersSilently()
         if (electricityConfigured) {
             electricityViewModel.ensureFresh()
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val huiLifeLoggedIn = huiLifeViewModel.accountLoggedIn || huiLifeViewModel.appLoggedIn
+    val huiLifeDevices = huiLifeViewModel.allDevices
+    val ujingRunningOrders = ujingViewModel.runningOrders
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    // 首页停留在前台时，每 15 秒静默刷新一次 798 设备状态，确保首页状态实时可用。
+    LaunchedEffect(lifecycleOwner, huiLifeLoggedIn, huiLifeDevices.size) {
+        if (!huiLifeLoggedIn || huiLifeDevices.isEmpty()) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                delay(15_000L)
+                huiLifeViewModel.refreshStatuses()
+            }
+        }
+    }
+
+    // 有 U净进行中订单时，每 30 秒静默同步一次后端并每秒推进本地倒计时。
+    LaunchedEffect(lifecycleOwner, ujingRunningOrders.isNotEmpty()) {
+        if (ujingRunningOrders.isEmpty()) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var elapsed = 0
+            while (true) {
+                nowMillis = System.currentTimeMillis()
+                delay(1_000L)
+                elapsed++
+                if (elapsed >= 30) {
+                    elapsed = 0
+                    ujingViewModel.refreshRunningOrdersSilently()
+                }
+            }
         }
     }
 
@@ -259,25 +350,22 @@ fun TodayScreen(
         item { TodayHeader(greeting, dateText, networkState, vpnAuthenticated) }
 
         item {
-            TodayCoursesCard(
-                courses = todayCourses,
+            TodayScheduleWeatherCard(
+                today = today,
+                todayCourses = todayCourses,
+                todayAllEnded = todayAllEnded,
+                upcomingPreview = upcomingPreview,
                 hasAnyCourses = courses.isNotEmpty(),
                 week = currentWeek,
                 todayIndex = todayIndex,
                 todayAdjustment = todayAdjustment,
-                onClick = onOpenSchedule
-            )
-        }
-
-        item {
-            WeatherCard(
-                snapshot = weatherViewModel.snapshot,
-                isLoading = weatherViewModel.isLoading,
-                message = weatherViewModel.message,
-                courses = todayCourses,
+                weatherSnapshot = weatherViewModel.snapshot,
+                weatherLoading = weatherViewModel.isLoading,
+                weatherMessage = weatherViewModel.message,
                 selectedLocation = weatherViewModel.locationOverride,
                 onSelectLocation = { weatherViewModel.selectLocation(it) },
-                onRefresh = { weatherViewModel.refresh() }
+                onRefreshWeather = { weatherViewModel.refresh() },
+                onOpenSchedule = onOpenSchedule
             )
         }
 
@@ -294,11 +382,23 @@ fun TodayScreen(
         item {
             HuiLifeHomeCard(
                 dashboard = huiLifeViewModel.dashboard,
+                devices = huiLifeDevices,
                 statuses = huiLifeViewModel.statusById,
-                loggedIn = huiLifeViewModel.accountLoggedIn || huiLifeViewModel.appLoggedIn,
+                loggedIn = huiLifeLoggedIn,
                 loading = huiLifeViewModel.loading,
+                nowMillis = nowMillis,
                 onClick = onOpenHuiLife
             )
+        }
+
+        if (ujingRunningOrders.isNotEmpty()) {
+            item {
+                UjingRunningHomeCard(
+                    orders = ujingRunningOrders,
+                    nowMillis = nowMillis,
+                    onClick = onOpenUjing
+                )
+            }
         }
 
         if (electricityConfigured) {
@@ -382,139 +482,382 @@ private fun TodayHeader(
 }
 
 @Composable
-private fun TodayCoursesCard(
-    courses: List<TodayCourse>,
+private fun TodayScheduleWeatherCard(
+    today: LocalDate,
+    todayCourses: List<TodayCourse>,
+    todayAllEnded: Boolean,
+    upcomingPreview: UpcomingDayCourses?,
     hasAnyCourses: Boolean,
     week: Int,
     todayIndex: Int,
     todayAdjustment: ScheduleDayAdjustment?,
-    onClick: () -> Unit
+    weatherSnapshot: WeatherSnapshot?,
+    weatherLoading: Boolean,
+    weatherMessage: String?,
+    selectedLocation: WeatherLocation?,
+    onSelectLocation: (WeatherLocation?) -> Unit,
+    onRefreshWeather: () -> Unit,
+    onOpenSchedule: () -> Unit
 ) {
-    val examCount = courses.count { it.isExam }
-    val courseCount = courses.size - examCount
-    AppCard(onClick = onClick) {
+    var showLocationDialog by remember { mutableStateOf(false) }
+    val nowTime = remember(today) { LocalTime.now() }
+    val showingPreview = (todayCourses.isEmpty() || todayAllEnded) && upcomingPreview != null
+    val displayCourses = if (showingPreview) upcomingPreview!!.courses else todayCourses
+    val displayDate = if (showingPreview) upcomingPreview!!.date else today
+    val examCount = displayCourses.count { it.isExam }
+    val courseCount = displayCourses.size - examCount
+
+    val hourNow = weatherSnapshot?.let { currentHour(it) }
+    val currentTemp = weatherSnapshot?.now?.temperature ?: hourNow?.temperature
+    val currentCode = weatherSnapshot?.now?.weatherCode ?: hourNow?.weatherCode ?: 2
+    val currentDesc = weatherSnapshot?.now?.descriptionOverride?.takeIf { it.isNotBlank() }
+        ?: weatherDescription(currentCode)
+
+    AppCard {
         Column {
+            // ── 顶部：紧凑实时天气条（中国气象局实况 + Open-Meteo 逐小时） ──
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Column {
+                IconBadge(
+                    icon = weatherIcon(currentCode),
+                    color = weatherTint(currentCode),
+                    size = 40.dp
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            text = currentTemp?.let { "${it.roundToInt()}°" } ?: "--°",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (weatherSnapshot != null) currentDesc else if (weatherLoading) "获取天气…" else "天气暂不可用",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 2.dp)
+                        )
+                    }
+                    val detailLine = weatherSnapshot?.now?.let { now ->
+                        val wind = now.windText.ifBlank { "风速 ${now.windSpeed.roundToInt()} km/h" }
+                        "${weatherSnapshot.location.name} · 体感 ${now.apparentTemperature.roundToInt()}° · 湿度 ${now.humidity}% · $wind"
+                    } ?: weatherMessage ?: "南昌 · 广兰校区"
                     Text(
-                        text = if (examCount > 0) "今日课程与考试" else "今日课程",
-                        style = MaterialTheme.typography.titleMedium
+                        text = detailLine,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = buildString {
-                            append("第 $week 周 · 周${listOf("一", "二", "三", "四", "五", "六", "日")[todayIndex]}")
-                            when (todayAdjustment?.type) {
-                                ScheduleAdjustmentType.REST -> append(" · ${todayAdjustment.label.ifBlank { "放假停课" }}")
-                                ScheduleAdjustmentType.SWAP -> append(" · 调休上 ${ScheduleAdjustments.shortDateWithWeekday(todayAdjustment.sourceDate)} 课")
-                                null -> Unit
+                }
+                TextButton(
+                    onClick = { showLocationDialog = true },
+                    contentPadding = PaddingValues(horizontal = 6.dp)
+                ) { Text("位置", style = MaterialTheme.typography.labelMedium) }
+                if (weatherLoading) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                } else {
+                    IconButton(onClick = onRefreshWeather, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = "刷新天气",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            if (weatherSnapshot != null && weatherSnapshot.daily.isNotEmpty()) {
+                val todayDaily = weatherSnapshot.daily.firstOrNull { it.date == today }
+                    ?: weatherSnapshot.daily.firstOrNull()
+                val tomorrowDaily = weatherSnapshot.daily.firstOrNull { it.date == today.plusDays(1) }
+                    ?: weatherSnapshot.daily.getOrNull(1)
+                if (todayDaily != null || tomorrowDaily != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        todayDaily?.let { d ->
+                            val desc = d.descriptionOverride.ifBlank { weatherDescription(d.weatherCode) }
+                            val rain = if (d.precipitationProbabilityMax > 0) " · 降水 ${d.precipitationProbabilityMax}%" else ""
+                            WeatherSummaryPill(
+                                label = "今天",
+                                value = "${d.minTemperature.roundToInt()}° ~ ${d.maxTemperature.roundToInt()}°",
+                                detail = "$desc$rain",
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        tomorrowDaily?.let { d ->
+                            val desc = d.descriptionOverride.ifBlank { weatherDescription(d.weatherCode) }
+                            val rain = if (d.precipitationProbabilityMax > 0) " · 降水 ${d.precipitationProbabilityMax}%" else ""
+                            WeatherSummaryPill(
+                                label = "明天",
+                                value = "${d.minTemperature.roundToInt()}° ~ ${d.maxTemperature.roundToInt()}°",
+                                detail = "$desc$rain",
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            ThinDivider()
+            Spacer(Modifier.height(12.dp))
+
+            // ── 下半区：今日课程 / 课程预告（点击进课表） ──
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenSchedule)
+            ) {
+                if (todayAllEnded) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                TealPrimary.copy(alpha = 0.08f),
+                                RoundedCornerShape(10.dp)
+                            )
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        StatusDot(TealPrimary, size = 6.dp)
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            text = "今日 ${todayCourses.size} 门安排已全部结束",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TealPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "课表 ›",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+
+                val sectionTitle = when {
+                    showingPreview -> {
+                        val preview = upcomingPreview!!
+                        val dayTag = when (preview.dayOffset) {
+                            1 -> "明天"
+                            2 -> "后天"
+                            else -> "${preview.date.monthValue}月${preview.date.dayOfMonth}日"
+                        }
+                        val weekday = listOf("一", "二", "三", "四", "五", "六", "日")[preview.date.dayOfWeek.value - 1]
+                        if (examCount > 0) "后续预告 · $dayTag 周$weekday（含考试）"
+                        else "后续课程预告 · $dayTag 周$weekday"
+                    }
+                    examCount > 0 -> "今日课程与考试"
+                    else -> "今日课程"
+                }
+
+                val sectionSub = if (showingPreview) {
+                    val preview = upcomingPreview!!
+                    val previewWeek = com.ecut.campuspocket.data.SemesterConfig.weekFor(preview.date)
+                    buildString {
+                        append("第 $previewWeek 周 · ${preview.date.monthValue}月${preview.date.dayOfMonth}日")
+                        if (preview.adjustment?.type == ScheduleAdjustmentType.SWAP) {
+                            append(" · 调休上 ${ScheduleAdjustments.shortDateWithWeekday(preview.adjustment.sourceDate)} 课")
+                        }
+                    }
+                } else {
+                    buildString {
+                        append("第 $week 周 · 周${listOf("一", "二", "三", "四", "五", "六", "日")[todayIndex]}")
+                        when (todayAdjustment?.type) {
+                            ScheduleAdjustmentType.REST -> append(" · ${todayAdjustment.label.ifBlank { "放假停课" }}")
+                            ScheduleAdjustmentType.SWAP -> append(" · 调休上 ${ScheduleAdjustments.shortDateWithWeekday(todayAdjustment.sourceDate)} 课")
+                            null -> Unit
+                        }
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = sectionTitle,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = sectionSub,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (!showingPreview && todayAdjustment != null) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
                             }
+                        )
+                    }
+                    if (displayCourses.isNotEmpty()) {
+                        val badgeText = when {
+                            examCount > 0 && courseCount > 0 -> "$courseCount 课 · $examCount 考"
+                            examCount > 0 -> "$examCount 场考试"
+                            else -> "$courseCount 门"
+                        }
+                        val badgeColor = if (examCount > 0) Color(0xFFD93848) else MaterialTheme.colorScheme.primary
+                        Box(
+                            modifier = Modifier
+                                .background(
+                                    badgeColor.copy(alpha = 0.10f),
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = badgeText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = badgeColor,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    } else if (todayAdjustment?.type == ScheduleAdjustmentType.REST) {
+                        Box(
+                            modifier = Modifier
+                                .background(
+                                    CourseAmber.copy(alpha = 0.14f),
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = "放假停课",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CourseAmber,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                if (displayCourses.isEmpty()) {
+                    Text(
+                        text = if (todayAdjustment?.type == ScheduleAdjustmentType.REST) {
+                            "今日放假停课，未来 7 天暂无排课"
+                        } else if (hasAnyCourses) {
+                            "今起 7 天暂无排课，点此查看完整课表"
+                        } else {
+                            "登录教务系统并同步后，课表会显示在这里"
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (todayAdjustment != null) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                }
-                Spacer(Modifier.weight(1f))
-                if (courses.isNotEmpty()) {
-                    val badgeText = when {
-                        examCount > 0 && courseCount > 0 -> "$courseCount 课 · $examCount 考"
-                        examCount > 0 -> "$examCount 场考试"
-                        else -> "$courseCount 门"
+                    if (weatherSnapshot != null && weatherSnapshot.hourly.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        val nowHour = LocalDateTime.now().withMinute(0).withSecond(0).withNano(0)
+                        val nextHours = weatherSnapshot.hourly.filter { !it.time.isBefore(nowHour) }.take(3)
+                        if (nextHours.isNotEmpty()) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                nextHours.forEach { item ->
+                                    WeatherHourPill(item = item, modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
                     }
-                    val badgeColor = if (examCount > 0) Color(0xFFD93848) else MaterialTheme.colorScheme.primary
-                    Box(
-                        modifier = Modifier
-                            .background(
-                                badgeColor.copy(alpha = 0.10f),
-                                RoundedCornerShape(12.dp)
-                            )
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                    ) {
-                        Text(
-                            text = badgeText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = badgeColor,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                } else if (todayAdjustment?.type == ScheduleAdjustmentType.REST) {
-                    Box(
-                        modifier = Modifier
-                            .background(
-                                CourseAmber.copy(alpha = 0.14f),
-                                RoundedCornerShape(12.dp)
-                            )
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                    ) {
-                        Text(
-                            text = "放假停课",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = CourseAmber,
-                            fontWeight = FontWeight.SemiBold
+                } else {
+                    displayCourses.forEachIndexed { index, course ->
+                        if (index > 0) {
+                            ThinDivider(Modifier.padding(vertical = 9.dp))
+                        }
+                        val ended = !showingPreview && isCourseEnded(course, nowTime)
+                        val forecast = weatherSnapshot?.let {
+                            forecastForCourse(course, displayDate, it.hourly)
+                        }
+                        CourseRow(
+                            course = course,
+                            forecast = forecast,
+                            ended = ended
                         )
                     }
                 }
             }
-            Spacer(Modifier.height(16.dp))
-            if (courses.isEmpty()) {
+
+            if (weatherSnapshot != null) {
+                Spacer(Modifier.height(10.dp))
                 Text(
-                    text = if (todayAdjustment?.type == ScheduleAdjustmentType.REST) {
-                        "今日放假停课"
-                    } else {
-                        "今天暂无课程"
-                    },
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = "天气来源：${weatherSnapshot.sourceLabel} · 逐小时由 Open-Meteo 补充",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
                 )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = when {
-                        todayAdjustment?.type == ScheduleAdjustmentType.REST ->
-                            "已设置「${todayAdjustment.label.ifBlank { "节假日放假" }}」，点击可查看或管理调休"
-                        hasAnyCourses ->
-                            "今天没有排课，点此查看本周完整课表"
-                        else ->
-                            "登录教务系统并同步后，课表会显示在这里"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else {
-                courses.forEachIndexed { index, course ->
-                    if (index > 0) {
-                        ThinDivider(Modifier.padding(vertical = 10.dp))
-                    }
-                    CourseRow(course)
-                }
             }
         }
+    }
+
+    if (showLocationDialog) {
+        AlertDialog(
+            onDismissRequest = { showLocationDialog = false },
+            title = { Text("天气位置") },
+            text = {
+                Column {
+                    LocationChoice(
+                        label = "当前位置（设备定位）",
+                        selected = selectedLocation == null
+                    ) {
+                        onSelectLocation(null)
+                        showLocationDialog = false
+                    }
+                    LocationChoice(
+                        label = "南昌 · 广兰校区",
+                        selected = selectedLocation == WeatherClient.GUANGLAN
+                    ) {
+                        onSelectLocation(WeatherClient.GUANGLAN)
+                        showLocationDialog = false
+                    }
+                    LocationChoice(
+                        label = "南昌 · 青岚校区",
+                        selected = selectedLocation == WeatherClient.QINGLAN
+                    ) {
+                        onSelectLocation(WeatherClient.QINGLAN)
+                        showLocationDialog = false
+                    }
+                    LocationChoice(
+                        label = "抚州校区",
+                        selected = selectedLocation == WeatherClient.FUZHOU
+                    ) {
+                        onSelectLocation(WeatherClient.FUZHOU)
+                        showLocationDialog = false
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLocationDialog = false }) { Text("关闭") }
+            }
+        )
     }
 }
 
 @Composable
-private fun CourseRow(course: TodayCourse) {
+private fun CourseRow(
+    course: TodayCourse,
+    forecast: WeatherHourly? = null,
+    ended: Boolean = false
+) {
+    val alpha = if (ended) 0.5f else 1f
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.width(52.dp)) {
+        Column(Modifier.width(48.dp)) {
             Text(
                 text = course.start,
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurface
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha)
             )
             Text(
                 text = course.end,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha)
             )
         }
         Box(
             Modifier
                 .width(3.dp)
                 .height(34.dp)
-                .background(course.color, RoundedCornerShape(2.dp))
+                .background(course.color.copy(alpha = alpha), RoundedCornerShape(2.dp))
         )
-        Spacer(Modifier.width(12.dp))
-        Column {
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (course.isExam) {
                     Box(
@@ -533,15 +876,53 @@ private fun CourseRow(course: TodayCourse) {
                 }
                 Text(
                     text = course.name,
-                    style = MaterialTheme.typography.titleSmall
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Spacer(Modifier.height(2.dp))
             Text(
                 text = course.room,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
+        }
+        if (forecast != null) {
+            Spacer(Modifier.width(8.dp))
+            Column(horizontalAlignment = Alignment.End) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = weatherIcon(forecast.weatherCode),
+                        contentDescription = null,
+                        tint = weatherTint(forecast.weatherCode).copy(alpha = alpha),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Text(
+                        text = "${forecast.temperature.roundToInt()}°",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha)
+                    )
+                }
+                Text(
+                    text = if (forecast.precipitationProbability > 0) {
+                        "降水 ${forecast.precipitationProbability}%"
+                    } else {
+                        weatherDescription(forecast.weatherCode)
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (forecast.precipitationProbability >= 40) {
+                        WeatherRain.copy(alpha = alpha)
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha)
+                    }
+                )
+            }
         }
     }
 }
@@ -1054,26 +1435,29 @@ private fun ChaoxingHomeCard(
 @Composable
 private fun HuiLifeHomeCard(
     dashboard: HuiLifeDashboard?,
+    devices: List<HuiLifeDevice>,
     statuses: Map<String, HuiLifeDeviceStatus>,
     loggedIn: Boolean,
     loading: Boolean,
+    nowMillis: Long,
     onClick: () -> Unit
 ) {
-    val devices = dashboard?.devices.orEmpty()
     val wallet = dashboard?.wallet
     val lastBill = dashboard?.bills?.firstOrNull()
     val online = devices.count { statuses[it.id]?.label == "在线" }
     val inUse = devices.count {
         statuses[it.id]?.label == "使用中" || statuses[it.id]?.label == "启动中"
     }
-    val deviceLabel = if (statuses.isEmpty()) {
-        "已登录设备"
-    } else {
-        "在线 $online / 使用中 $inUse"
+    val deviceLabel = when {
+        devices.isEmpty() -> "暂无设备"
+        statuses.isEmpty() -> "正在查状态…"
+        else -> "在线 $online · 使用中 $inUse"
     }
     val hint = when {
-        !loggedIn -> "登录后查看钱包余额与设备"
+        !loggedIn -> "登录后查看钱包余额与设备状态"
         loading && dashboard == null -> "正在读取…"
+        devices.isNotEmpty() && statuses.isEmpty() -> "正在获取设备实时状态…"
+        devices.isNotEmpty() -> "已同步 ${devices.size} 台设备状态"
         dashboard != null -> "饮水 / 热水 / 扫码启动"
         else -> "点此登录 / 刷新"
     }
@@ -1104,8 +1488,13 @@ private fun HuiLifeHomeCard(
                     modifier = Modifier.weight(1f)
                 )
                 HomeMetric(
-                    value = if (dashboard != null) "${devices.size} 台" else "—",
+                    value = if (loggedIn && (dashboard != null || devices.isNotEmpty())) {
+                        "${devices.size} 台"
+                    } else {
+                        "—"
+                    },
                     label = deviceLabel,
+                    accent = if (online > 0) TealPrimary else null,
                     modifier = Modifier.weight(1f)
                 )
                 HomeMetric(
@@ -1114,14 +1503,75 @@ private fun HuiLifeHomeCard(
                     modifier = Modifier.weight(1f)
                 )
             }
-            if (dashboard != null) {
+            if (loggedIn && devices.isNotEmpty()) {
                 Spacer(Modifier.height(12.dp))
                 ThinDivider()
+                Spacer(Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    devices.take(4).forEach { device ->
+                        val status = statuses[device.id]
+                        val statusText = status?.label ?: "读取中"
+                        val statusColor = when (status?.label) {
+                            "在线" -> TealPrimary
+                            "使用中", "启动中" -> WarningAmber
+                            "禁用", "离线" -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        val remainHint = if (status?.isRunning == true && status.endTimeMillis > nowMillis) {
+                            val mins = (((status.endTimeMillis - nowMillis) + 59_999L) / 60_000L)
+                                .coerceAtLeast(1L)
+                            " · 约${mins}分"
+                        } else {
+                            ""
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            StatusDot(color = statusColor, size = 7.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = device.name,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .background(
+                                        color = statusColor.copy(alpha = 0.12f),
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "$statusText$remainHint",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = statusColor,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                    if (devices.size > 4) {
+                        Text(
+                            text = "还有 ${devices.size - 4} 台设备，点此查看全部",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            if (dashboard != null && lastBill != null) {
                 Spacer(Modifier.height(10.dp))
+                ThinDivider()
+                Spacer(Modifier.height(8.dp))
                 Text(
-                    text = lastBill?.let {
-                        "${homeBillTime(it.time)} · ${it.title} " + "¥%.2f".format(it.amount)
-                    } ?: "暂无消费记录，进入查看设备与账单",
+                    text = "${homeBillTime(lastBill.time)} · ${lastBill.title} " +
+                        "¥%.2f".format(lastBill.amount),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -1130,6 +1580,112 @@ private fun HuiLifeHomeCard(
             }
         }
     }
+}
+
+@Composable
+private fun UjingRunningHomeCard(
+    orders: List<UjingOrder>,
+    nowMillis: Long,
+    onClick: () -> Unit
+) {
+    AppCard(onClick = onClick) {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconBadge(text = "洗", color = CourseBlue, size = 38.dp)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("U净洗衣", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "${orders.size} 个订单正在运行",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TealPrimary
+                    )
+                }
+                Text(
+                    "查看详情 ›",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            ThinDivider()
+            Spacer(Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                orders.take(3).forEach { order ->
+                    val remSec = order.remainingSecondsAt(nowMillis)
+                    val remainText = formatUjingRemaining(remSec)
+                    val endMillis = order.estimatedEndMillis(nowMillis)
+                    val endText = if (endMillis > 0L) {
+                        "预计 ${homeClockText(endMillis)} 完成"
+                    } else {
+                        order.statusRemark.ifBlank { "运行中" }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = listOf(order.storeName, "${order.deviceTypeName}${order.deviceNo}")
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(" · ")
+                                    .ifBlank { "U净洗衣机" },
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = listOf(order.programName, endText)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(" · "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .background(
+                                    color = TealPrimary.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = remainText,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TealPrimary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal fun formatUjingRemaining(remainingSeconds: Int): String = when {
+    remainingSeconds <= 0 -> "即将完成"
+    remainingSeconds < 300 -> {
+        val m = remainingSeconds / 60
+        val s = remainingSeconds % 60
+        "剩余 %02d:%02d".format(m, s)
+    }
+    else -> "剩余 ${(remainingSeconds + 59) / 60} 分钟"
+}
+
+private fun homeClockText(timestamp: Long): String {
+    if (timestamp <= 0L) return "--:--"
+    return runCatching {
+        Instant.ofEpochMilli(timestamp)
+            .atZone(ZoneId.systemDefault())
+            .format(DateTimeFormatter.ofPattern("HH:mm"))
+    }.getOrDefault("--:--")
 }
 
 @Composable

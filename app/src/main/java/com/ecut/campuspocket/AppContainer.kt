@@ -213,8 +213,9 @@ object AppContainer {
             val direct = JwBaseUrl(CampusEndpoints.JW_BASE_URL, isProxy = false)
             val proxy = JwBaseUrl(CampusEndpoints.JW_PROXY_BASE_URL, isProxy = true)
             when {
-                // 校内只走直连：直连失败是会话问题，回退到代理只会把错误伪装成“代理过期”。
-                state is CampusNetworkState.OnCampus -> listOf(direct)
+                // 校内（含共享校园网的热点）：优先直连；若直连遇连接重置等网络故障且已有 HTTPS 代理会话，自动回退代理。
+                state is CampusNetworkState.OnCampus ->
+                    if (proxyReady) listOf(direct, proxy) else listOf(direct)
                 // 明确校外：只走代理；没有代理会话就给出可操作提示。
                 state is CampusNetworkState.OffCampus -> {
                     if (proxyReady) listOf(proxy) else throw ProxySessionRequiredException()

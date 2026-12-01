@@ -220,26 +220,56 @@ class UjingViewModel(
                 } else {
                     selectedCampus.latitude to selectedCampus.longitude
                 }
-                stores = repository.nearbyStores(queryLat, queryLng)
-                val target = selectedStore?.let { current ->
-                    stores.firstOrNull { it.id == current.id } ?: current
-                } ?: stores.firstOrNull()
-                if (target != null) {
-                    selectStore(target, refreshOrders = false)
-                } else {
-                    selectedStore = null
-                    storeInfo = null
-                    programInfo = null
-                    waitMinutes = null
-                }
-                runningOrders = repository.runningOrders()
-                val history = repository.historyOrders()
-                historyOrders = history
-                recentStores = try {
-                    repository.recentStores(history)
+                // 各自容错：附近洗衣房失败时仍然展示运行中订单与历史订单；仅会话过期才切回登录页。
+                val errors = mutableListOf<String>()
+                runningOrders = try {
+                    repository.runningOrders()
+                } catch (error: SessionExpiredException) {
+                    throw error
                 } catch (error: Exception) {
-                    message = "最近使用加载失败：${error.message}"
-                    emptyList()
+                    errors += "进行中订单：${error.message ?: "读取失败"}"
+                    runningOrders
+                }
+                val fetchedStores = try {
+                    repository.nearbyStores(queryLat, queryLng)
+                } catch (error: SessionExpiredException) {
+                    throw error
+                } catch (error: Exception) {
+                    errors += "附近洗衣房：${error.message ?: "读取失败"}"
+                    null
+                }
+                if (fetchedStores != null) {
+                    stores = fetchedStores
+                    val target = selectedStore?.let { current ->
+                        stores.firstOrNull { it.id == current.id } ?: current
+                    } ?: stores.firstOrNull()
+                    if (target != null) {
+                        selectStore(target, refreshOrders = false)
+                    } else {
+                        selectedStore = null
+                        storeInfo = null
+                        programInfo = null
+                        waitMinutes = null
+                    }
+                }
+                val history = try {
+                    repository.historyOrders()
+                } catch (error: SessionExpiredException) {
+                    throw error
+                } catch (error: Exception) {
+                    errors += "历史订单：${error.message ?: "读取失败"}"
+                    historyOrders
+                }
+                historyOrders = history
+                if (history.isNotEmpty()) {
+                    recentStores = try {
+                        repository.recentStores(history)
+                    } catch (_: Exception) {
+                        recentStores
+                    }
+                }
+                if (errors.isNotEmpty()) {
+                    message = errors.joinToString("；")
                 }
                 hasSession = true
                 needsLogin = false
@@ -251,6 +281,34 @@ class UjingViewModel(
                 message = error.message ?: "U净数据加载失败"
             } finally {
                 isBusy = false
+            }
+        }
+    }
+
+    private var runningRefreshInFlight = false
+
+    /** 仅静默刷新正在使用的订单，供首页与 U净页定时更新剩余时间。 */
+    fun refreshRunningOrdersSilently() {
+        if (runningRefreshInFlight) return
+        viewModelScope.launch {
+            runningRefreshInFlight = true
+            try {
+                val active = repository.hasSession()
+                hasSession = active
+                if (!active) {
+                    runningOrders = emptyList()
+                    return@launch
+                }
+                runningOrders = repository.runningOrders()
+                needsLogin = false
+            } catch (_: SessionExpiredException) {
+                needsLogin = true
+                hasSession = false
+                runningOrders = emptyList()
+            } catch (_: Exception) {
+                // 静默轮询不打断用户当前页面
+            } finally {
+                runningRefreshInFlight = false
             }
         }
     }

@@ -194,7 +194,34 @@ fun LoginWebViewScreen(
                 result[host] = if (existing.isNullOrBlank()) raw else "$existing; $raw"
             }
         }
+        // 超星学习通 Cookie 属于 .chaoxing.com 泛域，额外同步一份到根域 chaoxing.com，
+        // 让 OkHttp 请求 mooc2-ans / mooc1-1 等任意子域时都能正确携带会话。
+        if (target.systemId == CampusEndpoints.SYSTEM_CHAOXING) {
+            val chaoxingMerged = result
+                .filterKeys { it.endsWith(CampusEndpoints.CHAOXING_ROOT_DOMAIN, ignoreCase = true) }
+                .values
+                .filter { it.isNotBlank() }
+                .joinToString("; ")
+            if (chaoxingMerged.isNotBlank()) {
+                result[CampusEndpoints.CHAOXING_ROOT_DOMAIN] = chaoxingMerged
+            }
+        }
         return result
+    }
+
+    fun hasReadyAutoCompleteSession(cookieByHost: Map<String, String>): Boolean {
+        val allNames = cookieByHost.values.flatMap { cookieNamesOf(it) }.toSet()
+        return when {
+            target.systemId == CampusEndpoints.SYSTEM_CHAOXING ->
+                allNames.any { it == "_uid" || it == "uid" } &&
+                    allNames.any { it == "_d" || it == "vc3" || it == "uf" }
+            target.requiredPrimaryCookie != null ->
+                cookieNamesOf(cookieByHost[primaryHost].orEmpty())
+                    .contains(target.requiredPrimaryCookie)
+            target.requiredAnyCookieNames.isNotEmpty() ->
+                allNames.any { it in target.requiredAnyCookieNames }
+            else -> allNames.isNotEmpty()
+        }
     }
 
     fun completeLogin() {
@@ -222,6 +249,7 @@ fun LoginWebViewScreen(
                 allNames.any { it in setOf("castgc", "tgc", "jsessionid", "mod_auth_cas") }
         }
         if (cookieByHost.isEmpty() || !looksLoggedIn) {
+            autoCompleting = false
             statusIsError = true
             statusMessage = if (requiredPrimaryCookie != null) {
                 "尚未检测到${target.title}会话。请先完成登录并进入业务首页，再点击“完成登录”。"
@@ -472,7 +500,8 @@ fun LoginWebViewScreen(
                             val currentHost = Uri.parse(url.orEmpty()).host.orEmpty()
                             if (currentHost in target.autoCompleteHosts &&
                                 !saved &&
-                                !autoCompleting
+                                !autoCompleting &&
+                                hasReadyAutoCompleteSession(captureCookies())
                             ) {
                                 autoCompleting = true
                                 statusIsError = false

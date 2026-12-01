@@ -71,6 +71,53 @@ class WeatherClientTest {
         assertNull(alignHour("--:--"))
     }
 
+    @Test
+    fun `parses CMA official weather station view and resolves station id`() {
+        assertEquals(WeatherClient.CMA_STATION_NANCHANG, WeatherClient.resolveCmaStationId(WeatherClient.GUANGLAN))
+        assertEquals(WeatherClient.CMA_STATION_NANCHANG, WeatherClient.resolveCmaStationId(WeatherClient.QINGLAN))
+        assertEquals(WeatherClient.CMA_STATION_FUZHOU, WeatherClient.resolveCmaStationId(WeatherClient.FUZHOU))
+        assertNull(WeatherClient.resolveCmaStationId(WeatherLocation("北京", 39.9, 116.4)))
+
+        val cmaJson = """
+            {
+              "msg": "success",
+              "code": 0,
+              "data": {
+                "location": {"id": "58606", "name": "南昌"},
+                "now": {
+                  "precipitation": 0.0,
+                  "temperature": 19.7,
+                  "humidity": 68.0,
+                  "windDirection": "东北风",
+                  "windSpeed": 0.5,
+                  "windScale": "微风",
+                  "feelst": 21.2
+                },
+                "daily": [
+                  {
+                    "date": "2026/12/01",
+                    "high": 25.0,
+                    "dayText": "晴",
+                    "dayCode": 0,
+                    "low": 15.0,
+                    "nightText": "小雨",
+                    "nightCode": 7
+                  }
+                ],
+                "lastUpdate": "2026/12/01 19:15"
+              }
+            }
+        """.trimIndent()
+        val parsed = client.parseCmaView(cmaJson)
+        assertNotNull(parsed)
+        assertEquals("南昌", parsed!!.stationName)
+        assertEquals(19.7, parsed.temperature, 0.001)
+        assertEquals(21.2, parsed.apparentTemperature, 0.001)
+        assertEquals("东北风 微风", parsed.windText)
+        assertEquals(1, parsed.daily.size)
+        assertEquals("晴转小雨", parsed.daily[0].summaryText)
+    }
+
     private companion object {
         val SAMPLE = """
             {

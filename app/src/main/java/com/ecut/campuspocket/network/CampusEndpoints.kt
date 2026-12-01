@@ -60,7 +60,7 @@ object CampusEndpoints {
     /** 教务系统按桌面浏览器处理，WebView 与 OkHttp 使用同一 UA。 */
     const val DESKTOP_USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-            "(KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36 Edg/155.0.0.0"
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"
 
     /** 教务系统（正方 jwglxt），仅校内网可访问。 */
     const val JW_BASE_URL = "http://172.20.130.13"
@@ -120,7 +120,7 @@ object CampusEndpoints {
      */
     const val MOBILE_BROWSER_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
-            "(KHTML, like Gecko) Chrome/155.0.0.0 Mobile Safari/537.36"
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     /**
      * 统一身份认证登录：只拿 CASTGC，不绑定任何具体业务系统。
@@ -182,20 +182,26 @@ object CampusEndpoints {
     const val UJING_H5_LOGIN_URL = "$UJING_H5_URL#/login"
 
     /** 超星学习通：登录落到 i.chaoxing.com，接口分布在多个子域。 */
+    const val CHAOXING_ROOT_DOMAIN = "chaoxing.com"
     const val CHAOXING_HOST = "i.chaoxing.com"
     const val CHAOXING_LOGIN_URL = "https://i.chaoxing.com/base"
     const val CHAOXING_MOOC_API = "https://mooc1-api.chaoxing.com"
     const val CHAOXING_MOOC_WEB = "https://mooc1.chaoxing.com"
+    const val CHAOXING_MOOC2 = "https://mooc2-ans.chaoxing.com"
     const val CHAOXING_MOBILE_LEARN = "https://mobilelearn.chaoxing.com"
     const val CHAOXING_PASSPORT = "https://passport2.chaoxing.com"
     const val CHAOXING_NOTICE = "https://notice.chaoxing.com"
 
     val CHAOXING_HOSTS = setOf(
+        CHAOXING_ROOT_DOMAIN,
         CHAOXING_HOST,
         "passport2.chaoxing.com",
         "passport2-api.chaoxing.com",
         "mooc1.chaoxing.com",
         "mooc1-api.chaoxing.com",
+        "mooc1-1.chaoxing.com",
+        "mooc1-2.chaoxing.com",
+        "mooc2-ans.chaoxing.com",
         "mobilelearn.chaoxing.com",
         "notice.chaoxing.com"
     )
@@ -210,6 +216,7 @@ object CampusEndpoints {
             "$CHAOXING_PASSPORT/",
             "https://passport2-api.chaoxing.com/",
             "$CHAOXING_MOOC_API/",
+            "$CHAOXING_MOOC2/",
             "$CHAOXING_MOBILE_LEARN/",
             "$CHAOXING_MOOC_WEB/",
             "$CHAOXING_NOTICE/"
@@ -217,7 +224,7 @@ object CampusEndpoints {
         requiredAnyCookieNames = setOf("_uid", "_d", "uid"),
         primaryPathPrefix = null,
         autoCompleteHosts = setOf(CHAOXING_HOST),
-        preloadStoredCookies = true,
+        preloadStoredCookies = false,
         userAgent = MOBILE_BROWSER_USER_AGENT,
         httpsHosts = CHAOXING_HOSTS,
         helperText = "登录后只读取作业、考试和签到活动，不会代签、代交。"

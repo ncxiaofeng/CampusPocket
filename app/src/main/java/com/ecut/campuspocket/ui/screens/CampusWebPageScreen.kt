@@ -9,6 +9,7 @@ import android.view.View
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -110,7 +111,9 @@ fun CampusWebPageScreen(
     /** 为学习通等旧移动端页面修正异常 viewport / rem 放缩，并支持页内打开新窗口链接。 */
     mobileViewportFix: Boolean = false,
     /** 提供「清爽阅读 / 原网页」原生前端壳子切换（把页面正文/题目提取成液态玻璃卡片）。 */
-    readerModeAvailable: Boolean = false
+    readerModeAvailable: Boolean = false,
+    /** 直连内网遇连接重置（如热点共享）时的 HTTPS 零信任门户兜底入口。 */
+    onFallbackPortal: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val repo = AppContainer.authRepository
@@ -122,6 +125,8 @@ fun CampusWebPageScreen(
     var cookiesReady by remember(cookieKey) { mutableStateOf(false) }
     var isLoading by remember(cookieKey) { mutableStateOf(true) }
     var sessionLost by remember(cookieKey) { mutableStateOf(false) }
+    var networkErrorBanner by remember(cookieKey) { mutableStateOf<String?>(null) }
+    var resetRetryCount by remember(cookieKey) { mutableStateOf(0) }
     var autoLoginBanner by remember(cookieKey) { mutableStateOf<String?>(null) }
     var autoRecoveryAttempted by remember(cookieKey) { mutableStateOf(false) }
     var lastCasTicket by remember(cookieKey) { mutableStateOf<String?>(null) }
@@ -317,6 +322,41 @@ fun CampusWebPageScreen(
             }
         }
 
+        if (networkErrorBanner != null) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.errorContainer
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = networkErrorBanner.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = {
+                            networkErrorBanner = null
+                            webViewRef.value?.reload()
+                        },
+                        contentPadding = PaddingValues(horizontal = 6.dp)
+                    ) { Text("重试") }
+                    if (onFallbackPortal != null) {
+                        TextButton(
+                            onClick = onFallbackPortal,
+                            contentPadding = PaddingValues(horizontal = 6.dp)
+                        ) { Text("零信任门户") }
+                    }
+                }
+            }
+        }
+
         if (sessionLost) {
             Surface(
                 modifier = Modifier
@@ -414,6 +454,32 @@ fun CampusWebPageScreen(
 
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                 isLoading = true
+                                networkErrorBanner = null
+                            }
+
+                            override fun onReceivedError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                error: WebResourceError?
+                            ) {
+                                if (request?.isForMainFrame != true) return
+                                isLoading = false
+                                val desc = error?.description?.toString().orEmpty()
+                                val failedUrl = request.url?.toString().orEmpty()
+                                val isReset = desc.contains("ERR_CONNECTION_RESET", ignoreCase = true) ||
+                                    desc.contains("ERR_CONNECTION_ABORTED", ignoreCase = true) ||
+                                    desc.contains("ERR_EMPTY_RESPONSE", ignoreCase = true)
+                                if (isReset && resetRetryCount < 1) {
+                                    resetRetryCount++
+                                    networkErrorBanner = "连接被网络重置，正在自动重试…"
+                                    view?.postDelayed({ view.reload() }, 450)
+                                    return
+                                }
+                                networkErrorBanner = if (failedUrl.contains("172.20.130.13")) {
+                                    "内网教务连接被重置（常见于热点共享校园网），可点右侧「零信任门户」走 HTTPS 登录或切直连校园 Wi-Fi。"
+                                } else {
+                                    "网页加载失败：${desc.ifBlank { "网络错误" }}"
+                                }
                             }
 
                             override fun onPageFinished(view: WebView?, url: String?) {

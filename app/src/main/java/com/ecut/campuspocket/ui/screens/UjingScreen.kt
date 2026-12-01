@@ -36,11 +36,16 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -88,6 +93,24 @@ fun UjingScreen(
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.syncSessionOnResume()
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(lifecycleOwner, loggedIn, viewModel.runningOrders.isNotEmpty()) {
+        if (!loggedIn || viewModel.runningOrders.isEmpty()) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var elapsed = 0
+            while (true) {
+                nowMillis = System.currentTimeMillis()
+                delay(1_000L)
+                elapsed++
+                if (elapsed >= 30) {
+                    elapsed = 0
+                    viewModel.refreshRunningOrdersSilently()
+                }
+            }
+        }
     }
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -150,6 +173,7 @@ fun UjingScreen(
                 programs = viewModel.programInfo?.programs.orEmpty(),
                 waitMinutes = viewModel.waitMinutes,
                 runningOrders = viewModel.runningOrders,
+                nowMillis = nowMillis,
                 historyOrders = viewModel.historyOrders,
                 recentStores = viewModel.recentStores,
                 campuses = viewModel.campuses,
@@ -348,6 +372,7 @@ private fun UjingContent(
     programs: List<UjingProgram>,
     waitMinutes: Int?,
     runningOrders: List<UjingOrder>,
+    nowMillis: Long,
     historyOrders: List<UjingOrder>,
     recentStores: List<UjingStoreRef>,
     campuses: List<UjingCampus>,
@@ -389,6 +414,17 @@ private fun UjingContent(
                         selected = !usingDeviceLocation && campus.name == selectedCampus.name,
                         onClick = { onSelectCampus(campus) }
                     )
+                }
+            }
+        }
+
+        if (runningOrders.isNotEmpty()) {
+            item {
+                SectionHeader("正在使用（${runningOrders.size}）")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    runningOrders.forEach { order ->
+                        OrderCard(order = order, running = true, nowMillis = nowMillis)
+                    }
                 }
             }
         }
@@ -473,23 +509,12 @@ private fun UjingContent(
             }
         }
 
-        if (runningOrders.isNotEmpty()) {
-            item {
-                SectionHeader("正在使用")
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    runningOrders.forEach { order ->
-                        OrderCard(order = order, running = true)
-                    }
-                }
-            }
-        }
-
         if (historyOrders.isNotEmpty()) {
             item {
                 SectionHeader("最近订单")
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     historyOrders.take(6).forEach { order ->
-                        OrderCard(order = order, running = false)
+                        OrderCard(order = order, running = false, nowMillis = nowMillis)
                     }
                 }
             }
@@ -795,7 +820,7 @@ private fun ProgramRow(program: UjingProgram) {
 }
 
 @Composable
-private fun OrderCard(order: UjingOrder, running: Boolean) {
+private fun OrderCard(order: UjingOrder, running: Boolean, nowMillis: Long) {
     AppCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -804,22 +829,49 @@ private fun OrderCard(order: UjingOrder, running: Boolean) {
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium
                 )
+                val subtitle = if (running) {
+                    val endMillis = order.estimatedEndMillis(nowMillis)
+                    val endHint = if (endMillis > 0L) {
+                        "预计 ${UJING_CLOCK_FORMATTER.format(Instant.ofEpochMilli(endMillis))} 完成"
+                    } else {
+                        order.createAt.formatOrderTime()
+                    }
+                    listOf(order.programName, endHint)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" · ")
+                } else {
+                    listOf(order.programName, order.createAt.formatOrderTime())
+                        .filter { it.isNotBlank() }
+                        .joinToString(" · ")
+                }
                 Text(
-                    text = order.createAt.formatOrderTime(),
+                    text = subtitle,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    text = if (running) "进行中" else order.statusText(),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (running) ChartPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (running && order.remainTime > 0) {
+                if (running) {
+                    val remSec = order.remainingSecondsAt(nowMillis)
+                    Box(
+                        modifier = Modifier
+                            .background(
+                                color = ChartPrimary.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = formatUjingRemaining(remSec),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ChartPrimary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                } else {
                     Text(
-                        text = "剩余 ${order.remainTime} 分钟",
-                        style = MaterialTheme.typography.labelSmall,
+                        text = order.statusText(),
+                        style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -861,6 +913,9 @@ private fun UjingOrder.statusText(): String = when (status) {
 
 private val UJING_TIME_FORMATTER =
     DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault())
+
+private val UJING_CLOCK_FORMATTER =
+    DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault())
 
 private fun formatPrice(cents: Int): String {
     val value = cents.coerceAtLeast(0)

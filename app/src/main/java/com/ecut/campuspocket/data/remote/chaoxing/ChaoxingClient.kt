@@ -52,22 +52,26 @@ class ChaoxingClient(
     suspend fun fetchSnapshot(): ChaoxingSnapshot = withContext(Dispatchers.IO) {
         val courses = listCourses()
         val semaphore = Semaphore(4)
-        val warnings = mutableListOf<String>()
+        val warnings = java.util.Collections.synchronizedList(mutableListOf<String>())
         val pairs = coroutineScope {
             courses.map { course ->
                 async {
                     semaphore.withPermit {
-                        runCatching { fetchCourseTasks(course) }
-                            .onFailure {
-                                warnings += "${course.name}：${it.message ?: "读取失败"}"
-                            }
-                            .getOrDefault(emptyList())
+                        val result = runCatching { fetchCourseTasks(course) }
+                        result.exceptionOrNull()?.let { err ->
+                            if (err is ChaoxingSessionExpiredException) throw err
+                            warnings += "${course.name}：${err.message ?: "读取失败"}"
+                        }
+                        result.getOrDefault(emptyList())
                     }
                 }
             }.awaitAll().flatten()
         }
         val signs = runCatching { listActiveSigns(courses) }
-            .onFailure { warnings += "签到活动：${it.message ?: "读取失败"}" }
+            .onFailure { err ->
+                if (err is ChaoxingSessionExpiredException) throw err
+                warnings += "签到活动：${err.message ?: "读取失败"}"
+            }
             .getOrDefault(emptyList())
         ChaoxingSnapshot(
             courses = courses,
@@ -145,9 +149,14 @@ class ChaoxingClient(
     }
 
     private suspend fun fetchCourseTasks(course: ChaoxingCourse): List<ChaoxingTask> {
-        val work = runCatching { listWorks(course) }.getOrDefault(emptyList())
-        val exam = runCatching { listExams(course) }.getOrDefault(emptyList())
-        return work + exam
+        val workResult = runCatching { listWorks(course) }
+        workResult.exceptionOrNull()?.let { if (it is ChaoxingSessionExpiredException) throw it }
+        val examResult = runCatching { listExams(course) }
+        examResult.exceptionOrNull()?.let { if (it is ChaoxingSessionExpiredException) throw it }
+        if (workResult.isFailure && examResult.isFailure) {
+            throw workResult.exceptionOrNull() ?: examResult.exceptionOrNull()!!
+        }
+        return workResult.getOrDefault(emptyList()) + examResult.getOrDefault(emptyList())
     }
 
     suspend fun listWorks(course: ChaoxingCourse): List<ChaoxingTask> =
@@ -251,37 +260,57 @@ class ChaoxingClient(
     }
 
     private fun get(url: String, userAgent: String): String {
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", userAgent)
-            .header("Accept", "application/json,text/html,application/xhtml+xml,*/*;q=0.8")
-            .header("Accept-Language", "zh-CN,zh;q=0.9")
-            .get()
-            .build()
-        http.newCall(request).execute().use { response ->
-            if (response.code in 300..399) {
-                throw ChaoxingSessionExpiredException("学习通登录已过期，请重新登录")
+        var currentUrl = url
+        repeat(MAX_REDIRECTS + 1) {
+            val request = Request.Builder()
+                .url(currentUrl)
+                .header("User-Agent", userAgent)
+                .header("Accept", "application/json,text/html,application/xhtml+xml,*/*;q=0.8")
+                .header("Accept-Language", "zh-CN,zh;q=0.9")
+                .get()
+                .build()
+            http.newCall(request).execute().use { response ->
+                if (response.code in 300..399) {
+                    val location = response.header("Location").orEmpty()
+                    val resolved = response.request.url.resolve(location)
+                    if (location.isBlank() || resolved == null || isLoginRedirect(resolved.toString())) {
+                        throw ChaoxingSessionExpiredException("学习通登录已过期，请重新登录")
+                    }
+                    // 仅允许在超星域内跟随业务跳转（例如 mooc1-api -> mooc2-ans 或 http -> https）。
+                    if (!resolved.host.endsWith(CampusEndpoints.CHAOXING_ROOT_DOMAIN, ignoreCase = true)) {
+                        throw ChaoxingSessionExpiredException("学习通登录已过期，请重新登录")
+                    }
+                    currentUrl = resolved.toString()
+                    return@use
+                }
+                if (response.code == 401 || response.code == 403) {
+                    throw ChaoxingSessionExpiredException("学习通拒绝访问（HTTP ${response.code}），请重新登录")
+                }
+                if (!response.isSuccessful) {
+                    throw IOException("学习通返回 HTTP ${response.code}")
+                }
+                val text = response.body?.string().orEmpty()
+                if (text.contains("请重新登录") ||
+                    text.contains("passport2.chaoxing.com/login") ||
+                    text.contains("passport2.chaoxing.com/mlogin") ||
+                    text.contains("请用学习通客户端打开")
+                ) {
+                    throw ChaoxingSessionExpiredException("学习通登录已过期，请重新登录")
+                }
+                return text
             }
-            if (!response.isSuccessful) {
-                throw IOException("学习通返回 HTTP ${response.code}")
-            }
-            val text = response.body?.string().orEmpty()
-            if (text.contains("请重新登录") ||
-                text.contains("passport2.chaoxing.com/login") ||
-                text.contains("请用学习通客户端打开")
-            ) {
-                throw ChaoxingSessionExpiredException("学习通登录已过期，请重新登录")
-            }
-            return text
         }
+        throw IOException("学习通重定向次数过多")
     }
 
     private suspend fun uidOrNull(): String? {
         val hosts = listOf(
+            CampusEndpoints.CHAOXING_ROOT_DOMAIN,
             CampusEndpoints.CHAOXING_HOST,
             "passport2.chaoxing.com",
             "passport2-api.chaoxing.com",
             "mooc1-api.chaoxing.com",
+            "mooc2-ans.chaoxing.com",
             "mobilelearn.chaoxing.com"
         )
         val values = HashMap<String, String>()
@@ -318,19 +347,24 @@ class ChaoxingClient(
 
     private fun JsonObject.string(key: String): String {
         val value = get(key) ?: return ""
-        return if (value.isJsonNull) "" else value.asString
+        if (value.isJsonNull || !value.isJsonPrimitive) return ""
+        return runCatching { value.asString }.getOrDefault("")
     }
 
     private fun JsonObject.int(key: String): Int {
         val value = get(key) ?: return 0
-        if (value.isJsonNull) return 0
-        return runCatching { value.asInt }.getOrDefault(0)
+        if (value.isJsonNull || !value.isJsonPrimitive) return 0
+        return runCatching { value.asInt }.getOrElse {
+            runCatching { value.asString.toInt() }.getOrDefault(0)
+        }
     }
 
     private fun JsonObject.long(key: String): Long {
         val value = get(key) ?: return 0L
-        if (value.isJsonNull) return 0L
-        return runCatching { value.asLong }.getOrDefault(0L)
+        if (value.isJsonNull || !value.isJsonPrimitive) return 0L
+        return runCatching { value.asLong }.getOrElse {
+            runCatching { value.asString.toLong() }.getOrDefault(0L)
+        }
     }
 
     private fun JsonObject.objectOrNull(key: String): JsonObject? {
@@ -342,6 +376,15 @@ class ChaoxingClient(
     companion object {
         const val TYPE_WORK = "work"
         const val TYPE_EXAM = "exam"
+        private const val MAX_REDIRECTS = 5
+
+        internal fun isLoginRedirect(location: String): Boolean {
+            val lower = location.lowercase()
+            return lower.contains("passport2.chaoxing.com") ||
+                lower.contains("/login") ||
+                lower.contains("/mlogin") ||
+                lower.contains("errortips")
+        }
     }
 }
 

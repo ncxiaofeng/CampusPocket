@@ -64,7 +64,7 @@ class XgwxElectricityClient(
             }
             throw IOException(msg)
         }
-        val houses = root.getAsJsonArray("data") ?: JsonArray()
+        val houses = root.get("data")?.takeIf { it.isJsonArray }?.asJsonArray ?: JsonArray()
         val selection = selectMeter(houses)
             ?: throw IOException("没有找到可查询的电表")
 

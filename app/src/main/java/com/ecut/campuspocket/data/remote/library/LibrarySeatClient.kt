@@ -67,13 +67,13 @@ class LibrarySeatClient(
                         ?: "图书馆系统返回错误"
                 )
             }
-            val data = root.getAsJsonObject("data")
-            val dates = data.getAsJsonArray("date")
-                ?.mapNotNull { if (it.isJsonNull) null else it.asString }
+            val data = root.get("data")?.takeIf { it.isJsonObject }?.asJsonObject
+            val dates = data?.get("date")?.takeIf { it.isJsonArray }?.asJsonArray
+                ?.mapNotNull { if (it.isJsonNull || !it.isJsonPrimitive) null else runCatching { it.asString }.getOrNull() }
                 .orEmpty()
-            val campuses = data.getAsJsonArray("list")
+            val campuses = data?.get("list")?.takeIf { it.isJsonArray }?.asJsonArray
                 ?.mapNotNull { element ->
-                    if (element.isJsonNull) null else toArea(element.asJsonObject)
+                    if (element.isJsonObject) toArea(element.asJsonObject) else null
                 }
                 .orEmpty()
             LibrarySeatSnapshot(dates = dates, campuses = campuses)
@@ -81,9 +81,9 @@ class LibrarySeatClient(
     }
 
     private fun toArea(item: JsonObject): LibrarySeatArea {
-        val children = item.getAsJsonArray("children")
+        val children = item.get("children")?.takeIf { it.isJsonArray }?.asJsonArray
             ?.mapNotNull { element ->
-                if (element.isJsonNull) null else toArea(element.asJsonObject)
+                if (element.isJsonObject) toArea(element.asJsonObject) else null
             }
             .orEmpty()
         return LibrarySeatArea(
@@ -98,12 +98,13 @@ class LibrarySeatClient(
 
     private fun JsonObject.string(key: String): String {
         val value = get(key) ?: return ""
-        return if (value.isJsonNull) "" else value.asString
+        if (value.isJsonNull || !value.isJsonPrimitive) return ""
+        return runCatching { value.asString }.getOrDefault("")
     }
 
     private fun JsonObject.number(key: String): Int {
         val value = get(key) ?: return 0
-        if (value.isJsonNull) return 0
+        if (value.isJsonNull || !value.isJsonPrimitive) return 0
         return runCatching { value.asInt }
             .getOrElse { value.asString.toIntOrNull() ?: 0 }
     }
