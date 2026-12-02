@@ -91,10 +91,16 @@ abstract class CampusDatabase : RoomDatabase() {
 
         fun create(context: Context): CampusDatabase {
             System.loadLibrary("sqlcipher")
-            val passphrase = DatabaseKeyManager(context).getOrCreatePassphrase()
+            val appContext = context.applicationContext
+            val passphrase = DatabaseKeyManager(appContext).getOrCreatePassphrase(
+                onKeyInvalidated = {
+                    // Keystore 密钥失效时旧加密库已无法解密，同步清理旧库避免口令不匹配崩溃
+                    appContext.deleteDatabase(DB_NAME)
+                }
+            )
             val factory = SupportOpenHelperFactory(passphrase)
             return Room.databaseBuilder(
-                context.applicationContext,
+                appContext,
                 CampusDatabase::class.java,
                 DB_NAME
             )
