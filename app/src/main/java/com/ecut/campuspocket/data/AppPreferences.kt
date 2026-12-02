@@ -28,6 +28,46 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_CHAOXING_REMINDERS, true)
         set(value) = prefs.edit().putBoolean(KEY_CHAOXING_REMINDERS, value).apply()
 
+    /** 课程课前提醒开关（默认开）。 */
+    var courseReminders: Boolean
+        get() = prefs.getBoolean(KEY_COURSE_REMINDERS, true)
+        set(value) = prefs.edit().putBoolean(KEY_COURSE_REMINDERS, value).apply()
+
+    /** 课前提前提醒分钟数（默认 20 分钟）。 */
+    var courseRemindLeadMinutes: Int
+        get() = prefs.getInt(KEY_COURSE_REMIND_LEAD_MIN, 20).coerceIn(5, 60)
+        set(value) = prefs.edit().putInt(KEY_COURSE_REMIND_LEAD_MIN, value.coerceIn(5, 60)).apply()
+
+    /** 798 / U净 常用设备空闲或洗衣完成提醒开关（默认开）。 */
+    var deviceIdleReminders: Boolean
+        get() = prefs.getBoolean(KEY_DEVICE_IDLE_REMINDERS, true)
+        set(value) = prefs.edit().putBoolean(KEY_DEVICE_IDLE_REMINDERS, value).apply()
+
+    /** 宿舍电费低余额预警开关（默认开）。 */
+    var electricityLowAlertEnabled: Boolean
+        get() = prefs.getBoolean(KEY_ELECTRICITY_LOW_ALERT, true)
+        set(value) = prefs.edit().putBoolean(KEY_ELECTRICITY_LOW_ALERT, value).apply()
+
+    /** 宿舍电费预警阈值（元，默认 20 元）。 */
+    var electricityLowThresholdYuan: Float
+        get() = prefs.getFloat(KEY_ELECTRICITY_LOW_THRESHOLD, 20f).coerceIn(1f, 200f)
+        set(value) = prefs.edit().putFloat(KEY_ELECTRICITY_LOW_THRESHOLD, value.coerceIn(1f, 200f)).apply()
+
+    /** 启用多品牌实况胶囊 / 流体云 / 超级岛倒计时通知模式（默认开）。 */
+    var liveCapsuleEnabled: Boolean
+        get() = prefs.getBoolean(KEY_LIVE_CAPSULE_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_LIVE_CAPSULE_ENABLED, value).apply()
+
+    /** 上次检测时处于忙碌中的 798 设备 ID，用于仅在“忙→闲”瞬间提醒。 */
+    var lastBusyHuiLifeDeviceIds: Set<String>
+        get() = prefs.getStringSet(KEY_LAST_BUSY_HUILIFE, emptySet()).orEmpty().toSet()
+        set(value) = prefs.edit().putStringSet(KEY_LAST_BUSY_HUILIFE, value).apply()
+
+    /** 上次检测时 U净常用洗衣房是否为 0 台空闲（用于“满→空”瞬间提醒）。 */
+    var lastUjingStoreWasFull: Boolean
+        get() = prefs.getBoolean(KEY_LAST_UJING_FULL, false)
+        set(value) = prefs.edit().putBoolean(KEY_LAST_UJING_FULL, value).apply()
+
     /** 学习通稳定设备标识，用于官方 UA 与接口识别。 */
     val chaoxingUniqueId: String
         get() {
@@ -192,6 +232,14 @@ class AppPreferences(context: Context) {
         private const val KEY_AUTO_LOGIN = "auto_login"
         private const val KEY_AUTO_LOGIN_BLOCKED_UNTIL = "auto_login_blocked_until"
         private const val KEY_CHAOXING_REMINDERS = "chaoxing_reminders"
+        private const val KEY_COURSE_REMINDERS = "course_reminders"
+        private const val KEY_COURSE_REMIND_LEAD_MIN = "course_remind_lead_min"
+        private const val KEY_DEVICE_IDLE_REMINDERS = "device_idle_reminders"
+        private const val KEY_ELECTRICITY_LOW_ALERT = "electricity_low_alert"
+        private const val KEY_ELECTRICITY_LOW_THRESHOLD = "electricity_low_threshold"
+        private const val KEY_LIVE_CAPSULE_ENABLED = "live_capsule_enabled"
+        private const val KEY_LAST_BUSY_HUILIFE = "last_busy_huilife_devices"
+        private const val KEY_LAST_UJING_FULL = "last_ujing_store_full"
         private const val KEY_CHAOXING_UNIQUE_ID = "chaoxing_unique_id"
         private const val KEY_CHAOXING_TASKS_AT = "chaoxing_tasks_at"
         private const val KEY_CHAOXING_TASKS_SEEDED = "chaoxing_tasks_seeded"

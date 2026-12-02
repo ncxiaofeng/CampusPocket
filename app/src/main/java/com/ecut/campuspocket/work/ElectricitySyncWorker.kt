@@ -34,6 +34,7 @@ class ElectricitySyncWorker(
                 acKwh = sample.acKwh,
                 balance = sample.balance
             )
+            runCatching { CampusAlertWorker.checkElectricityLowAlert(applicationContext) }
             Result.success()
         } catch (_: AdapterNotConfiguredException) {
             Result.success()

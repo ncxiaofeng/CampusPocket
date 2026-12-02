@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
@@ -60,23 +61,66 @@ ThemeData buildCampusTheme(Brightness brightness) {
   );
 }
 
-/// 淡蓝 + 浅紫柔光渐变背景（深浅色独立配色）。
-class CampusBackdrop extends StatelessWidget {
+/// 动态实景天气 + 流体光斑渐变背景（支持深浅色与小/中/大雨雪分级）。
+class CampusBackdrop extends StatefulWidget {
   final Widget child;
+  final int? weatherCode;
 
-  const CampusBackdrop({super.key, required this.child});
+  const CampusBackdrop({
+    super.key,
+    required this.child,
+    this.weatherCode,
+  });
+
+  @override
+  State<CampusBackdrop> createState() => _CampusBackdropState();
+}
+
+class _CampusBackdropState extends State<CampusBackdrop>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 12),
+    );
+    if (widget.weatherCode != null) {
+      _controller.repeat();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant CampusBackdrop oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.weatherCode != null && !_controller.isAnimating) {
+      _controller.repeat();
+    } else if (widget.weatherCode == null && _controller.isAnimating) {
+      _controller.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final isDark = GlassColors.isDark(context);
-    return Container(
+    final code = widget.weatherCode;
+    final colors = _skyColorsForCode(code, isDark);
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 800),
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: isDark
-              ? const [Color(0xFF0B1320), Color(0xFF131426), Color(0xFF0C1821)]
-              : const [Color(0xFFEAF7FF), Color(0xFFF4EEFF), Color(0xFFE8F4FF)],
+          colors: colors,
         ),
       ),
       child: Stack(
@@ -111,10 +155,162 @@ class CampusBackdrop extends StatelessWidget {
                   : const Color(0x447DD3FC),
             ),
           ),
-          child,
+          if (code != null)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: AnimatedBuilder(
+                  animation: _controller,
+                  builder: (_, __) => CustomPaint(
+                    painter: _WeatherAtmospherePainter(
+                      progress: _controller.value,
+                      weatherCode: code,
+                      isDark: isDark,
+                      isNight: DateTime.now().hour < 6 || DateTime.now().hour > 18,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          widget.child,
         ],
       ),
     );
+  }
+
+  static List<Color> _skyColorsForCode(int? code, bool isDark) {
+    if (code == null) {
+      return isDark
+          ? const [Color(0xFF0B1320), Color(0xFF131426), Color(0xFF0C1821)]
+          : const [Color(0xFFEAF7FF), Color(0xFFF4EEFF), Color(0xFFE8F4FF)];
+    }
+    if (code == 0 || code == 1) {
+      return isDark
+          ? const [Color(0xFF0F2233), Color(0xFF152938), Color(0xFF131E2A)]
+          : const [Color(0xFFD8F1FF), Color(0xFFECF8FF), Color(0xFFF6F5EC)];
+    }
+    if (code >= 51 && code <= 67 || (code >= 80 && code <= 82)) {
+      return isDark
+          ? const [Color(0xFF0E1B2A), Color(0xFF132436), Color(0xFF141F2E)]
+          : const [Color(0xFFCCE0F2), Color(0xFFDFEBF6), Color(0xFFEAF0F8)];
+    }
+    if (code >= 95) {
+      return isDark
+          ? const [Color(0xFF111526), Color(0xFF181E34), Color(0xFF15192B)]
+          : const [Color(0xFFC8D6EC), Color(0xFFDCE3F3), Color(0xFFE9EAF7)];
+    }
+    if ((code >= 71 && code <= 77) || code == 85 || code == 86) {
+      return isDark
+          ? const [Color(0xFF132232), Color(0xFF1A2C3E), Color(0xFF162432)]
+          : const [Color(0xFFDCEEFF), Color(0xFFEDF6FF), Color(0xFFF6FAFF)];
+    }
+    return isDark
+        ? const [Color(0xFF141E28), Color(0xFF1A2530), Color(0xFF17202A)]
+        : const [Color(0xFFD9E6F2), Color(0xFFE8EFF6), Color(0xFFF1F4F8)];
+  }
+}
+
+class _WeatherAtmospherePainter extends CustomPainter {
+  final double progress;
+  final int weatherCode;
+  final bool isDark;
+  final bool isNight;
+
+  const _WeatherAtmospherePainter({
+    required this.progress,
+    required this.weatherCode,
+    required this.isDark,
+    required this.isNight,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final t = progress * 12.0;
+    final isRain = (weatherCode >= 51 && weatherCode <= 67) ||
+        (weatherCode >= 80 && weatherCode <= 82) ||
+        weatherCode >= 95;
+    final isSnow = (weatherCode >= 71 && weatherCode <= 77) ||
+        weatherCode == 85 ||
+        weatherCode == 86;
+
+    if (isRain) {
+      final heavy = weatherCode == 65 ||
+          weatherCode == 66 ||
+          weatherCode == 67 ||
+          weatherCode == 82 ||
+          weatherCode >= 95;
+      final light = weatherCode == 51 ||
+          weatherCode == 53 ||
+          weatherCode == 56 ||
+          weatherCode == 61 ||
+          weatherCode == 80;
+      final count = heavy ? 46 : (light ? 16 : 28);
+      final speed = heavy ? 1.45 : (light ? 0.72 : 1.05);
+      final slant = heavy ? 0.25 : (light ? 0.12 : 0.18);
+      final paint = Paint()
+        ..strokeCap = StrokeCap.round
+        ..style = PaintingStyle.stroke;
+      final baseCol = isDark ? const Color(0xFFBEE3FF) : const Color(0xFF4F8CC9);
+      for (int i = 0; i < count; i++) {
+        final h1 = _frac(math.sin(i * 12.9898 + 1.23) * 43758.5453);
+        final h2 = _frac(math.sin(i * 78.233 + 4.56) * 24634.6345);
+        final depth = 0.35 + 0.65 * _frac(math.sin(i * 39.425 + 7.89) * 19532.1);
+        final yProg = (h2 + t * (0.45 + 0.85 * depth) * speed) % 1.18 - 0.10;
+        final xPos = ((h1 + yProg * slant * 0.8) % 1.12 - 0.06) * size.width;
+        final yPos = yProg * size.height;
+        final len = (16.0 + 22.0 * depth) * (heavy ? 1.25 : (light ? 0.80 : 1.0));
+        paint
+          ..color = baseCol.withValues(alpha: (isDark ? 0.24 : 0.22) * (0.5 + 0.5 * depth))
+          ..strokeWidth = (0.75 + 0.85 * depth) * (heavy ? 1.2 : 0.9);
+        canvas.drawLine(
+          Offset(xPos, yPos),
+          Offset(xPos + len * slant, yPos + len),
+          paint,
+        );
+      }
+    } else if (isSnow) {
+      final heavy = weatherCode == 75 || weatherCode == 77 || weatherCode == 86;
+      final light = weatherCode == 71 || weatherCode == 85;
+      final count = heavy ? 42 : (light ? 16 : 28);
+      final paint = Paint()..style = PaintingStyle.fill;
+      final baseCol = isDark ? const Color(0xFFEAF6FF) : Colors.white;
+      for (int i = 0; i < count; i++) {
+        final h1 = _frac(math.sin(i * 12.9898 + 1.23) * 43758.5453);
+        final h2 = _frac(math.sin(i * 78.233 + 4.56) * 24634.6345);
+        final depth = 0.35 + 0.65 * _frac(math.sin(i * 39.425 + 7.89) * 19532.1);
+        final yProg = (h2 + t * (0.08 + 0.08 * depth)) % 1.12 - 0.06;
+        final sway = math.sin(t * 0.9 + h1 * 6.28) * size.width * 0.03;
+        paint.color = baseCol.withValues(alpha: (isDark ? 0.50 : 0.72) * (0.45 + 0.55 * depth));
+        canvas.drawCircle(
+          Offset(h1 * size.width + sway, yProg * size.height),
+          1.5 + 2.4 * depth,
+          paint,
+        );
+      }
+    } else if ((weatherCode == 0 || weatherCode == 1) && isNight) {
+      final paint = Paint()..style = PaintingStyle.fill;
+      final baseCol = isDark ? const Color(0xFFEAF4FF) : const Color(0xFF5A7FB8);
+      for (int i = 0; i < 22; i++) {
+        final h1 = _frac(math.sin(i * 12.9898 + 1.23) * 43758.5453);
+        final h2 = _frac(math.sin(i * 78.233 + 4.56) * 24634.6345);
+        final twinkle = 0.3 + 0.7 * (0.5 + 0.5 * math.sin(t * 1.4 + i * 1.7));
+        paint.color = baseCol.withValues(alpha: (isDark ? 0.55 : 0.28) * twinkle);
+        canvas.drawCircle(
+          Offset(h1 * size.width, h2 * size.height * 0.48),
+          1.4 + (i % 3) * 0.45,
+          paint,
+        );
+      }
+    }
+  }
+
+  static double _frac(double v) => v - v.floorToDouble();
+
+  @override
+  bool shouldRepaint(covariant _WeatherAtmospherePainter oldDelegate) {
+    return oldDelegate.progress != progress ||
+        oldDelegate.weatherCode != weatherCode ||
+        oldDelegate.isDark != isDark ||
+        oldDelegate.isNight != isNight;
   }
 }
 
@@ -168,27 +364,29 @@ class GlassCard extends StatelessWidget {
         borderRadius: borderRadius,
         border: Border.all(
           color: isDark
-              ? Colors.white.withValues(alpha: 0.14)
-              : Colors.white.withValues(alpha: 0.78),
-          width: 1,
+              ? Colors.white.withValues(alpha: 0.24)
+              : Colors.white.withValues(alpha: 0.88),
+          width: 1.1,
         ),
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
           colors: isDark
               ? [
-                  const Color(0xFF1E293B).withValues(alpha: 0.68),
-                  const Color(0xFF0F172A).withValues(alpha: 0.54),
+                  const Color(0xFF21373C).withValues(alpha: 0.62),
+                  const Color(0xFF132227).withValues(alpha: 0.46),
+                  const Color(0xFF192B33).withValues(alpha: 0.56),
                 ]
               : [
-                  Colors.white.withValues(alpha: 0.78),
-                  Colors.white.withValues(alpha: 0.56),
+                  Colors.white.withValues(alpha: 0.60),
+                  const Color(0xFFF3FAFF).withValues(alpha: 0.38),
+                  Colors.white.withValues(alpha: 0.52),
                 ],
         ),
         boxShadow: [
           BoxShadow(
             color: (isDark ? Colors.black : GlassColors.blueGlow)
-                .withValues(alpha: isDark ? 0.25 : 0.14),
+                .withValues(alpha: isDark ? 0.28 : 0.16),
             blurRadius: 24,
             spreadRadius: -8,
             offset: const Offset(0, 12),

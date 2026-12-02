@@ -91,9 +91,9 @@ class TodayScreen extends StatelessWidget {
         }
       },
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(
+        padding: EdgeInsets.fromLTRB(
           16,
-          12,
+          MediaQuery.paddingOf(context).top + 12,
           16,
           LiquidGlassBottomBar.contentBottomInset,
         ),
@@ -132,9 +132,9 @@ class TodayScreen extends StatelessWidget {
             todayExams,
             week,
             todayAdjustment,
+            now,
+            adjustmentsByDate,
           ),
-          const SizedBox(height: 14),
-          _buildWeatherCard(context),
           if (appState.runtimeConfig.hasElectricity) ...[
             const SizedBox(height: 14),
             _buildElectricityCard(context),
@@ -142,7 +142,7 @@ class TodayScreen extends StatelessWidget {
           const SizedBox(height: 14),
           _buildChaoxingCard(context),
           const SizedBox(height: 14),
-          _buildHuiLifeCard(context),
+          _buildDormDevicesCard(context),
           const SizedBox(height: 14),
           _buildCampusCardSummary(context),
           const SizedBox(height: 14),
@@ -228,7 +228,14 @@ class TodayScreen extends StatelessWidget {
     List<JwExam> todayExams,
     int week,
     ScheduleDayAdjustment? todayAdjustment,
+    DateTime now,
+    Map<String, ScheduleDayAdjustment> adjustmentsByDate,
   ) {
+    final snap = appState.weather;
+    final weatherNow = snap?.now;
+    final todayDaily =
+        (snap != null && snap.daily.isNotEmpty) ? snap.daily.first : null;
+
     final hasAnyToday = todayCourses.isNotEmpty || todayExams.isNotEmpty;
     final adjNote = todayAdjustment == null
         ? ''
@@ -244,21 +251,98 @@ class TodayScreen extends StatelessWidget {
             : todayCourses.isEmpty
                 ? '今天有 ${todayExams.length} 场考试$adjNote'
                 : '${todayCourses.length} 节课程 · ${todayExams.length} 场考试$adjNote';
+
+    // 若今日无课，寻找未来 7 天内最近一天的课程作为后续预告
+    DateTime? upcomingDate;
+    List<JwCourse> upcomingCourses = const [];
+    if (!hasAnyToday && appState.courses.isNotEmpty) {
+      for (int offset = 1; offset <= 7; offset++) {
+        final d = now.add(Duration(days: offset));
+        final resolved = ScheduleAdjustments.resolveDayCourses(
+          appState.courses,
+          d,
+          adjustmentsByDate,
+        ).map((r) => r.course).toList()
+          ..sort((a, b) => a.startPeriod.compareTo(b.startPeriod));
+        if (resolved.isNotEmpty) {
+          upcomingDate = d;
+          upcomingCourses = resolved;
+          break;
+        }
+      }
+    }
+
     return GlassCard(
       onTap: onOpenSchedule,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // 顶部融合天气条
           Row(
             children: [
-              IconBadge(
-                icon: Icons.calendar_today_rounded,
-                color: todayExams.isNotEmpty
-                    ? const Color(0xFFD93848)
-                    : const Color(0xFF3B82F6),
+              const IconBadge(
+                icon: Icons.wb_sunny_outlined,
+                color: Color(0xFFF59E0B),
                 size: 36,
               ),
               const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          weatherNow != null
+                              ? '${weatherNow.temperature.round()}° ${WeatherClient.description(weatherNow.weatherCode)}'
+                              : '校园天气',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                            color: GlassColors.ink(context),
+                          ),
+                        ),
+                        if (todayDaily != null) ...[
+                          const SizedBox(width: 8),
+                          Text(
+                            '${todayDaily.minTemperature.round()}°~${todayDaily.maxTemperature.round()}°',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: GlassColors.muted(context),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    Text(
+                      weatherNow != null
+                          ? '${snap?.location.name ?? '当前位置'} · 体感 ${weatherNow.apparentTemperature.round()}° · 湿度 ${weatherNow.humidity}%'
+                          : (appState.weatherError ?? '点击右上角刷新校园天气'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: GlassColors.muted(context),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                onPressed: () => appState.refreshWeather(force: true),
+                icon: const Icon(Icons.refresh_rounded, size: 19),
+                tooltip: '刷新天气',
+                visualDensity: VisualDensity.compact,
+              ),
+            ],
+          ),
+          Divider(
+            height: 20,
+            thickness: 0.7,
+            color: GlassColors.muted(context).withValues(alpha: 0.16),
+          ),
+          Row(
+            children: [
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -302,13 +386,30 @@ class TodayScreen extends StatelessWidget {
             ],
           ),
           if (!hasAnyToday) ...[
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
             Text(
               appState.courses.isEmpty
                   ? '完成统一身份认证并同步课表后，这里会自动展示今日课程与上下课时间。'
                   : '今天没有课，去图书馆或自习室看看空位吧。',
               style: TextStyle(fontSize: 13, color: GlassColors.muted(context)),
             ),
+            if (upcomingDate != null && upcomingCourses.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text(
+                '后续课程预告 · ${upcomingDate.month}/${upcomingDate.day} 周${_weekdays[upcomingDate.weekday - 1]}（${upcomingCourses.length} 节）',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: GlassColors.primary,
+                ),
+              ),
+              const SizedBox(height: 8),
+              for (final course in upcomingCourses.take(3))
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: _TodayCourseTile(course: course),
+                ),
+            ],
           ] else ...[
             const SizedBox(height: 12),
             for (final exam in todayExams)
@@ -322,93 +423,6 @@ class TodayScreen extends StatelessWidget {
                 child: _TodayCourseTile(course: course),
               ),
           ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildWeatherCard(BuildContext context) {
-    final snap = appState.weather;
-    final now = snap?.now;
-    final todayDaily =
-        (snap != null && snap.daily.isNotEmpty) ? snap.daily.first : null;
-
-    return GlassCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const IconBadge(
-                icon: Icons.wb_sunny_outlined,
-                color: Color(0xFFF59E0B),
-                size: 36,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      snap?.location.name ?? '校园天气',
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                        color: GlassColors.ink(context),
-                      ),
-                    ),
-                    Text(
-                      now != null
-                          ? '${WeatherClient.description(now.weatherCode)} · 体感 ${now.apparentTemperature.round()}° · 湿度 ${now.humidity}%'
-                          : (appState.weatherError ?? 'Open-Meteo 逐小时模型预报'),
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: GlassColors.muted(context),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              if (now != null)
-                Text(
-                  '${now.temperature.round()}°',
-                  style: TextStyle(
-                    fontSize: 28,
-                    fontWeight: FontWeight.w800,
-                    color: GlassColors.ink(context),
-                  ),
-                ),
-            ],
-          ),
-          if (todayDaily != null) ...[
-            const SizedBox(height: 10),
-            Text(
-              '今日 ${todayDaily.minTemperature.round()}° ~ ${todayDaily.maxTemperature.round()}° · 降水概率 ${todayDaily.precipitationProbabilityMax}%',
-              style: TextStyle(
-                fontSize: 12.5,
-                color: GlassColors.muted(context),
-              ),
-            ),
-          ],
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              for (final opt in const [
-                ('auto', '当前位置'),
-                ('guanglan', '广兰'),
-                ('qinglan', '青岚'),
-                ('fuzhou', '抚州'),
-              ])
-                ChoiceChip(
-                  label: Text(opt.$2, style: const TextStyle(fontSize: 12)),
-                  selected: appState.weatherLocationPref == opt.$1,
-                  onSelected: (_) => appState.setWeatherLocationPref(opt.$1),
-                  visualDensity: VisualDensity.compact,
-                ),
-            ],
-          ),
         ],
       ),
     );
@@ -525,55 +539,111 @@ class TodayScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildHuiLifeCard(BuildContext context) {
+  /// 798 与 U净洗衣合并为单张「宿舍生活设备」卡片，节省首页空间。
+  Widget _buildDormDevicesCard(BuildContext context) {
     final wallet = appState.huiLifeWallet;
     final onlineCount =
         appState.huiLifeStatuses.values.where((s) => s.canStart).length;
     return GlassCard(
-      onTap: onOpenHuiLife,
-      child: Row(
+      padding: EdgeInsets.zero,
+      child: Column(
         children: [
-          const IconBadge(
-            icon: Icons.water_drop_outlined,
-            color: Color(0xFF0EA5E9),
-            size: 38,
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '慧生活798',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                    color: GlassColors.ink(context),
+          InkWell(
+            onTap: onOpenHuiLife,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+              child: Row(
+                children: [
+                  const IconBadge(
+                    icon: Icons.water_drop_outlined,
+                    color: Color(0xFF0EA5E9),
+                    size: 36,
                   ),
-                ),
-                Text(
-                  wallet == null
-                      ? '免配置查钱包余额与设备状态'
-                      : '设备 ${appState.huiLifeDevices.length} 台 · 在线 $onlineCount 台',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: GlassColors.muted(context),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '慧生活798',
+                          style: TextStyle(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w700,
+                            color: GlassColors.ink(context),
+                          ),
+                        ),
+                        Text(
+                          wallet == null
+                              ? '登录后查看钱包余额与设备实时状态'
+                              : '设备 ${appState.huiLifeDevices.length} 台 · 空闲可用 $onlineCount 台',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: GlassColors.muted(context),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-              ],
+                  if (wallet != null)
+                    Text(
+                      '¥${wallet.balance.toStringAsFixed(2)}',
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                        color: Color(0xFF0EA5E9),
+                      ),
+                    )
+                  else
+                    const Icon(Icons.chevron_right_rounded),
+                ],
+              ),
             ),
           ),
-          if (wallet != null)
-            Text(
-              '¥${wallet.balance.toStringAsFixed(2)}',
-              style: const TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.w800,
-                color: Color(0xFF0EA5E9),
+          Divider(
+            height: 1,
+            indent: 62,
+            endIndent: 16,
+            color: GlassColors.muted(context).withValues(alpha: 0.16),
+          ),
+          InkWell(
+            onTap: onOpenUjing,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+              child: Row(
+                children: [
+                  const IconBadge(
+                    icon: Icons.local_laundry_service_rounded,
+                    color: Color(0xFF3B82F6),
+                    size: 36,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'U净洗衣',
+                          style: TextStyle(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w700,
+                            color: GlassColors.ink(context),
+                          ),
+                        ),
+                        Text(
+                          '点击查看常用洗衣房空闲台数与运行中订单',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: GlassColors.muted(context),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Icon(Icons.chevron_right_rounded),
+                ],
               ),
-            )
-          else
-            const Icon(Icons.chevron_right_rounded),
+            ),
+          ),
         ],
       ),
     );

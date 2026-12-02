@@ -15,6 +15,7 @@ import com.ecut.campuspocket.data.location.toWeatherLocation
 import com.ecut.campuspocket.data.remote.weather.WeatherClient
 import com.ecut.campuspocket.data.remote.weather.WeatherLocation
 import com.ecut.campuspocket.data.remote.weather.WeatherSnapshot
+import com.ecut.campuspocket.ui.components.WeatherAtmosphereState
 import kotlinx.coroutines.launch
 
 class WeatherViewModel(
@@ -90,6 +91,7 @@ class WeatherViewModel(
             }.fold(
                 onSuccess = { result ->
                     snapshot = result
+                    result.now?.weatherCode?.let { WeatherAtmosphereState.update(it) }
                     lastSuccessAt = System.currentTimeMillis()
                     message = null
                 },
@@ -108,6 +110,7 @@ class WeatherViewModel(
             runCatching { client.fetch(location) }.fold(
                 onSuccess = { result ->
                     snapshot = result
+                    result.now?.weatherCode?.let { WeatherAtmosphereState.update(it) }
                     lastSuccessAt = System.currentTimeMillis()
                     message = null
                 },

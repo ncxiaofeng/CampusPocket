@@ -339,10 +339,12 @@ class _ShellScreenState extends State<ShellScreen> with WidgetsBindingObserver {
         ];
 
         return CampusBackdrop(
+          weatherCode: widget.appState.weather?.now?.weatherCode,
           child: Scaffold(
             extendBody: true,
             backgroundColor: Colors.transparent,
             body: SafeArea(
+              top: _tabIndex != 0,
               bottom: false,
               child: IndexedStack(index: _tabIndex, children: pages),
             ),

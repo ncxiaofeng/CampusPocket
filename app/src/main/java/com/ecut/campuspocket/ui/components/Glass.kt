@@ -1,26 +1,20 @@
 package com.ecut.campuspocket.ui.components
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
-import com.ecut.campuspocket.ui.theme.BackdropDarkBottom
-import com.ecut.campuspocket.ui.theme.BackdropDarkMid
-import com.ecut.campuspocket.ui.theme.BackdropDarkTop
-import com.ecut.campuspocket.ui.theme.BackdropLightBottom
-import com.ecut.campuspocket.ui.theme.BackdropLightMid
-import com.ecut.campuspocket.ui.theme.BackdropLightTop
 import com.ecut.campuspocket.ui.theme.GlowBlue
-import com.ecut.campuspocket.ui.theme.GlowRose
 import com.ecut.campuspocket.ui.theme.GlowTeal
 import com.ecut.campuspocket.ui.theme.GlowViolet
 
@@ -36,72 +30,42 @@ fun isGlassDark(): Boolean = MaterialTheme.colorScheme.surface.luminance() < 0.5
  */
 @Composable
 fun GlassBackdrop(modifier: Modifier = Modifier) {
-    val dark = isGlassDark()
-    val top = if (dark) BackdropDarkTop else BackdropLightTop
-    val mid = if (dark) BackdropDarkMid else BackdropLightMid
-    val bottom = if (dark) BackdropDarkBottom else BackdropLightBottom
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(top, mid, bottom)))
-    ) {
-        Canvas(Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            val alpha = if (dark) 0.28f else 0.44f
-
-            fun glow(color: Color, cx: Float, cy: Float, radius: Float) {
-                val center = Offset(w * cx, h * cy)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(color.copy(alpha = alpha), Color.Transparent),
-                        center = center,
-                        radius = radius
-                    ),
-                    radius = radius,
-                    center = center
-                )
-            }
-
-            glow(GlowTeal, 0.12f, 0.10f, w * 0.85f)
-            glow(GlowBlue, 0.92f, 0.20f, w * 0.70f)
-            glow(GlowViolet, 0.78f, 0.72f, w * 0.90f)
-            glow(GlowRose, 0.08f, 0.86f, w * 0.65f)
-        }
-    }
+    WeatherAtmosphereBackdrop(modifier = modifier)
 }
 
-/** 玻璃卡片的底色渐变。 */
+/** 玻璃卡片的底色渐变：更通透的对角折射层，自然透出背后的动态天气氛围。 */
 @Composable
 fun glassBodyBrush(tinted: Boolean = false): Brush {
     val dark = isGlassDark()
     return if (dark) {
         Brush.linearGradient(
             listOf(
-                Color(0xFF233835).copy(alpha = 0.82f),
-                Color(0xFF111D1C).copy(alpha = 0.68f)
+                Color(0xFF21373C).copy(alpha = 0.64f),
+                Color(0xFF132227).copy(alpha = 0.48f),
+                Color(0xFF192B33).copy(alpha = 0.56f)
             )
         )
     } else if (tinted) {
         Brush.linearGradient(
             listOf(
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
-                Color.White.copy(alpha = 0.46f)
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                Color.White.copy(alpha = 0.38f),
+                Color(0xFFEAF7FF).copy(alpha = 0.48f)
             )
         )
     } else {
         Brush.linearGradient(
             listOf(
-                Color.White.copy(alpha = 0.72f),
-                Color(0xFFEFFBF8).copy(alpha = 0.46f)
+                Color.White.copy(alpha = 0.58f),
+                Color(0xFFF3FAFF).copy(alpha = 0.36f),
+                Color.White.copy(alpha = 0.50f)
             )
         )
     }
 }
 
 /**
- * 玻璃高光描边：左上偏白、右下带一点青/紫的色散，
- * 模拟液态玻璃边缘的折射色边。
+ * 液态玻璃高光描边：左上极亮镜面高光、中段柔白过渡、右下青蓝/紫罗兰色散折射边。
  */
 @Composable
 fun glassBorderBrush(): Brush {
@@ -109,52 +73,90 @@ fun glassBorderBrush(): Brush {
     return if (dark) {
         Brush.linearGradient(
             listOf(
-                Color.White.copy(alpha = 0.30f),
-                Color.White.copy(alpha = 0.08f),
-                GlowTeal.copy(alpha = 0.18f),
-                GlowViolet.copy(alpha = 0.22f)
+                Color.White.copy(alpha = 0.42f),
+                Color.White.copy(alpha = 0.12f),
+                GlowTeal.copy(alpha = 0.28f),
+                GlowBlue.copy(alpha = 0.26f),
+                Color.White.copy(alpha = 0.22f)
             )
         )
     } else {
         Brush.linearGradient(
             listOf(
-                Color.White.copy(alpha = 0.98f),
-                Color.White.copy(alpha = 0.42f),
-                GlowTeal.copy(alpha = 0.22f),
-                GlowViolet.copy(alpha = 0.24f)
+                Color.White.copy(alpha = 0.96f),
+                Color.White.copy(alpha = 0.44f),
+                GlowTeal.copy(alpha = 0.26f),
+                GlowViolet.copy(alpha = 0.24f),
+                Color.White.copy(alpha = 0.72f)
             )
         )
     }
 }
 
 /**
- * 卡片内部的顶部高光、细长的镜面反射和底部内阴影。
- * 放在内容下方、玻璃底色上方，让平面渐变也有“玻璃厚度”。
+ * 液态玻璃立体光学覆层：
+ * - 顶部柔和弧形镜面漫反射；
+ * - 整圈 0.9dp 内发光折射轮廓（Inset Specular Rim）；
+ * - 上沿主高光条 + 底部微弱厚度折射影。
  */
 @Composable
 fun GlassOverlay(modifier: Modifier = Modifier) {
     val dark = isGlassDark()
     Canvas(modifier = modifier) {
+        val cornerPx = 25.dp.toPx()
+        // 1. 顶部液态玻璃漫反射高光渐变
         drawRect(
             brush = Brush.verticalGradient(
-                0f to Color.White.copy(alpha = if (dark) 0.12f else 0.30f),
-                0.42f to Color.Transparent,
+                0f to Color.White.copy(alpha = if (dark) 0.14f else 0.36f),
+                0.28f to Color.White.copy(alpha = if (dark) 0.04f else 0.10f),
+                0.55f to Color.Transparent,
                 1f to Color.Transparent
             )
         )
-        // 一条沿上边缘的镜面高光，不横穿文字。
+        // 2. 左上角柔和曲面光斑（模拟凸面玻璃折射）
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = if (dark) 0.10f else 0.32f),
+                    Color.Transparent
+                ),
+                center = Offset(size.width * 0.18f, -size.height * 0.15f),
+                radius = size.width * 0.58f
+            ),
+            radius = size.width * 0.58f,
+            center = Offset(size.width * 0.18f, -size.height * 0.15f)
+        )
+        // 3. 内圈极细高光折射轮廓，增强玻璃厚度感
+        val inset = 1.2.dp.toPx()
+        drawRoundRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = if (dark) 0.18f else 0.62f),
+                    Color.Transparent,
+                    Color.White.copy(alpha = if (dark) 0.08f else 0.26f)
+                )
+            ),
+            topLeft = Offset(inset, inset),
+            size = Size(
+                (size.width - inset * 2f).coerceAtLeast(1f),
+                (size.height - inset * 2f).coerceAtLeast(1f)
+            ),
+            cornerRadius = CornerRadius(cornerPx, cornerPx),
+            style = Stroke(width = 0.9.dp.toPx())
+        )
+        // 4. 顶部沿边缘的锐利镜面高光线
         drawLine(
-            color = Color.White.copy(alpha = if (dark) 0.22f else 0.72f),
-            start = Offset(size.width * 0.07f, 1.6.dp.toPx()),
-            end = Offset(size.width * 0.52f, 1.6.dp.toPx()),
-            strokeWidth = 1.4.dp.toPx(),
+            color = Color.White.copy(alpha = if (dark) 0.28f else 0.85f),
+            start = Offset(size.width * 0.08f, 1.4.dp.toPx()),
+            end = Offset(size.width * 0.56f, 1.4.dp.toPx()),
+            strokeWidth = 1.3.dp.toPx(),
             cap = StrokeCap.Round
         )
-        // 底部细微的玻璃厚度。
+        // 5. 底部细微厚度暗影
         drawLine(
-            color = Color.Black.copy(alpha = if (dark) 0.24f else 0.045f),
-            start = Offset(size.width * 0.18f, size.height - 1.dp.toPx()),
-            end = Offset(size.width * 0.94f, size.height - 1.dp.toPx()),
+            color = Color.Black.copy(alpha = if (dark) 0.26f else 0.055f),
+            start = Offset(size.width * 0.16f, size.height - 1.dp.toPx()),
+            end = Offset(size.width * 0.92f, size.height - 1.dp.toPx()),
             strokeWidth = 1.dp.toPx(),
             cap = StrokeCap.Round
         )

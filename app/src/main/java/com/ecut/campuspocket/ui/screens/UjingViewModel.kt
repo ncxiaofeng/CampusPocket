@@ -79,6 +79,13 @@ class UjingViewModel(
     var recentStores by mutableStateOf<List<UjingStoreRef>>(emptyList())
         private set
 
+    /** 首页卡片展示用的常用洗衣房实时空闲状态（优先取最近使用楼栋，否则取附近最近一家）。 */
+    val homeStoreInfo: UjingStoreInfo?
+        get() = storeInfo
+
+    val homeWaitMinutes: Int?
+        get() = waitMinutes
+
     init {
         viewModelScope.launch {
             hasSession = repository.hasSession()
@@ -286,6 +293,7 @@ class UjingViewModel(
     }
 
     private var runningRefreshInFlight = false
+    private var lastHomeStoreRefreshAt = 0L
 
     /** 仅静默刷新正在使用的订单，供首页与 U净页定时更新剩余时间。 */
     fun refreshRunningOrdersSilently() {
@@ -307,6 +315,88 @@ class UjingViewModel(
                 runningOrders = emptyList()
             } catch (_: Exception) {
                 // 静默轮询不打断用户当前页面
+            } finally {
+                runningRefreshInFlight = false
+            }
+        }
+    }
+
+    /**
+     * 首页宿舍生活卡片专用：静默同步 U净 进行中订单 + 常用洗衣房设备空闲状态。
+     * 优先使用用户历史订单反查到的“最近使用”楼栋（如 16栋-1），无历史时回退当前位置/校区最近一家。
+     */
+    fun refreshHomeSummarySilently(forceStore: Boolean = false) {
+        if (runningRefreshInFlight) return
+        viewModelScope.launch {
+            runningRefreshInFlight = true
+            try {
+                val active = repository.hasSession()
+                hasSession = active
+                if (!active) {
+                    runningOrders = emptyList()
+                    return@launch
+                }
+                runningOrders = runCatching { repository.runningOrders() }
+                    .onFailure { if (it is SessionExpiredException) throw it }
+                    .getOrDefault(runningOrders)
+                needsLogin = false
+
+                val now = System.currentTimeMillis()
+                if (!forceStore && storeInfo != null && now - lastHomeStoreRefreshAt < 45_000L) {
+                    return@launch
+                }
+
+                var targetStoreId = recentStores.firstOrNull()?.storeId ?: selectedStore?.id
+                if (targetStoreId.isNullOrBlank()) {
+                    val history = runCatching { repository.historyOrders(limit = 5) }
+                        .onFailure { if (it is SessionExpiredException) throw it }
+                        .getOrDefault(emptyList())
+                    if (history.isNotEmpty()) {
+                        historyOrders = history
+                        val refs = runCatching { repository.recentStores(history) }.getOrDefault(emptyList())
+                        if (refs.isNotEmpty()) {
+                            recentStores = refs
+                            targetStoreId = refs.first().storeId
+                        }
+                    }
+                }
+                if (targetStoreId.isNullOrBlank()) {
+                    val loc = if (locationProvider.hasPermission()) {
+                        locationProvider.currentLocation(maxAgeMs = 120_000L, maxAcceptableAccuracyMeters = 120f)
+                    } else null
+                    val (lat, lng) = if (loc != null) {
+                        CoordinateConverter.wgs84ToGcj02(loc.latitude, loc.longitude)
+                    } else {
+                        selectedCampus.latitude to selectedCampus.longitude
+                    }
+                    val near = runCatching { repository.nearbyStores(lat, lng) }.getOrDefault(emptyList())
+                    if (near.isNotEmpty()) {
+                        stores = near
+                        targetStoreId = near.first().id
+                    }
+                }
+                if (!targetStoreId.isNullOrBlank()) {
+                    val info = runCatching { repository.storeInfo(targetStoreId) }
+                        .onFailure { if (it is SessionExpiredException) throw it }
+                        .getOrNull()
+                    if (info != null) {
+                        storeInfo = info
+                        lastHomeStoreRefreshAt = now
+                        val primaryTag = info.devices.firstOrNull { it.deviceTypeId == 2 }
+                            ?: info.devices.firstOrNull()
+                        if (primaryTag != null) {
+                            waitMinutes = runCatching {
+                                repository.waitTime(targetStoreId, primaryTag.deviceTypeId)
+                            }.getOrNull()
+                        }
+                    }
+                }
+            } catch (_: SessionExpiredException) {
+                needsLogin = true
+                hasSession = false
+                runningOrders = emptyList()
+            } catch (_: Exception) {
+                // 首页静默刷新不弹错误打断用户
             } finally {
                 runningRefreshInFlight = false
             }

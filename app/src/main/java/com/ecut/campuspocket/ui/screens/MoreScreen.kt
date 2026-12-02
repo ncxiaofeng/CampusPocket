@@ -1,16 +1,24 @@
 package com.ecut.campuspocket.ui.screens
 
+import android.Manifest
+import android.os.Build
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,11 +29,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -33,9 +51,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ecut.campuspocket.AppContainer
 import com.ecut.campuspocket.BuildConfig
+import com.ecut.campuspocket.data.notifications.ReminderNotifier
 import com.ecut.campuspocket.navigation.Routes
 import com.ecut.campuspocket.network.AtrustClient
+import com.ecut.campuspocket.work.CampusAlertWorker
 import com.ecut.campuspocket.ui.components.AppCard
 import com.ecut.campuspocket.ui.components.IconBadge
 import com.ecut.campuspocket.ui.components.SectionHeader
@@ -70,6 +91,7 @@ fun MoreScreen(
 ) {
     val context = LocalContext.current
     val atrustPackage = remember { AtrustClient.installedPackage(context) }
+    var showAlertSettings by remember { mutableStateOf(false) }
     val groups = listOf(
         "账号与同步" to listOf(
             MoreItem(
@@ -138,6 +160,13 @@ fun MoreScreen(
         ),
         "其他" to listOf(
             MoreItem(
+                "醒",
+                TealPrimary,
+                "通知与实况胶囊",
+                "课程提醒 · 设备空闲 · 电费预警 · 流体云/超级岛适配",
+                "设置"
+            ) { showAlertSettings = true },
+            MoreItem(
                 "配",
                 WarningAmber,
                 "高级配置",
@@ -155,14 +184,17 @@ fun MoreScreen(
         )
     )
 
+    val statusBarTop = androidx.compose.foundation.layout.WindowInsets.statusBars
+        .asPaddingValues()
+        .calculateTopPadding()
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(Color.Transparent),
         contentPadding = PaddingValues(
             start = 20.dp,
             end = 20.dp,
-            top = 18.dp,
+            top = statusBarTop + 18.dp,
             bottom = 28.dp + liquidGlassBottomBarContentInset()
         ),
         verticalArrangement = Arrangement.spacedBy(18.dp)
@@ -303,6 +335,10 @@ fun MoreScreen(
             }
         }
     }
+
+    if (showAlertSettings) {
+        AlertPreferencesSheet(onDismiss = { showAlertSettings = false })
+    }
 }
 
 @Composable
@@ -320,6 +356,179 @@ private fun MoreGroup(title: String, items: List<MoreItem>) {
                 }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AlertPreferencesSheet(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val prefs = AppContainer.preferences
+    var courseOn by remember { mutableStateOf(prefs.courseReminders) }
+    var courseLead by remember { mutableIntStateOf(prefs.courseRemindLeadMinutes) }
+    var deviceIdleOn by remember { mutableStateOf(prefs.deviceIdleReminders) }
+    var elecLowOn by remember { mutableStateOf(prefs.electricityLowAlertEnabled) }
+    var elecThreshold by remember { mutableFloatStateOf(prefs.electricityLowThresholdYuan) }
+    var capsuleOn by remember { mutableStateOf(prefs.liveCapsuleEnabled) }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            ReminderNotifier.notifyTestLiveCapsule(context)
+            Toast.makeText(context, "已发送实况胶囊测试通知", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(context, "请在系统设置中开启通知权限", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "通知与实况胶囊",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+
+            // 1. 课程提醒
+            AlertSwitchRow(
+                title = "课前倒计时提醒",
+                subtitle = "提前 $courseLead 分钟推送课程与教室，自动适配调休",
+                checked = courseOn,
+                onCheckedChange = {
+                    courseOn = it
+                    prefs.courseReminders = it
+                    CampusAlertWorker.ensureScheduled(context)
+                }
+            )
+            if (courseOn) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(10, 15, 20, 30).forEach { min ->
+                        FilterChip(
+                            selected = courseLead == min,
+                            onClick = {
+                                courseLead = min
+                                prefs.courseRemindLeadMinutes = min
+                            },
+                            label = { Text("${min}分") }
+                        )
+                    }
+                }
+            }
+
+            // 2. 设备空闲提醒
+            AlertSwitchRow(
+                title = "设备空闲与取衣提醒",
+                subtitle = "798 常用设备空出、U净洗衣房有空机或洗完前提醒",
+                checked = deviceIdleOn,
+                onCheckedChange = {
+                    deviceIdleOn = it
+                    prefs.deviceIdleReminders = it
+                    CampusAlertWorker.ensureScheduled(context)
+                }
+            )
+
+            // 3. 电费预警
+            AlertSwitchRow(
+                title = "宿舍电费低余额预警",
+                subtitle = "电费余额低于 ¥${elecThreshold.toInt()} 时每日提醒一次",
+                checked = elecLowOn,
+                onCheckedChange = {
+                    elecLowOn = it
+                    prefs.electricityLowAlertEnabled = it
+                    CampusAlertWorker.ensureScheduled(context)
+                }
+            )
+            if (elecLowOn) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(10f, 20f, 30f, 50f).forEach { yuan ->
+                        FilterChip(
+                            selected = elecThreshold.toInt() == yuan.toInt(),
+                            onClick = {
+                                elecThreshold = yuan
+                                prefs.electricityLowThresholdYuan = yuan
+                            },
+                            label = { Text("¥${yuan.toInt()}") }
+                        )
+                    }
+                }
+            }
+
+            // 4. 多品牌实况胶囊
+            AlertSwitchRow(
+                title = "实况胶囊 / 流体云 / 超级岛",
+                subtitle = "写入 Android 原生实况胶囊与 HyperOS 焦点协议字段，附带实时倒计时",
+                checked = capsuleOn,
+                onCheckedChange = {
+                    capsuleOn = it
+                    prefs.liveCapsuleEnabled = it
+                }
+            )
+
+            Text(
+                text = "注：已适配 Android 15/16 原生 Live Updates 与主流国产系统实时倒计时规范；部分品牌私有岛通道需系统版本放行，未放行时自动呈现为锁屏高优倒计时卡片。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        if (ReminderNotifier.canPostNotifications(context)) {
+                            ReminderNotifier.notifyTestLiveCapsule(context)
+                            Toast.makeText(context, "已发送实况胶囊测试通知", Toast.LENGTH_SHORT).show()
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            Toast.makeText(context, "请在系统设置中开启通知权限", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("发送测试胶囊")
+                }
+                Button(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("完成")
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun AlertSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.titleSmall)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 

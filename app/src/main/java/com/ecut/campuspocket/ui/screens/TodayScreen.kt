@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -74,6 +76,7 @@ import com.ecut.campuspocket.data.remote.chaoxing.ChaoxingSnapshot
 import com.ecut.campuspocket.data.remote.huilife.HuiLifeDevice
 import com.ecut.campuspocket.data.remote.huilife.HuiLifeDeviceStatus
 import com.ecut.campuspocket.data.remote.ujing.UjingOrder
+import com.ecut.campuspocket.data.remote.ujing.UjingStoreInfo
 import com.ecut.campuspocket.data.repository.HuiLifeDashboard
 import com.ecut.campuspocket.data.remote.weather.WeatherClient
 import com.ecut.campuspocket.data.remote.weather.WeatherDaily
@@ -280,7 +283,7 @@ fun TodayScreen(
         campusCardViewModel.ensureFresh()
         chaoxingViewModel.refresh()
         huiLifeViewModel.refresh()
-        ujingViewModel.refreshRunningOrdersSilently()
+        ujingViewModel.refreshHomeSummarySilently()
         if (electricityConfigured) {
             electricityViewModel.ensureFresh()
         }
@@ -289,7 +292,10 @@ fun TodayScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val huiLifeLoggedIn = huiLifeViewModel.accountLoggedIn || huiLifeViewModel.appLoggedIn
     val huiLifeDevices = huiLifeViewModel.allDevices
+    val ujingLoggedIn = ujingViewModel.hasSession && !ujingViewModel.needsLogin
     val ujingRunningOrders = ujingViewModel.runningOrders
+    val ujingStoreInfo = ujingViewModel.homeStoreInfo
+    val ujingWaitMinutes = ujingViewModel.homeWaitMinutes
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     // 首页停留在前台时，每 15 秒静默刷新一次 798 设备状态，确保首页状态实时可用。
@@ -314,7 +320,7 @@ fun TodayScreen(
                 elapsed++
                 if (elapsed >= 30) {
                     elapsed = 0
-                    ujingViewModel.refreshRunningOrdersSilently()
+                    ujingViewModel.refreshHomeSummarySilently(forceStore = true)
                 }
             }
         }
@@ -333,16 +339,19 @@ fun TodayScreen(
     val chartLabels = chartDays.map { "${it.first.monthValue}/${it.first.dayOfMonth}" }
     val chartValues = chartDays.map { it.second?.totalKwh?.toFloat() ?: 0f }
     val hasChartData = chartValues.any { it > 0f }
+    val statusBarTop = androidx.compose.foundation.layout.WindowInsets.statusBars
+        .asPaddingValues()
+        .calculateTopPadding()
     val listBottomPadding = 28.dp + liquidGlassBottomBarContentInset()
 
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(Color.Transparent),
         contentPadding = PaddingValues(
             start = 20.dp,
             end = 20.dp,
-            top = 14.dp,
+            top = statusBarTop + 14.dp,
             bottom = listBottomPadding
         ),
         verticalArrangement = Arrangement.spacedBy(18.dp)
@@ -380,25 +389,20 @@ fun TodayScreen(
         }
 
         item {
-            HuiLifeHomeCard(
-                dashboard = huiLifeViewModel.dashboard,
-                devices = huiLifeDevices,
-                statuses = huiLifeViewModel.statusById,
-                loggedIn = huiLifeLoggedIn,
-                loading = huiLifeViewModel.loading,
+            DormDevicesHomeCard(
+                huiLifeDashboard = huiLifeViewModel.dashboard,
+                huiLifeDevices = huiLifeDevices,
+                huiLifeStatuses = huiLifeViewModel.statusById,
+                huiLifeLoggedIn = huiLifeLoggedIn,
+                huiLifeLoading = huiLifeViewModel.loading,
+                ujingLoggedIn = ujingLoggedIn,
+                ujingStoreInfo = ujingStoreInfo,
+                ujingWaitMinutes = ujingWaitMinutes,
+                ujingRunningOrders = ujingRunningOrders,
                 nowMillis = nowMillis,
-                onClick = onOpenHuiLife
+                onOpenHuiLife = onOpenHuiLife,
+                onOpenUjing = onOpenUjing
             )
-        }
-
-        if (ujingRunningOrders.isNotEmpty()) {
-            item {
-                UjingRunningHomeCard(
-                    orders = ujingRunningOrders,
-                    nowMillis = nowMillis,
-                    onClick = onOpenUjing
-                )
-            }
         }
 
         if (electricityConfigured) {
@@ -500,6 +504,7 @@ private fun TodayScheduleWeatherCard(
     onOpenSchedule: () -> Unit
 ) {
     var showLocationDialog by remember { mutableStateOf(false) }
+    var weatherExpanded by rememberSaveable { mutableStateOf(false) }
     val nowTime = remember(today) { LocalTime.now() }
     val showingPreview = (todayCourses.isEmpty() || todayAllEnded) && upcomingPreview != null
     val displayCourses = if (showingPreview) upcomingPreview!!.courses else todayCourses
@@ -512,39 +517,64 @@ private fun TodayScheduleWeatherCard(
     val currentCode = weatherSnapshot?.now?.weatherCode ?: hourNow?.weatherCode ?: 2
     val currentDesc = weatherSnapshot?.now?.descriptionOverride?.takeIf { it.isNotBlank() }
         ?: weatherDescription(currentCode)
+    val todayDaily = weatherSnapshot?.daily?.firstOrNull { it.date == today }
+        ?: weatherSnapshot?.daily?.firstOrNull()
+    val tomorrowDaily = weatherSnapshot?.daily?.firstOrNull { it.date == today.plusDays(1) }
+        ?: weatherSnapshot?.daily?.getOrNull(1)
 
     AppCard {
         Column {
-            // ── 顶部：紧凑实时天气条（中国气象局实况 + Open-Meteo 逐小时） ──
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // ── 顶部：极简实时天气栏（点击可展开今明详情与体感/湿度） ──
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = weatherSnapshot != null) {
+                        weatherExpanded = !weatherExpanded
+                    },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 IconBadge(
                     icon = weatherIcon(currentCode),
                     color = weatherTint(currentCode),
-                    size = 40.dp
+                    size = 36.dp
                 )
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.Bottom) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = currentTemp?.let { "${it.roundToInt()}°" } ?: "--°",
-                            style = MaterialTheme.typography.headlineSmall,
+                            style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = if (weatherSnapshot != null) currentDesc else if (weatherLoading) "获取天气…" else "天气暂不可用",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(bottom = 2.dp)
+                            text = if (weatherSnapshot != null) currentDesc else if (weatherLoading) "获取中…" else "暂不可用",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
+                        if (todayDaily != null) {
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "${todayDaily.minTemperature.roundToInt()}°~${todayDaily.maxTemperature.roundToInt()}°",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
-                    val detailLine = weatherSnapshot?.now?.let { now ->
-                        val wind = now.windText.ifBlank { "风速 ${now.windSpeed.roundToInt()} km/h" }
-                        "${weatherSnapshot.location.name} · 体感 ${now.apparentTemperature.roundToInt()}° · 湿度 ${now.humidity}% · $wind"
-                    } ?: weatherMessage ?: "南昌 · 广兰校区"
+                    val subWeather = when {
+                        weatherSnapshot == null -> weatherMessage ?: "南昌 · 广兰校区"
+                        tomorrowDaily != null -> {
+                            val tmDesc = tomorrowDaily.descriptionOverride.ifBlank {
+                                weatherDescription(tomorrowDaily.weatherCode)
+                            }
+                            "${weatherSnapshot.location.name} · 明日 ${tomorrowDaily.minTemperature.roundToInt()}°~${tomorrowDaily.maxTemperature.roundToInt()}° $tmDesc"
+                        }
+                        else -> weatherSnapshot.location.name
+                    }
                     Text(
-                        text = detailLine,
+                        text = subWeather,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -558,24 +588,29 @@ private fun TodayScheduleWeatherCard(
                 if (weatherLoading) {
                     CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                 } else {
-                    IconButton(onClick = onRefreshWeather, modifier = Modifier.size(32.dp)) {
+                    IconButton(onClick = onRefreshWeather, modifier = Modifier.size(30.dp)) {
                         Icon(
                             imageVector = Icons.Outlined.Refresh,
                             contentDescription = "刷新天气",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                 }
             }
 
-            if (weatherSnapshot != null && weatherSnapshot.daily.isNotEmpty()) {
-                val todayDaily = weatherSnapshot.daily.firstOrNull { it.date == today }
-                    ?: weatherSnapshot.daily.firstOrNull()
-                val tomorrowDaily = weatherSnapshot.daily.firstOrNull { it.date == today.plusDays(1) }
-                    ?: weatherSnapshot.daily.getOrNull(1)
+            if (weatherExpanded && weatherSnapshot != null) {
+                Spacer(Modifier.height(10.dp))
+                weatherSnapshot.now?.let { now ->
+                    val wind = now.windText.ifBlank { "风速 ${now.windSpeed.roundToInt()} km/h" }
+                    Text(
+                        text = "体感 ${now.apparentTemperature.roundToInt()}° · 湿度 ${now.humidity}% · $wind · ${weatherSnapshot.sourceLabel}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 if (todayDaily != null || tomorrowDaily != null) {
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         todayDaily?.let { d ->
                             val desc = d.descriptionOverride.ifBlank { weatherDescription(d.weatherCode) }
@@ -603,53 +638,19 @@ private fun TodayScheduleWeatherCard(
 
             Spacer(Modifier.height(14.dp))
             ThinDivider()
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(14.dp))
 
-            // ── 下半区：今日课程 / 课程预告（点击进课表） ──
+            // ── 主区域：今日课程 / 后续课程预告（点击进课表） ──
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(onClick = onOpenSchedule)
             ) {
-                if (todayAllEnded) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(
-                                TealPrimary.copy(alpha = 0.08f),
-                                RoundedCornerShape(10.dp)
-                            )
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        StatusDot(TealPrimary, size = 6.dp)
-                        Spacer(Modifier.width(7.dp))
-                        Text(
-                            text = "今日 ${todayCourses.size} 门安排已全部结束",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TealPrimary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = "课表 ›",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
-                }
-
                 val sectionTitle = when {
-                    showingPreview -> {
-                        val preview = upcomingPreview!!
-                        val dayTag = when (preview.dayOffset) {
-                            1 -> "明天"
-                            2 -> "后天"
-                            else -> "${preview.date.monthValue}月${preview.date.dayOfMonth}日"
-                        }
-                        val weekday = listOf("一", "二", "三", "四", "五", "六", "日")[preview.date.dayOfWeek.value - 1]
-                        if (examCount > 0) "后续预告 · $dayTag 周$weekday（含考试）"
-                        else "后续课程预告 · $dayTag 周$weekday"
+                    showingPreview -> when (upcomingPreview!!.dayOffset) {
+                        1 -> "明日预告"
+                        2 -> "后天预告"
+                        else -> "后续预告"
                     }
                     examCount > 0 -> "今日课程与考试"
                     else -> "今日课程"
@@ -658,10 +659,11 @@ private fun TodayScheduleWeatherCard(
                 val sectionSub = if (showingPreview) {
                     val preview = upcomingPreview!!
                     val previewWeek = com.ecut.campuspocket.data.SemesterConfig.weekFor(preview.date)
+                    val weekday = listOf("一", "二", "三", "四", "五", "六", "日")[preview.date.dayOfWeek.value - 1]
                     buildString {
-                        append("第 $previewWeek 周 · ${preview.date.monthValue}月${preview.date.dayOfMonth}日")
+                        append("第 $previewWeek 周 · ${preview.date.monthValue}月${preview.date.dayOfMonth}日 周$weekday")
                         if (preview.adjustment?.type == ScheduleAdjustmentType.SWAP) {
-                            append(" · 调休上 ${ScheduleAdjustments.shortDateWithWeekday(preview.adjustment.sourceDate)} 课")
+                            append(" · 调休")
                         }
                     }
                 } else {
@@ -677,11 +679,33 @@ private fun TodayScheduleWeatherCard(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(
-                            text = sectionTitle,
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Spacer(Modifier.height(2.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = sectionTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                            if (todayAllEnded) {
+                                Spacer(Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .background(
+                                            TealPrimary.copy(alpha = 0.10f),
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = "今日已结课",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TealPrimary,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(3.dp))
                         Text(
                             text = sectionSub,
                             style = MaterialTheme.typography.bodySmall,
@@ -689,7 +713,9 @@ private fun TodayScheduleWeatherCard(
                                 MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
-                            }
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     if (displayCourses.isNotEmpty()) {
@@ -703,7 +729,7 @@ private fun TodayScheduleWeatherCard(
                             modifier = Modifier
                                 .background(
                                     badgeColor.copy(alpha = 0.10f),
-                                    RoundedCornerShape(12.dp)
+                                    RoundedCornerShape(10.dp)
                                 )
                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
@@ -719,7 +745,7 @@ private fun TodayScheduleWeatherCard(
                             modifier = Modifier
                                 .background(
                                     CourseAmber.copy(alpha = 0.14f),
-                                    RoundedCornerShape(12.dp)
+                                    RoundedCornerShape(10.dp)
                                 )
                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
@@ -733,7 +759,7 @@ private fun TodayScheduleWeatherCard(
                     }
                 }
 
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(14.dp))
                 if (displayCourses.isEmpty()) {
                     Text(
                         text = if (todayAdjustment?.type == ScheduleAdjustmentType.REST) {
@@ -747,7 +773,7 @@ private fun TodayScheduleWeatherCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (weatherSnapshot != null && weatherSnapshot.hourly.isNotEmpty()) {
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(12.dp))
                         val nowHour = LocalDateTime.now().withMinute(0).withSecond(0).withNano(0)
                         val nextHours = weatherSnapshot.hourly.filter { !it.time.isBefore(nowHour) }.take(3)
                         if (nextHours.isNotEmpty()) {
@@ -761,7 +787,7 @@ private fun TodayScheduleWeatherCard(
                 } else {
                     displayCourses.forEachIndexed { index, course ->
                         if (index > 0) {
-                            ThinDivider(Modifier.padding(vertical = 9.dp))
+                            ThinDivider(Modifier.padding(vertical = 11.dp))
                         }
                         val ended = !showingPreview && isCourseEnded(course, nowTime)
                         val forecast = weatherSnapshot?.let {
@@ -774,15 +800,6 @@ private fun TodayScheduleWeatherCard(
                         )
                     }
                 }
-            }
-
-            if (weatherSnapshot != null) {
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    text = "天气来源：${weatherSnapshot.sourceLabel} · 逐小时由 Open-Meteo 补充",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
-                )
             }
         }
     }
@@ -836,12 +853,16 @@ private fun CourseRow(
     forecast: WeatherHourly? = null,
     ended: Boolean = false
 ) {
-    val alpha = if (ended) 0.5f else 1f
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.width(48.dp)) {
+    val alpha = if (ended) 0.48f else 1f
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.width(46.dp)) {
             Text(
                 text = course.start,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha)
             )
             Text(
@@ -852,18 +873,19 @@ private fun CourseRow(
         }
         Box(
             Modifier
-                .width(3.dp)
-                .height(34.dp)
+                .width(3.5.dp)
+                .height(38.dp)
                 .background(course.color.copy(alpha = alpha), RoundedCornerShape(2.dp))
         )
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
+            // 第一行：课程名独享整行宽度（最多 2 行，不再被右侧天气挤断）
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (course.isExam) {
                     Box(
                         modifier = Modifier
                             .background(course.color.copy(alpha = 0.14f), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                            .padding(horizontal = 6.dp, vertical = 1.dp)
                     ) {
                         Text(
                             text = "考试",
@@ -877,51 +899,66 @@ private fun CourseRow(
                 Text(
                     text = course.name,
                     style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = course.room,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        if (forecast != null) {
-            Spacer(Modifier.width(8.dp))
-            Column(horizontalAlignment = Alignment.End) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = weatherIcon(forecast.weatherCode),
-                        contentDescription = null,
-                        tint = weatherTint(forecast.weatherCode).copy(alpha = alpha),
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(3.dp))
-                    Text(
-                        text = "${forecast.temperature.roundToInt()}°",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha)
-                    )
-                }
+            Spacer(Modifier.height(4.dp))
+            // 第二行：左侧教室 + 右侧极简上课时段天气徽章
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
-                    text = if (forecast.precipitationProbability > 0) {
-                        "降水 ${forecast.precipitationProbability}%"
-                    } else {
-                        weatherDescription(forecast.weatherCode)
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (forecast.precipitationProbability >= 40) {
-                        WeatherRain.copy(alpha = alpha)
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha)
-                    }
+                    text = course.room,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
+                if (forecast != null) {
+                    Spacer(Modifier.width(8.dp))
+                    val showRain = forecast.precipitationProbability >= 20
+                    val tintColor = if (forecast.precipitationProbability >= 40) {
+                        WeatherRain
+                    } else {
+                        weatherTint(forecast.weatherCode)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .background(
+                                tintColor.copy(alpha = 0.10f * alpha),
+                                RoundedCornerShape(8.dp)
+                            )
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = weatherIcon(forecast.weatherCode),
+                            contentDescription = null,
+                            tint = tintColor.copy(alpha = alpha),
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            text = if (showRain) {
+                                "${forecast.temperature.roundToInt()}° · ${forecast.precipitationProbability}%"
+                            } else {
+                                "${forecast.temperature.roundToInt()}°"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = if (forecast.precipitationProbability >= 40) {
+                                WeatherRain.copy(alpha = alpha)
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha)
+                            }
+                        )
+                    }
+                }
             }
         }
     }
@@ -971,135 +1008,6 @@ private fun forecastForCourse(
 }
 
 @Composable
-private fun WeatherCard(
-    snapshot: WeatherSnapshot?,
-    isLoading: Boolean,
-    message: String?,
-    courses: List<TodayCourse>,
-    selectedLocation: WeatherLocation?,
-    onSelectLocation: (WeatherLocation?) -> Unit,
-    onRefresh: () -> Unit
-) {
-    var showLocationDialog by remember { mutableStateOf(false) }
-    val currentCode = snapshot?.now?.weatherCode
-        ?: snapshot?.let { currentHour(it)?.weatherCode }
-        ?: 2
-    AppCard {
-        Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconBadge(
-                    icon = weatherIcon(currentCode),
-                    color = weatherTint(currentCode),
-                    size = 38.dp
-                )
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = "校园天气",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        text = "${snapshot?.location?.name ?: "南昌 · 广兰校区"} · 逐小时预报",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                TextButton(
-                    onClick = { showLocationDialog = true },
-                    contentPadding = PaddingValues(horizontal = 6.dp)
-                ) { Text("位置", style = MaterialTheme.typography.labelMedium) }
-                if (isLoading) {
-                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                } else {
-                    IconButton(onClick = onRefresh, modifier = Modifier.size(34.dp)) {
-                        Icon(
-                            imageVector = Icons.Outlined.Refresh,
-                            contentDescription = "刷新天气",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
-            when {
-                snapshot != null -> WeatherContent(snapshot = snapshot, courses = courses)
-                isLoading -> Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(9.dp))
-                    Text(
-                        text = "正在获取校园天气…",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                else -> Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = message ?: "天气服务暂不可用",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(
-                        onClick = onRefresh,
-                        contentPadding = PaddingValues(horizontal = 8.dp)
-                    ) { Text("重试", style = MaterialTheme.typography.labelMedium) }
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = "天气来自 Open-Meteo 模型预报（非气象站实况），仅发送设备定位或所选校区坐标，可离线忽略。",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
-            )
-        }
-    }
-
-    if (showLocationDialog) {
-        AlertDialog(
-            onDismissRequest = { showLocationDialog = false },
-            title = { Text("天气位置") },
-            text = {
-                Column {
-                    LocationChoice(
-                        label = "当前位置（设备定位）",
-                        selected = selectedLocation == null
-                    ) {
-                        onSelectLocation(null)
-                        showLocationDialog = false
-                    }
-                    LocationChoice(
-                        label = "南昌 · 广兰校区",
-                        selected = selectedLocation == WeatherClient.GUANGLAN
-                    ) {
-                        onSelectLocation(WeatherClient.GUANGLAN)
-                        showLocationDialog = false
-                    }
-                    LocationChoice(
-                        label = "南昌 · 青岚校区",
-                        selected = selectedLocation == WeatherClient.QINGLAN
-                    ) {
-                        onSelectLocation(WeatherClient.QINGLAN)
-                        showLocationDialog = false
-                    }
-                    LocationChoice(
-                        label = "抚州校区",
-                        selected = selectedLocation == WeatherClient.FUZHOU
-                    ) {
-                        onSelectLocation(WeatherClient.FUZHOU)
-                        showLocationDialog = false
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showLocationDialog = false }) { Text("关闭") }
-            }
-        )
-    }
-}
-
-@Composable
 private fun LocationChoice(label: String, selected: Boolean, onClick: () -> Unit) {
     TextButton(
         onClick = onClick,
@@ -1113,164 +1021,6 @@ private fun LocationChoice(label: String, selected: Boolean, onClick: () -> Unit
             color = if (selected) MaterialTheme.colorScheme.primary
             else MaterialTheme.colorScheme.onSurface
         )
-    }
-}
-
-@Composable
-private fun WeatherContent(snapshot: WeatherSnapshot, courses: List<TodayCourse>) {
-    val hour = currentHour(snapshot)
-    val temperature = snapshot.now?.temperature ?: hour?.temperature
-    val code = snapshot.now?.weatherCode ?: hour?.weatherCode ?: 2
-    val description = weatherDescription(code)
-
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text(
-                    text = temperature?.let { "${it.roundToInt()}°" } ?: "--",
-                    style = MaterialTheme.typography.displaySmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = weatherTint(code),
-                    modifier = Modifier.padding(bottom = 4.dp)
-                )
-            }
-            Spacer(Modifier.height(3.dp))
-            Text(
-                text = buildString {
-                    snapshot.now?.let {
-                        append("体感 ${it.apparentTemperature.roundToInt()}° · 湿度 ${it.humidity}%")
-                        append(" · 风速 ${it.windSpeed.roundToInt()} km/h")
-                    }
-                }.ifBlank { "逐小时预报" },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        Icon(
-            imageVector = weatherIcon(code),
-            contentDescription = null,
-            tint = weatherTint(code),
-            modifier = Modifier.size(54.dp)
-        )
-    }
-
-    val today = LocalDate.now()
-    val todayDaily = snapshot.daily.firstOrNull { it.date == today }
-    val tomorrowDaily = snapshot.daily.firstOrNull { it.date == today.plusDays(1) }
-    if (todayDaily != null || tomorrowDaily != null) {
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            todayDaily?.let {
-                WeatherSummaryPill(
-                    label = "今天",
-                    value = "${it.minTemperature.roundToInt()}° ~ ${it.maxTemperature.roundToInt()}°",
-                    detail = "${weatherDescription(it.weatherCode)} · 降水概率 ${it.precipitationProbabilityMax}%",
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            tomorrowDaily?.let {
-                WeatherSummaryPill(
-                    label = "明天",
-                    value = "${it.minTemperature.roundToInt()}° ~ ${it.maxTemperature.roundToInt()}°",
-                    detail = "${weatherDescription(it.weatherCode)} · 降水概率 ${it.precipitationProbabilityMax}%",
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-    }
-
-    Spacer(Modifier.height(14.dp))
-    ThinDivider()
-    Spacer(Modifier.height(12.dp))
-
-    if (courses.isNotEmpty()) {
-        Text(
-            text = "上课时段天气",
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.height(4.dp))
-        courses.forEach { course ->
-            val forecast = forecastForCourse(course, today, snapshot.hourly)
-            val ended = runCatching {
-                LocalTime.now().isAfter(LocalTime.parse(course.end))
-            }.getOrDefault(false)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.width(44.dp)) {
-                    Text(
-                        text = course.start,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = course.end,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                Icon(
-                    imageVector = weatherIcon(forecast?.weatherCode ?: code),
-                    contentDescription = null,
-                    tint = (weatherTint(forecast?.weatherCode ?: code))
-                        .copy(alpha = if (ended) 0.45f else 1f),
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(Modifier.width(9.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = course.name,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface.copy(
-                            alpha = if (ended) 0.5f else 1f
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = if (forecast != null) {
-                            "${forecast.temperature.roundToInt()}° · ${weatherDescription(forecast.weatherCode)}" +
-                                if (forecast.precipitationProbability > 0) {
-                                    " · 降水概率 ${forecast.precipitationProbability}%"
-                                } else {
-                                    " · 降水概率 0%"
-                                }
-                        } else {
-                            "暂无该时段逐小时数据"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                            alpha = if (ended) 0.55f else 1f
-                        )
-                    )
-                }
-            }
-        }
-    } else {
-        Text(
-            text = "接下来几小时",
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.height(8.dp))
-        val nowHour = LocalDateTime.now().withMinute(0).withSecond(0).withNano(0)
-        val nextHours = snapshot.hourly.filter { !it.time.isBefore(nowHour) }.take(3)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            nextHours.forEach { item ->
-                WeatherHourPill(item = item, modifier = Modifier.weight(1f))
-            }
-        }
     }
 }
 
@@ -1359,313 +1109,452 @@ private fun ChaoxingHomeCard(
     val ongoingSigns = snapshot?.signs?.count { it.isOngoing } ?: 0
     val pendingWorks = snapshot?.pendingWorks?.size ?: 0
     val pendingExams = snapshot?.pendingExams?.size ?: 0
-    val totalWorks = snapshot?.works?.size ?: 0
-    val totalExams = snapshot?.exams?.size ?: 0
     val nextTask = snapshot?.pendingWorks?.firstOrNull()
         ?: snapshot?.pendingExams?.firstOrNull()
+    val hasPending = ongoingSigns > 0 || pendingWorks > 0 || pendingExams > 0
+
     val hint = when {
-        !loggedIn -> "登录后查看作业 / 考试 / 签到提醒"
-        loading && snapshot == null -> "正在读取…"
-        error != null -> "读取失败，点此查看"
-        ready -> "作业 / 考试 / 签到提醒"
+        !loggedIn -> "登录后查看作业、考试与签到提醒"
+        loading && snapshot == null -> "正在同步学习通…"
+        error != null -> "读取失败，点此查看详情"
+        ready && !hasPending -> "当前暂无待办任务"
+        ready -> "有待处理事项"
         else -> "点此进入学习通"
     }
+
     AppCard(onClick = onClick) {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconBadge(text = "习", color = CourseBlue, size = 38.dp)
-                Spacer(Modifier.width(12.dp))
+                IconBadge(text = "习", color = CourseBlue, size = 36.dp)
+                Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("学习通", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        hint,
+                        text = "学习通",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = hint,
                         style = MaterialTheme.typography.bodySmall,
                         color = if (error != null && loggedIn) {
                             MaterialTheme.colorScheme.error
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
-                        }
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 Text(
-                    "查看全部 ›",
-                    style = MaterialTheme.typography.labelSmall,
+                    text = if (loggedIn) "详情 ›" else "去登录 ›",
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary
-                )
-            }
-            Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                HomeMetric(
-                    value = if (ready) "$ongoingSigns" else "—",
-                    label = "进行中签到",
-                    accent = if (ongoingSigns > 0) WarningAmber else null,
-                    modifier = Modifier.weight(1f)
-                )
-                HomeMetric(
-                    value = if (ready) "$pendingWorks" else "—",
-                    label = if (ready) "待办作业 / 共 $totalWorks" else "待办作业",
-                    accent = if (pendingWorks > 0) CourseBlue else null,
-                    modifier = Modifier.weight(1f)
-                )
-                HomeMetric(
-                    value = if (ready) "$pendingExams" else "—",
-                    label = if (ready) "待办考试 / 共 $totalExams" else "待办考试",
-                    accent = if (pendingExams > 0) CourseAmber else null,
-                    modifier = Modifier.weight(1f)
                 )
             }
             if (ready) {
                 Spacer(Modifier.height(12.dp))
-                ThinDivider()
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    text = nextTask?.let {
-                        "最近：${it.title} · ${it.statusLabel}"
-                    } ?: "暂无待办，进入学习通查看全部",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HomeMetricTile(
+                        value = "$ongoingSigns",
+                        label = "进行中签到",
+                        accent = if (ongoingSigns > 0) WarningAmber else null,
+                        modifier = Modifier.weight(1f)
+                    )
+                    HomeMetricTile(
+                        value = "$pendingWorks",
+                        label = "待办作业",
+                        accent = if (pendingWorks > 0) CourseBlue else null,
+                        modifier = Modifier.weight(1f)
+                    )
+                    HomeMetricTile(
+                        value = "$pendingExams",
+                        label = "待办考试",
+                        accent = if (pendingExams > 0) CourseAmber else null,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (nextTask != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                CourseBlue.copy(alpha = 0.08f),
+                                RoundedCornerShape(10.dp)
+                            )
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        StatusDot(CourseBlue, size = 6.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "${nextTask.title} · ${nextTask.statusLabel}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun HuiLifeHomeCard(
-    dashboard: HuiLifeDashboard?,
-    devices: List<HuiLifeDevice>,
-    statuses: Map<String, HuiLifeDeviceStatus>,
-    loggedIn: Boolean,
-    loading: Boolean,
+private fun DormDevicesHomeCard(
+    huiLifeDashboard: HuiLifeDashboard?,
+    huiLifeDevices: List<HuiLifeDevice>,
+    huiLifeStatuses: Map<String, HuiLifeDeviceStatus>,
+    huiLifeLoggedIn: Boolean,
+    huiLifeLoading: Boolean,
+    ujingLoggedIn: Boolean,
+    ujingStoreInfo: UjingStoreInfo?,
+    ujingWaitMinutes: Int?,
+    ujingRunningOrders: List<UjingOrder>,
     nowMillis: Long,
-    onClick: () -> Unit
+    onOpenHuiLife: () -> Unit,
+    onOpenUjing: () -> Unit
 ) {
-    val wallet = dashboard?.wallet
-    val lastBill = dashboard?.bills?.firstOrNull()
-    val online = devices.count { statuses[it.id]?.label == "在线" }
-    val inUse = devices.count {
-        statuses[it.id]?.label == "使用中" || statuses[it.id]?.label == "启动中"
+    val wallet = huiLifeDashboard?.wallet
+    val lastBill = huiLifeDashboard?.bills?.firstOrNull()
+    val online = huiLifeDevices.count { huiLifeStatuses[it.id]?.label == "在线" }
+    val inUse = huiLifeDevices.count {
+        huiLifeStatuses[it.id]?.label == "使用中" || huiLifeStatuses[it.id]?.label == "启动中"
     }
-    val deviceLabel = when {
-        devices.isEmpty() -> "暂无设备"
-        statuses.isEmpty() -> "正在查状态…"
-        else -> "在线 $online · 使用中 $inUse"
+    val huiLifeSubLine = when {
+        !huiLifeLoggedIn -> "登录后查看钱包余额与设备实时状态"
+        huiLifeLoading && huiLifeDashboard == null && huiLifeDevices.isEmpty() -> "正在同步设备状态…"
+        huiLifeDevices.isEmpty() -> "暂未绑定设备，点此扫码添加"
+        huiLifeStatuses.isEmpty() -> "共 ${huiLifeDevices.size} 台设备 · 正在获取状态…"
+        inUse > 0 -> "在线 $online/${huiLifeDevices.size} · 使用中 $inUse"
+        else -> "在线 $online/${huiLifeDevices.size} 台"
     }
-    val hint = when {
-        !loggedIn -> "登录后查看钱包余额与设备状态"
-        loading && dashboard == null -> "正在读取…"
-        devices.isNotEmpty() && statuses.isEmpty() -> "正在获取设备实时状态…"
-        devices.isNotEmpty() -> "已同步 ${devices.size} 台设备状态"
-        dashboard != null -> "饮水 / 热水 / 扫码启动"
-        else -> "点此登录 / 刷新"
+
+    val ujingSubLine = when {
+        !ujingLoggedIn -> "登录后查看常用洗衣房空闲与订单倒计时"
+        ujingRunningOrders.isNotEmpty() -> "${ujingRunningOrders.size} 个订单正在运行"
+        ujingStoreInfo != null -> buildString {
+            append(ujingStoreInfo.storeName.ifBlank { "常用洗衣房" })
+            val totalIdle = ujingStoreInfo.devices.sumOf { it.idle }
+            if (totalIdle > 0) {
+                append(" · 有 $totalIdle 台空闲")
+            } else if (ujingWaitMinutes != null && ujingWaitMinutes > 0) {
+                append(" · 预计等 $ujingWaitMinutes 分钟")
+            } else if (ujingStoreInfo.devices.isNotEmpty()) {
+                append(" · 当前全忙")
+            }
+        }
+        else -> "正在读取常用洗衣房…"
     }
-    AppCard(onClick = onClick) {
+
+    AppCard {
         Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconBadge(text = "水", color = CourseTeal, size = 38.dp)
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("慧生活798", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        hint,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Text(
-                    "查看全部 ›",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-            Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                HomeMetric(
-                    value = wallet?.let { "¥%.2f".format(it.balance) } ?: "—",
-                    label = wallet?.name ?: "校园钱包",
-                    modifier = Modifier.weight(1f)
-                )
-                HomeMetric(
-                    value = if (loggedIn && (dashboard != null || devices.isNotEmpty())) {
-                        "${devices.size} 台"
-                    } else {
-                        "—"
-                    },
-                    label = deviceLabel,
-                    accent = if (online > 0) TealPrimary else null,
-                    modifier = Modifier.weight(1f)
-                )
-                HomeMetric(
-                    value = lastBill?.let { "¥%.2f".format(it.amount) } ?: "—",
-                    label = "最近一笔",
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            if (loggedIn && devices.isNotEmpty()) {
-                Spacer(Modifier.height(12.dp))
-                ThinDivider()
-                Spacer(Modifier.height(8.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    devices.take(4).forEach { device ->
-                        val status = statuses[device.id]
-                        val statusText = status?.label ?: "读取中"
-                        val statusColor = when (status?.label) {
-                            "在线" -> TealPrimary
-                            "使用中", "启动中" -> WarningAmber
-                            "禁用", "离线" -> MaterialTheme.colorScheme.error
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                        val remainHint = if (status?.isRunning == true && status.endTimeMillis > nowMillis) {
-                            val mins = (((status.endTimeMillis - nowMillis) + 59_999L) / 60_000L)
-                                .coerceAtLeast(1L)
-                            " · 约${mins}分"
-                        } else {
-                            ""
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            StatusDot(color = statusColor, size = 7.dp)
-                            Spacer(Modifier.width(8.dp))
+            // ── 上半区：慧生活 798 常用设备与余额（点击进 798 页） ──
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenHuiLife)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconBadge(text = "水", color = CourseTeal, size = 36.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "慧生活798",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = huiLifeSubLine,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (huiLifeLoggedIn && wallet != null) {
+                        Column(horizontalAlignment = Alignment.End) {
                             Text(
-                                text = device.name,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
+                                text = "¥%.2f".format(wallet.balance),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
-                            Spacer(Modifier.width(8.dp))
-                            Box(
-                                modifier = Modifier
-                                    .background(
-                                        color = statusColor.copy(alpha = 0.12f),
-                                        shape = RoundedCornerShape(8.dp)
-                                    )
-                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            Text(
+                                text = "余额 ›",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = if (huiLifeLoggedIn) "详情 ›" else "去登录 ›",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                if (huiLifeLoggedIn && huiLifeDevices.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        huiLifeDevices.take(4).forEach { device ->
+                            val status = huiLifeStatuses[device.id]
+                            val statusText = status?.label ?: "读取中"
+                            val statusColor = when (status?.label) {
+                                "在线" -> TealPrimary
+                                "使用中", "启动中" -> WarningAmber
+                                "禁用", "离线" -> MaterialTheme.colorScheme.error
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                            val remainHint = if (status?.isRunning == true && status.endTimeMillis > nowMillis) {
+                                val mins = (((status.endTimeMillis - nowMillis) + 59_999L) / 60_000L)
+                                    .coerceAtLeast(1L)
+                                " · 约${mins}分"
+                            } else {
+                                ""
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
+                                StatusDot(color = statusColor, size = 7.dp)
+                                Spacer(Modifier.width(9.dp))
                                 Text(
-                                    text = "$statusText$remainHint",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = statusColor,
-                                    fontWeight = FontWeight.Medium
+                                    text = device.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
+                                Spacer(Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .background(
+                                            color = statusColor.copy(alpha = 0.12f),
+                                            shape = RoundedCornerShape(8.dp)
+                                        )
+                                        .padding(horizontal = 9.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        text = "$statusText$remainHint",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = statusColor,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         }
+                        if (huiLifeDevices.size > 4) {
+                            Text(
+                                text = "还有 ${huiLifeDevices.size - 4} 台设备，点此查看全部",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
-                    if (devices.size > 4) {
+                }
+                if (huiLifeLoggedIn && lastBill != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
-                            text = "还有 ${devices.size - 4} 台设备，点此查看全部",
+                            text = "最近 · ${homeBillTime(lastBill.time)} ${lastBill.title}",
                             style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "¥%.2f".format(lastBill.amount),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
             }
-            if (dashboard != null && lastBill != null) {
-                Spacer(Modifier.height(10.dp))
-                ThinDivider()
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "${homeBillTime(lastBill.time)} · ${lastBill.title} " +
-                        "¥%.2f".format(lastBill.amount),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+
+            Spacer(Modifier.height(14.dp))
+            ThinDivider()
+            Spacer(Modifier.height(14.dp))
+
+            // ── 下半区：U净洗衣常用洗衣房空闲 & 进行中订单倒计时（点击进 U净 页） ──
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenUjing)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconBadge(text = "洗", color = CourseBlue, size = 36.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "U净洗衣",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = ujingSubLine,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (ujingRunningOrders.isNotEmpty()) TealPrimary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = if (ujingLoggedIn) "详情 ›" else "去登录 ›",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                if (ujingLoggedIn && ujingRunningOrders.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ujingRunningOrders.take(2).forEach { order ->
+                            val remSec = order.remainingSecondsAt(nowMillis)
+                            val remainText = formatUjingRemaining(remSec)
+                            val endMillis = order.estimatedEndMillis(nowMillis)
+                            val endText = if (endMillis > 0L) {
+                                "预计 ${homeClockText(endMillis)} 完成"
+                            } else {
+                                order.statusRemark.ifBlank { "运行中" }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        color = TealPrimary.copy(alpha = 0.08f),
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = listOf(order.storeName, "${order.deviceTypeName}${order.deviceNo}")
+                                            .filter { it.isNotBlank() }
+                                            .joinToString(" · ")
+                                            .ifBlank { "U净洗衣机" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = listOf(order.programName, endText)
+                                            .filter { it.isNotBlank() }
+                                            .joinToString(" · "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .background(
+                                            color = TealPrimary.copy(alpha = 0.16f),
+                                            shape = RoundedCornerShape(8.dp)
+                                        )
+                                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = remainText,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = TealPrimary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (ujingLoggedIn && ujingStoreInfo != null && ujingStoreInfo.devices.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ujingStoreInfo.devices.take(3).forEach { tag ->
+                            val hasIdle = tag.idle > 0
+                            val chipColor = if (hasIdle) TealPrimary else WarningAmber
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .background(
+                                        color = chipColor.copy(alpha = 0.10f),
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                StatusDot(color = chipColor, size = 6.dp)
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = tag.name,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "${tag.idle}/${tag.total}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = chipColor
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun UjingRunningHomeCard(
-    orders: List<UjingOrder>,
-    nowMillis: Long,
-    onClick: () -> Unit
+private fun HomeMetricTile(
+    value: String,
+    label: String,
+    modifier: Modifier = Modifier,
+    accent: Color? = null
 ) {
-    AppCard(onClick = onClick) {
-        Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconBadge(text = "洗", color = CourseBlue, size = 38.dp)
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("U净洗衣", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "${orders.size} 个订单正在运行",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TealPrimary
-                    )
-                }
-                Text(
-                    "查看详情 ›",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-            ThinDivider()
-            Spacer(Modifier.height(8.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                orders.take(3).forEach { order ->
-                    val remSec = order.remainingSecondsAt(nowMillis)
-                    val remainText = formatUjingRemaining(remSec)
-                    val endMillis = order.estimatedEndMillis(nowMillis)
-                    val endText = if (endMillis > 0L) {
-                        "预计 ${homeClockText(endMillis)} 完成"
-                    } else {
-                        order.statusRemark.ifBlank { "运行中" }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = listOf(order.storeName, "${order.deviceTypeName}${order.deviceNo}")
-                                    .filter { it.isNotBlank() }
-                                    .joinToString(" · ")
-                                    .ifBlank { "U净洗衣机" },
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = listOf(order.programName, endText)
-                                    .filter { it.isNotBlank() }
-                                    .joinToString(" · "),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Box(
-                            modifier = Modifier
-                                .background(
-                                    color = TealPrimary.copy(alpha = 0.14f),
-                                    shape = RoundedCornerShape(10.dp)
-                                )
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                text = remainText,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = TealPrimary,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
-            }
-        }
+    val bgColor = accent?.copy(alpha = 0.10f)
+        ?: MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f)
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(bgColor)
+            .padding(horizontal = 10.dp, vertical = 9.dp)
+    ) {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = accent ?: MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -1686,32 +1575,6 @@ private fun homeClockText(timestamp: Long): String {
             .atZone(ZoneId.systemDefault())
             .format(DateTimeFormatter.ofPattern("HH:mm"))
     }.getOrDefault("--:--")
-}
-
-@Composable
-private fun HomeMetric(
-    value: String,
-    label: String,
-    modifier: Modifier = Modifier,
-    accent: Color? = null
-) {
-    Column(modifier) {
-        Text(
-            value,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = accent ?: MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
 }
 
 private fun homeBillTime(timestamp: Long): String {
@@ -1736,136 +1599,50 @@ private fun ElectricitySection(
     hasChartData: Boolean,
     onOpenElectricity: () -> Unit
 ) {
-    Column {
-        SectionHeader(
-            title = "电费",
-            action = "详情 ›",
-            onAction = onOpenElectricity
-        )
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            ElectricityMiniCard(
-                badge = "电",
-                badgeColor = WarningAmber,
-                title = "昨日用电",
-                value = yesterday?.totalKwh?.let { "%.1f".format(it) } ?: "--",
-                valueUnit = "度",
-                footer = "昨日",
-                modifier = Modifier.weight(1f),
-                onClick = onOpenElectricity
-            )
-            ElectricityMiniCard(
-                badge = "余",
-                badgeColor = TealPrimary,
-                title = "电表余额",
-                value = latestBalance?.let { "%.2f".format(it) } ?: "--",
-                valueUnit = "元",
-                footer = latestBalanceAt?.let { "更新于 ${formatClock(it)}" } ?: "尚未同步",
-                modifier = Modifier.weight(1f),
-                onClick = onOpenElectricity
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            StatusDot(MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = if (latestBalance != null) {
-                    "电表余额 ¥${"%.2f".format(latestBalance)} · ${latestBalanceAt?.let { formatTime(it) } ?: "--"}"
-                } else {
-                    "尚未同步电费数据"
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        Spacer(Modifier.height(10.dp))
-        AppCard(onClick = onOpenElectricity) {
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+    AppCard(onClick = onOpenElectricity) {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconBadge(text = "电", color = WarningAmber, size = 36.dp)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
                     Text(
-                        text = "近 7 天用电",
-                        style = MaterialTheme.typography.titleMedium
+                        text = "宿舍电费",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
                     )
-                    Spacer(Modifier.weight(1f))
                     Text(
-                        text = if (hasChartData) {
-                            "合计 ${"%.1f".format(chartValues.sum())} 度"
-                        } else {
-                            "暂无记录"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
+                        text = latestBalanceAt?.let { "更新于 ${formatClock(it)}" } ?: "尚未同步电费数据",
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Spacer(Modifier.height(14.dp))
-                if (hasChartData) {
-                    MiniBarChart(values = chartValues, labels = chartLabels)
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(96.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "同步后这里会显示每天的用电柱状图",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ElectricityMiniCard(
-    badge: String,
-    badgeColor: Color,
-    title: String,
-    value: String,
-    valueUnit: String,
-    footer: String,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    AppCard(modifier = modifier, onClick = onClick, contentPadding = 16.dp) {
-        Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconBadge(text = badge, color = badgeColor, size = 32.dp)
-                Spacer(Modifier.width(9.dp))
                 Text(
-                    text = title,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = "详情 ›",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
             Spacer(Modifier.height(12.dp))
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text(
-                    text = value,
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                HomeMetricTile(
+                    value = latestBalance?.let { "¥%.2f".format(it) } ?: "--",
+                    label = "电表余额",
+                    accent = TealPrimary,
+                    modifier = Modifier.weight(1f)
                 )
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = valueUnit,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(bottom = 4.dp)
+                HomeMetricTile(
+                    value = yesterday?.totalKwh?.let { "%.1f 度".format(it) } ?: "--",
+                    label = if (hasChartData) "昨日 · 近7天 ${"%.1f".format(chartValues.sum())} 度" else "昨日用电",
+                    accent = WarningAmber,
+                    modifier = Modifier.weight(1f)
                 )
             }
-            Spacer(Modifier.height(3.dp))
-            Text(
-                text = footer,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            if (hasChartData) {
+                Spacer(Modifier.height(14.dp))
+                ThinDivider()
+                Spacer(Modifier.height(12.dp))
+                MiniBarChart(values = chartValues, labels = chartLabels)
+            }
         }
     }
 }
@@ -1881,163 +1658,109 @@ private fun CampusCardSection(
     isLoading: Boolean,
     onOpenCampusCard: () -> Unit
 ) {
-    Column {
-        SectionHeader(
-            title = "校园卡",
-            action = "详情 ›",
-            onAction = onOpenCampusCard
-        )
-        Spacer(Modifier.height(10.dp))
-        if (overview == null) {
-            AppCard(onClick = onOpenCampusCard) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconBadge(
-                        icon = Icons.Outlined.CreditCard,
-                        color = TealPrimary,
-                        size = 42.dp
-                    )
-                    Spacer(Modifier.width(13.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = if (isLoading) "正在读取校园卡…" else "校园卡余额与消费",
-                            style = MaterialTheme.typography.titleSmall
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = if (isLoading) {
-                                "正在从学校一卡通系统读取余额与流水"
-                            } else {
-                                "打开校园卡页完成统一认证后自动读取；数据只保存在本机"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+    if (overview == null) {
+        AppCard(onClick = onOpenCampusCard) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconBadge(
+                    icon = Icons.Outlined.CreditCard,
+                    color = TealPrimary,
+                    size = 36.dp
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
                     Text(
-                        text = "›",
-                        fontSize = 22.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        text = if (isLoading) "正在读取校园卡…" else "校园卡",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = if (isLoading) {
+                            "正在同步余额与流水"
+                        } else {
+                            "点击进入校园卡页完成认证后自动读取"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    text = "详情 ›",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+        return
+    }
+
+    val recentSpend = bills.filter { !it.isRecharge }.take(3)
+    AppCard(onClick = onOpenCampusCard) {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconBadge(
+                    icon = Icons.Outlined.CreditCard,
+                    color = TealPrimary,
+                    size = 36.dp
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "校园卡",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = buildString {
+                            if (overview.cardState.isNotBlank()) append(overview.cardState)
+                            if (overview.cardNumber.isNotBlank()) {
+                                if (isNotEmpty()) append(" · ")
+                                append(maskCardNumber(overview.cardNumber))
+                            }
+                        }.ifBlank { "一卡通" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = "¥${"%.2f".format(overview.balance)}",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "流水 ›",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
             }
-        } else {
-            val recentSpend = bills.filter { !it.isRecharge }.take(3)
-            AppCard(onClick = onOpenCampusCard) {
-                Column {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = "校园卡余额",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = "¥${"%.2f".format(overview.balance)}",
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(Modifier.height(3.dp))
-                            Text(
-                                text = buildString {
-                                    if (overview.cardState.isNotBlank()) append(overview.cardState)
-                                    if (overview.cardNumber.isNotBlank()) {
-                                        if (isNotEmpty()) append(" · ")
-                                        append(maskCardNumber(overview.cardNumber))
-                                    }
-                                }.ifBlank { "一卡通" },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        IconBadge(
-                            icon = Icons.Outlined.CreditCard,
-                            color = TealPrimary,
-                            size = 42.dp
-                        )
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        CampusStat(
-                            title = "本月消费",
-                            value = "¥${"%.2f".format(overview.monthSpend)}",
-                            count = "${overview.monthSpendCount} 笔",
-                            accent = SpendRose,
-                            modifier = Modifier.weight(1f)
-                        )
-                        CampusStat(
-                            title = "本月充值",
-                            value = "¥${"%.2f".format(overview.monthRecharge)}",
-                            count = "${overview.monthRechargeCount} 笔",
-                            accent = TealPrimary,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    ThinDivider()
-                    Spacer(Modifier.height(10.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "最近消费",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            text = "查看全部 ›",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    Spacer(Modifier.height(2.dp))
-                    if (recentSpend.isEmpty()) {
-                        Text(
-                            text = if (isLoading) "正在加载流水…" else "最近暂无消费记录",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        recentSpend.forEach { bill ->
-                            RecentSpendRow(bill)
-                        }
-                    }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                HomeMetricTile(
+                    value = "¥${"%.2f".format(overview.monthSpend)}",
+                    label = "本月消费 · ${overview.monthSpendCount} 笔",
+                    accent = SpendRose,
+                    modifier = Modifier.weight(1f)
+                )
+                HomeMetricTile(
+                    value = "¥${"%.2f".format(overview.monthRecharge)}",
+                    label = "本月充值 · ${overview.monthRechargeCount} 笔",
+                    accent = TealPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (recentSpend.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                ThinDivider()
+                Spacer(Modifier.height(6.dp))
+                recentSpend.forEach { bill ->
+                    RecentSpendRow(bill)
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun CampusStat(
-    title: String,
-    value: String,
-    count: String,
-    accent: Color,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(accent.copy(alpha = 0.09f))
-            .border(1.dp, accent.copy(alpha = 0.10f), RoundedCornerShape(14.dp))
-            .padding(horizontal = 11.dp, vertical = 9.dp)
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.height(3.dp))
-        Text(
-            text = value,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold
-        )
-        Text(
-            text = count,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
     }
 }
 
@@ -2046,13 +1769,14 @@ private fun RecentSpendRow(bill: CampusCardBill) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp),
+            .padding(vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {
             Text(
                 text = bill.location.ifBlank { bill.machine.ifBlank { "校园卡消费" } },
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -2062,9 +1786,10 @@ private fun RecentSpendRow(bill: CampusCardBill) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+        Spacer(Modifier.width(8.dp))
         Text(
-            text = "-${"%.2f".format(bill.amount)}",
-            style = MaterialTheme.typography.titleSmall,
+            text = "-¥${"%.2f".format(bill.amount)}",
+            style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.SemiBold,
             color = SpendRose
         )

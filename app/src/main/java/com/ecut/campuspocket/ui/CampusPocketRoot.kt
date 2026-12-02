@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -307,12 +308,18 @@ fun CampusPocketRoot(
                 .liquidGlassBackdropSource(backdropState)
         ) {
             GlassBackdrop()
+            val hasTopBanner = (networkState is CampusNetworkState.OffCampus &&
+                currentRoute != Routes.VPN_LOGIN &&
+                currentRoute != Routes.VPN_PORTAL) || sessionExpired
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(
                         start = innerPadding.calculateStartPadding(layoutDirection),
-                        top = innerPadding.calculateTopPadding(),
+                        // 顶层 Tab 页全屏沉浸进透明状态栏（除非顶部有提示横幅）；
+                        // 二级页面仍按 Scaffold 的安全区正常收缩。
+                        top = if (showBottomBar && !hasTopBanner) 0.dp
+                        else innerPadding.calculateTopPadding(),
                         end = innerPadding.calculateEndPadding(layoutDirection),
                         // 顶层页面让内容延伸到悬浮底栏后面，由页面自己预留底部空间；
                         // 二级页面（底栏隐藏）仍按 Scaffold 的安全区正常收缩。
