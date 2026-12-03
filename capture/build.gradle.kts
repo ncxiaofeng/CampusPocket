@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.ecut.campuspocket.capture"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.ecut.campuspocket.capture"

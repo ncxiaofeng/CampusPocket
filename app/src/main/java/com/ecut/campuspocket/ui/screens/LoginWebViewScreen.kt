@@ -458,9 +458,16 @@ fun LoginWebViewScreen(
                 modifier = Modifier.fillMaxSize(),
                 factory = { context ->
                     val webView = WebView(context)
+                    webView.layoutParams = android.view.ViewGroup.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                    )
                     webView.settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
+                        useWideViewPort = true
+                        loadWithOverviewMode = true
+                        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                         allowFileAccess = false
                         allowContentAccess = false
                         setSupportMultipleWindows(false)
@@ -497,6 +504,24 @@ fun LoginWebViewScreen(
 
                         override fun onPageFinished(view: WebView?, url: String?) {
                             isLoading = false
+                            // 修复智慧树 passport 等 PC 登录页 initial-scale=0.0 与宽屏容器导致的内容偏移白屏
+                            if (target.systemId == CampusEndpoints.SYSTEM_ZHIHUISHU) {
+                                view?.evaluateJavascript(
+                                    """
+                                    (function() {
+                                        var m = document.querySelector('meta[name="viewport"]');
+                                        if (m) { m.setAttribute('content', 'width=1200, user-scalable=yes'); }
+                                        if (location.hostname.indexOf('passport.zhihuishu.com') !== -1) {
+                                            var videos = document.querySelectorAll('video');
+                                            for (var i = 0; i < videos.length; i++) {
+                                                videos[i].style.display = 'none';
+                                            }
+                                        }
+                                    })();
+                                    """.trimIndent(),
+                                    null
+                                )
+                            }
                             val currentHost = Uri.parse(url.orEmpty()).host.orEmpty()
                             if (currentHost in target.autoCompleteHosts &&
                                 !saved &&

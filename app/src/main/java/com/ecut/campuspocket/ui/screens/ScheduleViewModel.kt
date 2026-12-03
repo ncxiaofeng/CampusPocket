@@ -9,21 +9,35 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.ecut.campuspocket.AppContainer
+import com.ecut.campuspocket.data.ClassTimes
 import com.ecut.campuspocket.data.local.CourseEntity
 import com.ecut.campuspocket.data.local.ExamEntity
+import com.ecut.campuspocket.data.notifications.LiveUpdateManager
 import com.ecut.campuspocket.data.repository.ExamRepository
 import com.ecut.campuspocket.data.repository.JwSyncManager
 import com.ecut.campuspocket.data.repository.ScheduleRepository
 import com.ecut.campuspocket.data.schedule.ParsedItemKind
 import com.ecut.campuspocket.data.schedule.ParsedScheduleDraft
+import com.ecut.campuspocket.data.schedule.ResolvedDayCourse
 import com.ecut.campuspocket.data.schedule.ScheduleAdjustmentStore
+import com.ecut.campuspocket.data.schedule.ScheduleAdjustmentType
+import com.ecut.campuspocket.data.schedule.ScheduleAdjustments
 import com.ecut.campuspocket.data.schedule.ScheduleDayAdjustment
 import com.ecut.campuspocket.data.schedule.ScheduleExamFusion
 import com.ecut.campuspocket.network.SessionExpiredException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.time.Duration
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
 
 class ScheduleViewModel(
     private val repository: ScheduleRepository,
@@ -47,6 +61,135 @@ class ScheduleViewModel(
         )
 
     val adjustments: StateFlow<List<ScheduleDayAdjustment>> = adjustmentStore.adjustments
+
+    /**
+     * 仅在分钟边界触发的本地时间流，避免每秒发射导致 Compose 整页高频重组。
+     */
+    private val minuteTicker: Flow<LocalDateTime> = flow {
+        while (true) {
+            val now = LocalDateTime.now()
+            emit(now)
+            val delayMs = (60_000L - (now.second * 1_000L + now.nano / 1_000_000L))
+                .coerceIn(1_000L, 60_000L)
+            delay(delayMs)
+        }
+    }
+
+    /**
+     * 实时订阅 Room 课表、调休规则与分钟级时钟，输出今日日程与下节课倒计时状态。
+     */
+    val todayCountdownUiState: StateFlow<TodayScheduleCountdownUiState> = combine(
+        courses,
+        adjustments,
+        minuteTicker
+    ) { allCourses, allAdjustments, now ->
+        computeTodayScheduleState(
+            allCourses = allCourses,
+            adjustments = allAdjustments,
+            now = now
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = TodayScheduleCountdownUiState()
+    )
+
+    init {
+        // 自动监听课程状态并在本地触发/更新/清理 Live Update 通知，形成全自动闭环
+        viewModelScope.launch {
+            todayCountdownUiState.collect { uiState ->
+                runCatching {
+                    val context = AppContainer.applicationContext
+                    val prefs = AppContainer.preferences
+                    if (prefs.courseReminders && prefs.liveCapsuleEnabled) {
+                        syncLiveUpdateFromState(context, uiState)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun syncLiveUpdateFromState(
+        context: android.content.Context,
+        uiState: TodayScheduleCountdownUiState
+    ) {
+        val active = uiState.activeCourse?.course
+        val today = LocalDate.now()
+
+        // 触发前二次拦截：若当天已配置放假停课（REST）或课程已被调休移除，立即撤下实况通知
+        val adjMap = adjustments.value.associateBy { it.targetDate }
+        val todayAdj = adjMap[today.toString()]
+        val isRestDay = todayAdj?.type == ScheduleAdjustmentType.REST
+        val stillScheduled = active != null && ScheduleAdjustments
+            .resolveDayCourses(courses.value, today, adjMap)
+            .any { it.course.id == active.id && it.course.title == active.title }
+        if (isRestDay || (active != null && !stillScheduled)) {
+            LiveUpdateManager.cancelActiveCourseCountdown(context)
+            return
+        }
+
+        when {
+            uiState.isInClass && active != null -> {
+                val startPeriod = active.startPeriod.takeIf { it > 0 } ?: ((active.startSlot - 1) * 2 + 1)
+                val endPeriod = active.endPeriod.takeIf { it > 0 } ?: (startPeriod + (active.slotSpan * 2) - 1)
+                val startClock = ClassTimes.startTime(startPeriod) ?: return
+                val endClock = ClassTimes.endTime(endPeriod) ?: return
+                val startTime = runCatching { LocalTime.parse(startClock) }.getOrNull() ?: return
+                val endTime = runCatching { LocalTime.parse(endClock) }.getOrNull() ?: return
+                val zone = ZoneId.systemDefault()
+                val startMillis = LocalDateTime.of(today, startTime).atZone(zone).toInstant().toEpochMilli()
+                val endMillis = LocalDateTime.of(today, endTime).atZone(zone).toInstant().toEpochMilli()
+                val room = listOf(active.campus, active.room).filter { it.isNotBlank() }.joinToString(" ")
+
+                LiveUpdateManager.postCourseCountdown(
+                    context = context,
+                    request = LiveUpdateManager.CourseLiveUpdateRequest(
+                        uniqueKey = "${today}|${active.title}|$startPeriod",
+                        courseName = active.title,
+                        room = room,
+                        startClock = startClock,
+                        endClock = endClock,
+                        startMillis = startMillis,
+                        endMillis = endMillis,
+                        leadMinutes = 30,
+                        minutesLeft = 0,
+                        isInClass = true
+                    )
+                )
+            }
+            uiState.minutesUntilNext != null && uiState.minutesUntilNext in 0..30 && active != null -> {
+                val startPeriod = active.startPeriod.takeIf { it > 0 } ?: ((active.startSlot - 1) * 2 + 1)
+                val endPeriod = active.endPeriod.takeIf { it > 0 } ?: (startPeriod + (active.slotSpan * 2) - 1)
+                val startClock = ClassTimes.startTime(startPeriod) ?: return
+                val endClock = ClassTimes.endTime(endPeriod) ?: ""
+                val startTime = runCatching { LocalTime.parse(startClock) }.getOrNull() ?: return
+                val endTime = runCatching { LocalTime.parse(endClock) }.getOrNull() ?: startTime.plusMinutes(45)
+                val zone = ZoneId.systemDefault()
+                val startMillis = LocalDateTime.of(today, startTime).atZone(zone).toInstant().toEpochMilli()
+                val endMillis = LocalDateTime.of(today, endTime).atZone(zone).toInstant().toEpochMilli()
+                val room = listOf(active.campus, active.room).filter { it.isNotBlank() }.joinToString(" ")
+
+                LiveUpdateManager.postCourseCountdown(
+                    context = context,
+                    request = LiveUpdateManager.CourseLiveUpdateRequest(
+                        uniqueKey = "${today}|${active.title}|$startPeriod",
+                        courseName = active.title,
+                        room = room,
+                        startClock = startClock,
+                        endClock = endClock,
+                        startMillis = startMillis,
+                        endMillis = endMillis,
+                        leadMinutes = 30,
+                        minutesLeft = uiState.minutesUntilNext,
+                        isInClass = false
+                    )
+                )
+            }
+            else -> {
+                LiveUpdateManager.cancelActiveCourseCountdown(context)
+            }
+        }
+    }
 
     var isSyncing by mutableStateOf(false)
         private set
@@ -258,6 +401,122 @@ class ScheduleViewModel(
                     syncManager = AppContainer.jwSyncManager
                 )
             }
+        }
+    }
+}
+
+data class TodayScheduleCountdownUiState(
+    val todayCourses: List<ResolvedDayCourse> = emptyList(),
+    val activeCourse: ResolvedDayCourse? = null,
+    val nextCourse: ResolvedDayCourse? = null,
+    val isInClass: Boolean = false,
+    val minutesUntilNext: Int? = null,
+    val headlineText: String = "无课",
+    val subtitleText: String = "今日暂无课程安排",
+    val currentHour: Int = 12
+)
+
+internal fun computeTodayScheduleState(
+    allCourses: List<CourseEntity>,
+    adjustments: List<ScheduleDayAdjustment>,
+    now: LocalDateTime
+): TodayScheduleCountdownUiState {
+    val today: LocalDate = now.toLocalDate()
+    val nowTime: LocalTime = now.toLocalTime()
+    val adjMap = adjustments.associateBy { it.targetDate }
+    val todayCourses = ScheduleAdjustments.resolveDayCourses(allCourses, today, adjMap)
+        .sortedBy { resolved ->
+            resolved.course.startPeriod.takeIf { it > 0 }
+                ?: ((resolved.course.startSlot - 1) * 2 + 1)
+        }
+
+    if (todayCourses.isEmpty()) {
+        return TodayScheduleCountdownUiState(
+            todayCourses = emptyList(),
+            headlineText = "无课",
+            subtitleText = "今日暂无课程安排",
+            currentHour = now.hour
+        )
+    }
+
+    var inProgress: ResolvedDayCourse? = null
+    var upcoming: ResolvedDayCourse? = null
+    var upcomingMinutes: Int? = null
+
+    for (resolved in todayCourses) {
+        val c = resolved.course
+        val startPeriod = c.startPeriod.takeIf { it > 0 } ?: ((c.startSlot - 1) * 2 + 1)
+        val endPeriod = c.endPeriod.takeIf { it > 0 } ?: (startPeriod + (c.slotSpan * 2) - 1)
+        val startClock = ClassTimes.startTime(startPeriod) ?: continue
+        val endClock = ClassTimes.endTime(endPeriod) ?: continue
+        val startTime = runCatching { LocalTime.parse(startClock) }.getOrNull() ?: continue
+        val endTime = runCatching { LocalTime.parse(endClock) }.getOrNull() ?: continue
+
+        if (!nowTime.isBefore(startTime) && nowTime.isBefore(endTime)) {
+            if (inProgress == null) inProgress = resolved
+        } else if (nowTime.isBefore(startTime)) {
+            val mins = Duration.between(nowTime, startTime).toMinutes().toInt().coerceAtLeast(0)
+            if (upcoming == null) {
+                upcoming = resolved
+                upcomingMinutes = mins
+            }
+        }
+    }
+
+    return when {
+        inProgress != null -> {
+            val nextSubtitle = upcoming?.let {
+                val p = it.course.startPeriod.takeIf { sp -> sp > 0 } ?: ((it.course.startSlot - 1) * 2 + 1)
+                val clock = ClassTimes.startTime(p) ?: "--:--"
+                "正在上「${inProgress.course.title}」 · 下节 $clock ${it.course.title}"
+            } ?: "正在上「${inProgress.course.title}」"
+            TodayScheduleCountdownUiState(
+                todayCourses = todayCourses,
+                activeCourse = inProgress,
+                nextCourse = upcoming,
+                isInClass = true,
+                minutesUntilNext = 0,
+                headlineText = "上课中",
+                subtitleText = nextSubtitle,
+                currentHour = now.hour
+            )
+        }
+        upcoming != null && upcomingMinutes != null -> {
+            if (upcomingMinutes == 0) {
+                TodayScheduleCountdownUiState(
+                    todayCourses = todayCourses,
+                    activeCourse = upcoming,
+                    nextCourse = upcoming,
+                    isInClass = true,
+                    minutesUntilNext = 0,
+                    headlineText = "上课中",
+                    subtitleText = "「${upcoming.course.title}」即将开始",
+                    currentHour = now.hour
+                )
+            } else {
+                TodayScheduleCountdownUiState(
+                    todayCourses = todayCourses,
+                    activeCourse = upcoming,
+                    nextCourse = upcoming,
+                    isInClass = false,
+                    minutesUntilNext = upcomingMinutes,
+                    headlineText = "${upcomingMinutes}′",
+                    subtitleText = "距离下一节课还有",
+                    currentHour = now.hour
+                )
+            }
+        }
+        else -> {
+            TodayScheduleCountdownUiState(
+                todayCourses = todayCourses,
+                activeCourse = null,
+                nextCourse = null,
+                isInClass = false,
+                minutesUntilNext = null,
+                headlineText = "已结束",
+                subtitleText = "今日课程已全部结束",
+                currentHour = now.hour
+            )
         }
     }
 }

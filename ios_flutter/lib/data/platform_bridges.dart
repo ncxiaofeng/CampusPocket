@@ -117,3 +117,102 @@ class OfflineOcrBridge {
     }
   }
 }
+
+/// iOS ActivityKit 灵动岛 / 锁屏实况活动原生通道封装。
+///
+/// 纯本地驱动，不依赖 APNs 远程推送。Dart 层仅传递课程倒计时元数据，
+/// 灵动岛 Compact / Expanded 视图由 iOS Widget Extension 原生 SwiftUI 渲染。
+class LiveActivityBridge {
+  static const MethodChannel _channel =
+      MethodChannel('com.ecut.campuspocket/live_activity');
+
+  /// 启动课前倒计时 Live Activity。
+  static Future<bool> startCourseCountdown({
+    required String courseId,
+    required String courseName,
+    required String room,
+    required String startClock,
+    required int startTimestampMs,
+  }) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('start', {
+        'courseId': courseId,
+        'courseName': courseName,
+        'room': room,
+        'startClock': startClock,
+        'startTimestampMs': startTimestampMs,
+      });
+      return ok == true;
+    } on MissingPluginException {
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 更新当前进行中的课前倒计时 Live Activity。
+  static Future<bool> updateCourseCountdown({
+    required String courseName,
+    required String room,
+    required String startClock,
+    required int startTimestampMs,
+  }) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('update', {
+        'courseName': courseName,
+        'room': room,
+        'startClock': startClock,
+        'startTimestampMs': startTimestampMs,
+      });
+      return ok == true;
+    } on MissingPluginException {
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 结束所有课前倒计时 Live Activity。
+  static Future<void> endCourseCountdown() async {
+    try {
+      await _channel.invokeMethod<bool>('end');
+    } on MissingPluginException {
+      // 非 iOS 16.2+ 或测试环境忽略
+    } catch (_) {}
+  }
+
+  /// 查询 iOS 系统是否已允许当前 App 展示「实时活动」。
+  static Future<bool> areActivitiesEnabled() async {
+    try {
+      final enabled = await _channel.invokeMethod<bool>('checkPermission');
+      return enabled == true;
+    } on MissingPluginException {
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 引导跳转至 iOS 系统「设置 -> 冻小梨」页面开启实时活动权限。
+  static Future<void> openAppSettings() async {
+    try {
+      await _channel.invokeMethod<bool>('openSettings');
+    } on MissingPluginException {
+      // 非 iOS 环境忽略
+    } catch (_) {}
+  }
+
+  /// 最小可验证闭环示例数据流：一键触发 15 分钟课前倒计时。
+  static Future<bool> startSampleCountdown() {
+    final targetMs = DateTime.now()
+        .add(const Duration(minutes: 15))
+        .millisecondsSinceEpoch;
+    return startCourseCountdown(
+      courseId: 'sample_gnss_15m',
+      courseName: 'GNSS 原理与应用',
+      room: '广兰校园 3-608',
+      startClock: '14:00',
+      startTimestampMs: targetMs,
+    );
+  }
+}

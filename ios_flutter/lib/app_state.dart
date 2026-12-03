@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -5,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'core/campus_endpoints.dart';
+import 'core/class_times.dart';
 import 'core/coordinate_converter.dart';
 import 'core/exceptions.dart';
 import 'core/schedule_adjustments.dart';
@@ -34,7 +36,7 @@ import 'network/weather_client.dart';
 /// 全局应用状态容器：统一管理加密登录态、运行期配置、本地缓存与全量校园业务。
 class CampusAppState extends ChangeNotifier {
   CampusAppState({SecureVault? vault})
-      : _vault = vault ?? KeychainSecureVault() {
+    : _vault = vault ?? KeychainSecureVault() {
     authRepository = AuthRepository(_vault);
     runtimeConfigStore = RuntimeConfigStore(_vault);
     credentialVault = CredentialVault(_vault);
@@ -79,8 +81,8 @@ class CampusAppState extends ChangeNotifier {
     updateChecker = UpdateChecker(httpClient);
   }
 
-  static const String appVersion = '0.6.6';
-  static const int appBuildNumber = 19;
+  static const String appVersion = '0.7.5';
+  static const int appBuildNumber = 22;
 
   static const String _kCoursesCache = 'cp_cache_courses_v1';
   static const String _kGradesCache = 'cp_cache_grades_v1';
@@ -90,6 +92,11 @@ class CampusAppState extends ChangeNotifier {
   static const String _kWeatherPref = 'cp_pref_weather_loc_v1';
   static const String _kLastSyncTime = 'cp_last_sync_at_v1';
   static const String _kChaoxingUid = 'cp_chaoxing_unique_id_v1';
+  static const String _kZhihuishuSnapshot = 'zhs_snapshot_v2';
+  static const String _kZhihuishuAutoMute = 'zhs_auto_mute_v1';
+  static const String _kZhihuishuPlaybackRate = 'zhs_playback_rate_v1';
+  static const String _kZhihuishuAutoNext = 'zhs_auto_next_v1';
+  static const String _kZhihuishuAutoQuiz = 'zhs_auto_quiz_v1';
   static const String _kHuiLifeScanned = 'cp_huilife_scanned_devices_v1';
   static const String _kHuiLifeUid = 'cp_huilife_uid_v1';
 
@@ -138,6 +145,7 @@ class CampusAppState extends ChangeNotifier {
   bool hasVpnSession = false;
   bool hasUjingSession = false;
   bool hasChaoxingSession = false;
+  bool hasZhihuishuSession = false;
   bool hasHuiLifeAccount = false;
   bool hasHuiLifeApp = false;
   bool sessionExpired = false;
@@ -153,8 +161,8 @@ class CampusAppState extends ChangeNotifier {
   String? jwError;
 
   Map<String, ScheduleDayAdjustment> get scheduleAdjustmentsByDate => {
-        for (final a in scheduleAdjustments) a.targetDate: a,
-      };
+    for (final a in scheduleAdjustments) a.targetDate: a,
+  };
 
   // 校园卡数据
   CampusCardOverview? cardOverview;
@@ -195,6 +203,20 @@ class CampusAppState extends ChangeNotifier {
   bool loadingChaoxing = false;
   String? chaoxingError;
 
+  // 智慧树数据（只读 DOM 同步 + 挂课控制台）
+  ZhihuishuSnapshot? zhihuishu;
+  bool loadingZhihuishu = false;
+  String? zhihuishuError;
+  bool zhihuishuAutoMute = true;
+  double zhihuishuPlaybackRate = 1.0;
+  bool zhihuishuAutoNext = true;
+  bool zhihuishuAutoQuiz = true;
+
+  /// 应用内悬浮挂课：任意 Tab 存活的可拖拽胶囊 / 可展开小窗。
+  String? zhihuishuFloatingUrl;
+  String zhihuishuFloatingTitle = '';
+  bool zhihuishuFloatingActive = false;
+
   // 天气 & 图书馆
   WeatherSnapshot? weather;
   String weatherLocationPref = 'auto';
@@ -226,6 +248,9 @@ class CampusAppState extends ChangeNotifier {
     }
     if (hasChaoxingSession) {
       refreshChaoxing(silent: true);
+    }
+    if (hasZhihuishuSession) {
+      refreshZhihuishu(silent: true);
     }
     if (hasHuiLifeAccount || hasHuiLifeApp) {
       refreshHuiLife(silent: true);
@@ -263,12 +288,13 @@ class CampusAppState extends ChangeNotifier {
     final rawAdjustments = prefs.getString(_kScheduleAdjustments);
     if (rawAdjustments != null && rawAdjustments.isNotEmpty) {
       try {
-        scheduleAdjustments = (jsonDecode(rawAdjustments) as List)
-            .whereType<Map<String, dynamic>>()
-            .map(ScheduleDayAdjustment.fromJson)
-            .where((a) => a.targetDate.isNotEmpty)
-            .toList()
-          ..sort((a, b) => a.targetDate.compareTo(b.targetDate));
+        scheduleAdjustments =
+            (jsonDecode(rawAdjustments) as List)
+                .whereType<Map<String, dynamic>>()
+                .map(ScheduleDayAdjustment.fromJson)
+                .where((a) => a.targetDate.isNotEmpty)
+                .toList()
+              ..sort((a, b) => a.targetDate.compareTo(b.targetDate));
       } catch (_) {}
     }
 
@@ -300,33 +326,55 @@ class CampusAppState extends ChangeNotifier {
         );
       } catch (_) {}
     }
+
+    final rawZhs = prefs.getString(_kZhihuishuSnapshot);
+    if (rawZhs != null && rawZhs.isNotEmpty) {
+      try {
+        zhihuishu = ZhihuishuSnapshot.fromJson(
+          jsonDecode(rawZhs) as Map<String, dynamic>,
+        );
+      } catch (_) {}
+    }
+    zhihuishuAutoMute = prefs.getBool(_kZhihuishuAutoMute) ?? true;
+    zhihuishuPlaybackRate = prefs.getDouble(_kZhihuishuPlaybackRate) ?? 1.0;
+    if (!const [1.0, 1.25, 1.5].contains(zhihuishuPlaybackRate)) {
+      zhihuishuPlaybackRate = 1.0;
+    }
+    zhihuishuAutoNext = prefs.getBool(_kZhihuishuAutoNext) ?? true;
+    zhihuishuAutoQuiz = prefs.getBool(_kZhihuishuAutoQuiz) ?? true;
   }
 
   Future<void> refreshSessionFlags() async {
     hasCasMaster = await ssoManager.hasMasterSession();
-    hasJwSession =
-        (await authRepository.loadCookiesForHost('172.20.130.13')).isNotEmpty;
-    hasProxySession =
-        (await authRepository.loadCookiesForHost(CampusEndpoints.jwProxyHost))
-            .isNotEmpty;
+    hasJwSession = (await authRepository.loadCookiesForHost('172.20.130.13'))
+        .isNotEmpty;
+    hasProxySession = (await authRepository.loadCookiesForHost(
+      CampusEndpoints.jwProxyHost,
+    )).isNotEmpty;
     hasVpnSession =
         (await authRepository.getCredential(CampusEndpoints.systemCas)) != null;
     hasUjingSession =
         (await authRepository.getCredential(CampusEndpoints.systemUjing)) !=
-            null;
+        null;
     hasChaoxingSession = await chaoxingClient.hasSession();
-    hasHuiLifeAccount = (await authRepository
-            .getCredential(CampusEndpoints.systemHuiLifeAccount)) !=
+    hasZhihuishuSession = await _detectZhihuishuSession();
+    hasHuiLifeAccount =
+        (await authRepository.getCredential(
+          CampusEndpoints.systemHuiLifeAccount,
+        )) !=
         null;
     hasHuiLifeApp =
-        (await authRepository.getCredential(CampusEndpoints.systemHuiLifeApp)) !=
-            null;
+        (await authRepository.getCredential(
+          CampusEndpoints.systemHuiLifeApp,
+        )) !=
+        null;
 
     if (hasCasMaster) {
       sessionExpired = false;
       sessionExpiredMessage = null;
     }
     notifyListeners();
+    startLiveActivityWatcher();
   }
 
   Future<bool> refreshNetwork() async {
@@ -366,9 +414,9 @@ class CampusAppState extends ChangeNotifier {
     if (netState != CampusNetworkState.onCampus) {
       await refreshNetwork();
     }
-    final hasProxy =
-        (await authRepository.loadCookiesForHost(CampusEndpoints.jwProxyHost))
-            .isNotEmpty;
+    final hasProxy = (await authRepository.loadCookiesForHost(
+      CampusEndpoints.jwProxyHost,
+    )).isNotEmpty;
     if (netState == CampusNetworkState.onCampus) {
       return [
         const JwBaseUrl(CampusEndpoints.jwBaseUrl, isProxy: false),
@@ -408,8 +456,7 @@ class CampusAppState extends ChangeNotifier {
       try {
         final fetchedExams = await jwAdapter.fetchExams();
         final preservedCustomExams = exams.where((e) => e.isCustom).toList();
-        exams = [...fetchedExams, ...preservedCustomExams]
-          ..sort(_compareExams);
+        exams = [...fetchedExams, ...preservedCustomExams]..sort(_compareExams);
         await _persistExams();
       } catch (_) {}
 
@@ -538,8 +585,9 @@ class CampusAppState extends ChangeNotifier {
   }
 
   Future<String> saveReviewedDrafts(List<ParsedScheduleDraft> drafts) async {
-    final active =
-        drafts.where((d) => d.selected && d.title.trim().isNotEmpty).toList();
+    final active = drafts
+        .where((d) => d.selected && d.title.trim().isNotEmpty)
+        .toList();
     if (active.isEmpty) return '未选中任何条目';
     var courseCount = 0;
     var examCount = 0;
@@ -609,7 +657,10 @@ class CampusAppState extends ChangeNotifier {
     notifyListeners();
     try {
       final nextPage = _cardBillsPage + 1;
-      final pageData = await cardClient.fetchBills(page: nextPage, pageSize: 30);
+      final pageData = await cardClient.fetchBills(
+        page: nextPage,
+        pageSize: 30,
+      );
       cardBills = [...cardBills, ...pageData.items];
       cardBillsTotal = pageData.total;
       _cardBillsPage = nextPage;
@@ -668,8 +719,9 @@ class CampusAppState extends ChangeNotifier {
   }
 
   Future<void> refreshUjing() async {
-    final cred =
-        await authRepository.getCredential(CampusEndpoints.systemUjing);
+    final cred = await authRepository.getCredential(
+      CampusEndpoints.systemUjing,
+    );
     if (cred == null || cred.cookie.trim().isEmpty) {
       hasUjingSession = false;
       notifyListeners();
@@ -685,8 +737,10 @@ class CampusAppState extends ChangeNotifier {
       if (ujingCampusPref == 'auto') {
         final pos = await DeviceLocationBridge.getCurrentLocation();
         if (pos != null) {
-          final gcj =
-              CoordinateConverter.wgs84ToGcj02(pos.latitude, pos.longitude);
+          final gcj = CoordinateConverter.wgs84ToGcj02(
+            pos.latitude,
+            pos.longitude,
+          );
           lat = gcj.$1;
           lng = gcj.$2;
           ujingLocationLabel = '当前位置（已纠偏）';
@@ -694,9 +748,8 @@ class CampusAppState extends ChangeNotifier {
           ujingLocationLabel = '${kUjingCampuses.first.name}（定位未授权回退）';
         }
       } else {
-        final found = kUjingCampuses
-                .where((c) => c.id == ujingCampusPref)
-                .firstOrNull ??
+        final found =
+            kUjingCampuses.where((c) => c.id == ujingCampusPref).firstOrNull ??
             kUjingCampuses.first;
         lat = found.latitude;
         lng = found.longitude;
@@ -775,10 +828,7 @@ class CampusAppState extends ChangeNotifier {
 
   Future<void> addHuiLifeScannedDevice(HuiLifeDevice device) async {
     huiLifeScannedIds.add(device.id);
-    await _prefs?.setStringList(
-      _kHuiLifeScanned,
-      huiLifeScannedIds.toList(),
-    );
+    await _prefs?.setStringList(_kHuiLifeScanned, huiLifeScannedIds.toList());
     if (!huiLifeDevices.any((d) => d.id == device.id)) {
       huiLifeDevices = [device, ...huiLifeDevices];
     }
@@ -790,8 +840,9 @@ class CampusAppState extends ChangeNotifier {
     final appToken = await getHuiLifeToken(HuiLifePlatform.app);
     final accountToken = await getHuiLifeToken(HuiLifePlatform.account);
     final activeToken = appToken ?? accountToken;
-    final activePlatform =
-        appToken != null ? HuiLifePlatform.app : HuiLifePlatform.account;
+    final activePlatform = appToken != null
+        ? HuiLifePlatform.app
+        : HuiLifePlatform.account;
     if (activeToken == null) return;
 
     loadingHuiLife = true;
@@ -804,21 +855,27 @@ class CampusAppState extends ChangeNotifier {
       }
 
       try {
-        huiLifeWallet =
-            await huiLifeClient.fetchWallet(activeToken, activePlatform);
+        huiLifeWallet = await huiLifeClient.fetchWallet(
+          activeToken,
+          activePlatform,
+        );
       } catch (_) {}
 
       try {
-        final master =
-            await huiLifeClient.fetchMaster(activeToken, activePlatform);
+        final master = await huiLifeClient.fetchMaster(
+          activeToken,
+          activePlatform,
+        );
         for (final d in master) {
           mergedDevices[d.id] = d;
         }
       } catch (_) {}
 
       try {
-        huiLifeBills =
-            await huiLifeClient.fetchBills(activeToken, activePlatform);
+        huiLifeBills = await huiLifeClient.fetchBills(
+          activeToken,
+          activePlatform,
+        );
         for (final b in huiLifeBills) {
           if (b.deviceId.isNotEmpty && !mergedDevices.containsKey(b.deviceId)) {
             mergedDevices[b.deviceId] = HuiLifeDevice(
@@ -847,8 +904,9 @@ class CampusAppState extends ChangeNotifier {
     final appToken = await getHuiLifeToken(HuiLifePlatform.app);
     final accountToken = await getHuiLifeToken(HuiLifePlatform.account);
     final token = appToken ?? accountToken;
-    final platform =
-        appToken != null ? HuiLifePlatform.app : HuiLifePlatform.account;
+    final platform = appToken != null
+        ? HuiLifePlatform.app
+        : HuiLifePlatform.account;
     if (token == null || huiLifeDevices.isEmpty) return;
 
     for (final dev in huiLifeDevices) {
@@ -910,6 +968,237 @@ class CampusAppState extends ChangeNotifier {
     }
   }
 
+  // ---- 智慧树（只读 DOM 同步 + 应用内悬浮挂课）----
+
+  Future<bool> _detectZhihuishuSession() async {
+    if (await authRepository.getCredential(CampusEndpoints.systemZhihuishu) !=
+        null) {
+      return true;
+    }
+    for (final host in const [
+      'onlineweb.zhihuishu.com',
+      'passport.zhihuishu.com',
+    ]) {
+      if ((await authRepository.loadCookiesForHost(host)).isNotEmpty) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Future<void> refreshZhihuishu({bool silent = false}) async {
+    if (loadingZhihuishu) return;
+    loadingZhihuishu = true;
+    if (!silent) zhihuishuError = null;
+    notifyListeners();
+    try {
+      hasZhihuishuSession = await _detectZhihuishuSession();
+      if (!hasZhihuishuSession) {
+        zhihuishu = null;
+        zhihuishuError = null;
+        return;
+      }
+      // 快照数据只在官方看课页完成 DOM 提取时写入；此处仅复检会话状态。
+      zhihuishuError = null;
+    } catch (e) {
+      if (!silent) zhihuishuError = '智慧树同步失败：$e';
+    } finally {
+      loadingZhihuishu = false;
+      notifyListeners();
+    }
+  }
+
+  /// 解析看课页注入脚本返回的 JSON（可能是被 JSON.stringify 二次编码的字符串），
+  /// 与 Android ZhihuishuRepository.updateFromDomJson 行为一致：空数据不覆盖旧快照，
+  /// 作业/考试按「课程|标题」合并去重。
+  Future<void> updateZhihuishuFromDomJson(String raw) async {
+    try {
+      var trimmed = raw.trim();
+      if (trimmed.isEmpty || trimmed == 'null') return;
+      if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+        try {
+          final decoded = jsonDecode(trimmed);
+          if (decoded is String) trimmed = decoded;
+        } catch (_) {}
+      }
+      final obj = jsonDecode(trimmed) as Map<String, dynamic>;
+
+      ZhihuishuCourse parseCourse(Map<String, dynamic> item, int index) {
+        final name = (item['name'] ?? '').toString().trim();
+        return ZhihuishuCourse(
+          courseId: (item['courseId'] ?? 'c_$index').toString(),
+          recruitId: (item['recruitId'] ?? '').toString(),
+          name: name,
+          teacher: (item['teacher'] ?? '').toString().trim(),
+          progressText: (item['progressText'] ?? '').toString().trim(),
+          progressPercent: ((item['progressPercent'] as num?)?.toInt() ?? 0)
+              .clamp(0, 100),
+          url: (item['url'] ?? '').toString().isEmpty
+              ? CampusEndpoints.zhihuishuStudyHallUrl
+              : (item['url'] ?? '').toString(),
+        );
+      }
+
+      ZhihuishuSign parseSign(Map<String, dynamic> item, int index) {
+        final title = (item['title'] ?? '').toString().trim();
+        return ZhihuishuSign(
+          id: (item['id'] ?? 's_$index').toString(),
+          title: title,
+          courseName: (item['courseName'] ?? '见面课').toString(),
+          statusText: (item['statusText'] ?? '进行中').toString(),
+          url: (item['url'] ?? '').toString().isEmpty
+              ? CampusEndpoints.zhihuishuStudyHallUrl
+              : (item['url'] ?? '').toString(),
+        );
+      }
+
+      ZhihuishuTask parseTask(
+        Map<String, dynamic> item,
+        String type,
+        String fallbackStatus,
+      ) {
+        final title = (item['title'] ?? '').toString().trim();
+        return ZhihuishuTask(
+          type: type,
+          title: title,
+          courseName: (item['courseName'] ?? '智慧树课程').toString(),
+          statusText: (item['statusText'] ?? fallbackStatus).toString(),
+          detail: (item['detail'] ?? '').toString(),
+          isPending: item['isPending'] != false,
+          url: (item['url'] ?? '').toString().isEmpty
+              ? CampusEndpoints.zhihuishuStudyHallUrl
+              : (item['url'] ?? '').toString(),
+        );
+      }
+
+      List<Map<String, dynamic>> arrayOf(String key) =>
+          ((obj[key] as List?) ?? const [])
+              .whereType<Map<String, dynamic>>()
+              .toList();
+
+      final courses = <ZhihuishuCourse>[];
+      final seenCourses = <String>{};
+      for (final entry in arrayOf('courses').asMap().entries) {
+        final course = parseCourse(entry.value, entry.key);
+        if (course.name.isEmpty || seenCourses.contains(course.name)) continue;
+        seenCourses.add(course.name);
+        courses.add(course);
+      }
+      final signs = <ZhihuishuSign>[];
+      final seenSigns = <String>{};
+      for (final entry in arrayOf('signs').asMap().entries) {
+        final sign = parseSign(entry.value, entry.key);
+        if (sign.title.isEmpty) continue;
+        final key = '${sign.courseName}|${sign.title}';
+        if (seenSigns.contains(key)) continue;
+        seenSigns.add(key);
+        signs.add(sign);
+      }
+      final works = arrayOf('works')
+          .where((e) => (e['title'] ?? '').toString().trim().isNotEmpty)
+          .map((e) => parseTask(e, 'work', '待查看'))
+          .toList();
+      final exams = arrayOf('exams')
+          .where((e) => (e['title'] ?? '').toString().trim().isNotEmpty)
+          .map((e) => parseTask(e, 'exam', '待考试'))
+          .toList();
+
+      if (courses.isEmpty && signs.isEmpty && works.isEmpty && exams.isEmpty) {
+        return;
+      }
+
+      List<ZhihuishuTask> mergeTasks(
+        List<ZhihuishuTask> existing,
+        List<ZhihuishuTask> incoming,
+      ) {
+        if (incoming.isEmpty) return existing;
+        final byKey = <String, ZhihuishuTask>{
+          for (final t in existing) '${t.courseName}|${t.title}': t,
+        };
+        for (final t in incoming) {
+          byKey['${t.courseName}|${t.title}'] = t;
+        }
+        return byKey.values.toList();
+      }
+
+      final prev = zhihuishu;
+      zhihuishu = ZhihuishuSnapshot(
+        courses: courses.isNotEmpty ? courses : (prev?.courses ?? const []),
+        signs: signs.isNotEmpty ? signs : (prev?.signs ?? const []),
+        works: mergeTasks(prev?.works ?? const [], works),
+        exams: mergeTasks(prev?.exams ?? const [], exams),
+        fetchedAt: DateTime.now().millisecondsSinceEpoch,
+      );
+      await _prefs?.setString(
+        _kZhihuishuSnapshot,
+        jsonEncode(zhihuishu!.toJson()),
+      );
+      zhihuishuError = null;
+      notifyListeners();
+    } catch (_) {
+      // DOM 提取脚本偶发返回非 JSON（如页面尚未渲染完成时），保持旧快照不报错。
+    }
+  }
+
+  Future<void> logoutZhihuishu() async {
+    stopZhihuishuFloating();
+    await authRepository.clearSystem(
+      CampusEndpoints.systemZhihuishu,
+      CampusEndpoints.zhihuishuHosts,
+    );
+    zhihuishu = null;
+    zhihuishuError = null;
+    hasZhihuishuSession = false;
+    await _prefs?.remove(_kZhihuishuSnapshot);
+    notifyListeners();
+  }
+
+  Future<void> updateZhihuishuAutoMute(bool value) async {
+    zhihuishuAutoMute = value;
+    await _prefs?.setBool(_kZhihuishuAutoMute, value);
+    notifyListeners();
+  }
+
+  Future<void> updateZhihuishuPlaybackRate(double value) async {
+    // 合规倍速：1.0x / 1.25x / 1.5x，绝不引入超速档位。
+    zhihuishuPlaybackRate = const [1.0, 1.25, 1.5].contains(value)
+        ? value
+        : 1.0;
+    await _prefs?.setDouble(_kZhihuishuPlaybackRate, zhihuishuPlaybackRate);
+    notifyListeners();
+  }
+
+  Future<void> updateZhihuishuAutoNext(bool value) async {
+    zhihuishuAutoNext = value;
+    await _prefs?.setBool(_kZhihuishuAutoNext, value);
+    notifyListeners();
+  }
+
+  Future<void> updateZhihuishuAutoQuiz(bool value) async {
+    zhihuishuAutoQuiz = value;
+    await _prefs?.setBool(_kZhihuishuAutoQuiz, value);
+    notifyListeners();
+  }
+
+  void startZhihuishuFloating({required String url, required String title}) {
+    zhihuishuFloatingUrl = url;
+    zhihuishuFloatingTitle = title;
+    zhihuishuFloatingActive = true;
+    notifyListeners();
+  }
+
+  void stopZhihuishuFloating() {
+    if (!zhihuishuFloatingActive &&
+        zhihuishuFloatingUrl == null &&
+        zhihuishuFloatingTitle.isEmpty) {
+      return;
+    }
+    zhihuishuFloatingActive = false;
+    zhihuishuFloatingUrl = null;
+    zhihuishuFloatingTitle = '';
+    notifyListeners();
+  }
+
   Future<void> _persistScheduleAdjustments() async {
     await _prefs?.setString(
       _kScheduleAdjustments,
@@ -917,7 +1206,9 @@ class CampusAppState extends ChangeNotifier {
     );
   }
 
-  Future<void> upsertScheduleAdjustments(List<ScheduleDayAdjustment> rules) async {
+  Future<void> upsertScheduleAdjustments(
+    List<ScheduleDayAdjustment> rules,
+  ) async {
     if (rules.isEmpty) return;
     final map = {for (final a in scheduleAdjustments) a.targetDate: a};
     for (final r in rules) {
@@ -961,14 +1252,19 @@ class CampusAppState extends ChangeNotifier {
     required String endDate,
     required String label,
   }) async {
-    final rules = ScheduleAdjustments.expandRestRange(startDate, endDate, label);
+    final rules = ScheduleAdjustments.expandRestRange(
+      startDate,
+      endDate,
+      label,
+    );
     await upsertScheduleAdjustments(rules);
     return rules.length;
   }
 
   Future<void> deleteScheduleAdjustment(String targetDate) async {
-    scheduleAdjustments =
-        scheduleAdjustments.where((a) => a.targetDate != targetDate).toList();
+    scheduleAdjustments = scheduleAdjustments
+        .where((a) => a.targetDate != targetDate)
+        .toList();
     await _persistScheduleAdjustments();
     notifyListeners();
   }
@@ -1039,7 +1335,8 @@ class CampusAppState extends ChangeNotifier {
           );
         }
       } else {
-        target = WeatherClient.presetLocations
+        target =
+            WeatherClient.presetLocations
                 .where((l) => l.id == weatherLocationPref)
                 .firstOrNull ??
             WeatherClient.guanglan;
@@ -1076,7 +1373,15 @@ class CampusAppState extends ChangeNotifier {
     }
   }
 
+  Timer? _liveActivityTimer;
+  String? _activeLiveActivityKey;
+  bool _activeLiveActivityInClass = false;
+
   Future<void> logoutAndClearAll() async {
+    _liveActivityTimer?.cancel();
+    _activeLiveActivityKey = null;
+    _activeLiveActivityInClass = false;
+    await LiveActivityBridge.endCourseCountdown();
     await authRepository.clearAll();
     await credentialVault.clear();
     await WkCookieBridge.clearAllCookies();
@@ -1084,6 +1389,7 @@ class CampusAppState extends ChangeNotifier {
     await _prefs?.remove(_kGradesCache);
     await _prefs?.remove(_kExamsCache);
     await _prefs?.remove(_kElectricityCache);
+    await _prefs?.remove(_kZhihuishuSnapshot);
     await _prefs?.remove(_kLastSyncTime);
     courses = const [];
     grades = const [];
@@ -1102,6 +1408,9 @@ class CampusAppState extends ChangeNotifier {
     huiLifeStatuses.clear();
     huiLifeLocalStartedAt.clear();
     chaoxing = null;
+    zhihuishu = null;
+    zhihuishuError = null;
+    stopZhihuishuFloating();
     autoLoginEnabled = false;
     autoLoginUsername = '';
     hasCasMaster = false;
@@ -1110,10 +1419,139 @@ class CampusAppState extends ChangeNotifier {
     hasVpnSession = false;
     hasUjingSession = false;
     hasChaoxingSession = false;
+    hasZhihuishuSession = false;
     hasHuiLifeAccount = false;
     hasHuiLifeApp = false;
     sessionExpired = false;
     sessionExpiredMessage = null;
     notifyListeners();
+  }
+
+  /// 启动纯本地分钟级 Live Activity 状态监听（仅 iOS 有效）。
+  void startLiveActivityWatcher() {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return;
+    _liveActivityTimer?.cancel();
+    unawaited(syncLiveActivityNow());
+    _liveActivityTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      unawaited(syncLiveActivityNow());
+    });
+  }
+
+  /// 根据当前课表与时间，自动执行 LiveActivityBridge.start / update / end。
+  Future<void> syncLiveActivityNow() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return;
+    final now = DateTime.now();
+    final adjMap = {for (final a in scheduleAdjustments) a.targetDate: a};
+    final todayCourses =
+        ScheduleAdjustments.resolveDayCourses(courses, now, adjMap)
+          ..sort((a, b) {
+            final pa = a.course.startPeriod > 0
+                ? a.course.startPeriod
+                : ((a.course.startSlot - 1) * 2 + 1);
+            final pb = b.course.startPeriod > 0
+                ? b.course.startPeriod
+                : ((b.course.startSlot - 1) * 2 + 1);
+            return pa.compareTo(pb);
+          });
+
+    if (todayCourses.isEmpty) {
+      if (_activeLiveActivityKey != null) {
+        _activeLiveActivityKey = null;
+        _activeLiveActivityInClass = false;
+        await LiveActivityBridge.endCourseCountdown();
+      }
+      return;
+    }
+
+    for (final resolved in todayCourses) {
+      final c = resolved.course;
+      final startPeriod = c.startPeriod > 0
+          ? c.startPeriod
+          : ((c.startSlot - 1) * 2 + 1);
+      final endPeriod = c.endPeriod > 0
+          ? c.endPeriod
+          : (startPeriod + (c.slotSpan * 2) - 1);
+      final startClock = ClassTimes.startTime(startPeriod);
+      final endClock = ClassTimes.endTime(endPeriod);
+      if (startClock == null || endClock == null) continue;
+
+      final startDt = _parseTodayClock(now, startClock);
+      final endDt = _parseTodayClock(now, endClock);
+      if (startDt == null || endDt == null) continue;
+
+      final room = [
+        c.campus,
+        c.room,
+      ].where((s) => s.trim().isNotEmpty).join(' ');
+      final key = '${now.year}-${now.month}-${now.day}|${c.title}|$startPeriod';
+
+      // 1. 上课中：更新（或启动）为倒计时到下课时间
+      if (!now.isBefore(startDt) && now.isBefore(endDt)) {
+        if (_activeLiveActivityKey == key && _activeLiveActivityInClass) {
+          return;
+        }
+        final ok = _activeLiveActivityKey == key
+            ? await LiveActivityBridge.updateCourseCountdown(
+                courseName: '${c.title}（上课中）',
+                room: room.isEmpty ? '教室待定' : room,
+                startClock: '$endClock 下课',
+                startTimestampMs: endDt.millisecondsSinceEpoch,
+              )
+            : await LiveActivityBridge.startCourseCountdown(
+                courseId: key,
+                courseName: '${c.title}（上课中）',
+                room: room.isEmpty ? '教室待定' : room,
+                startClock: '$endClock 下课',
+                startTimestampMs: endDt.millisecondsSinceEpoch,
+              );
+        if (ok) {
+          _activeLiveActivityKey = key;
+          _activeLiveActivityInClass = true;
+        }
+        return;
+      }
+
+      // 2. 课前 <= 30 分钟：自动开启课前倒计时
+      final minsUntil = startDt.difference(now).inMinutes;
+      if (minsUntil >= 0 && minsUntil <= 30) {
+        if (_activeLiveActivityKey == key && !_activeLiveActivityInClass) {
+          return;
+        }
+        final ok = await LiveActivityBridge.startCourseCountdown(
+          courseId: key,
+          courseName: c.title,
+          room: room.isEmpty ? '教室待定' : room,
+          startClock: startClock,
+          startTimestampMs: startDt.millisecondsSinceEpoch,
+        );
+        if (ok) {
+          _activeLiveActivityKey = key;
+          _activeLiveActivityInClass = false;
+        }
+        return;
+      }
+    }
+
+    // 3. 当天课程已结束或暂无临近课程：清理 Live Activity
+    if (_activeLiveActivityKey != null) {
+      _activeLiveActivityKey = null;
+      _activeLiveActivityInClass = false;
+      await LiveActivityBridge.endCourseCountdown();
+    }
+  }
+
+  DateTime? _parseTodayClock(DateTime date, String clock) {
+    final parts = clock.split(':');
+    if (parts.length != 2) return null;
+    final h = int.tryParse(parts[0]);
+    final m = int.tryParse(parts[1]);
+    if (h == null || m == null) return null;
+    return DateTime(date.year, date.month, date.day, h, m);
+  }
+
+  @override
+  void dispose() {
+    _liveActivityTimer?.cancel();
+    super.dispose();
   }
 }

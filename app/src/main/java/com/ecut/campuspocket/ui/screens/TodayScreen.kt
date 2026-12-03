@@ -1,7 +1,11 @@
 package com.ecut.campuspocket.ui.screens
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -53,6 +57,7 @@ import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -67,6 +72,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ecut.campuspocket.AppContainer
 import com.ecut.campuspocket.data.ClassTimes
 import com.ecut.campuspocket.data.local.CourseEntity
+import com.ecut.campuspocket.data.notifications.LiveUpdateManager
+import com.ecut.campuspocket.data.notifications.ReminderNotifier
+import com.ecut.campuspocket.ui.components.LiveUpdateStatusPill
 import com.ecut.campuspocket.data.schedule.ScheduleAdjustmentType
 import com.ecut.campuspocket.data.schedule.ScheduleAdjustments
 import com.ecut.campuspocket.data.schedule.ScheduleDayAdjustment
@@ -176,8 +184,10 @@ fun TodayScreen(
     onOpenCampusCard: () -> Unit,
     onOpenSchedule: () -> Unit,
     onOpenChaoxing: () -> Unit,
+    onOpenZhihuishu: () -> Unit,
     onOpenHuiLife: () -> Unit,
     onOpenUjing: () -> Unit = {},
+    onOpenHyperWeather: () -> Unit = {},
     modifier: Modifier = Modifier,
     vpnAuthenticated: Boolean = false,
     scheduleViewModel: ScheduleViewModel = viewModel(factory = ScheduleViewModel.Factory),
@@ -185,6 +195,7 @@ fun TodayScreen(
     campusCardViewModel: CampusCardViewModel = viewModel(factory = CampusCardViewModel.Factory),
     weatherViewModel: WeatherViewModel = viewModel(factory = WeatherViewModel.Factory),
     chaoxingViewModel: ChaoxingViewModel = viewModel(factory = ChaoxingViewModel.Factory),
+    zhihuishuViewModel: ZhihuishuViewModel = viewModel(factory = ZhihuishuViewModel.Factory),
     huiLifeViewModel: HuiLifeViewModel = viewModel(factory = HuiLifeViewModel.Factory),
     ujingViewModel: UjingViewModel = viewModel(factory = UjingViewModel.Factory)
 ) {
@@ -203,6 +214,7 @@ fun TodayScreen(
     val courses by scheduleViewModel.courses.collectAsStateWithLifecycle()
     val exams by scheduleViewModel.exams.collectAsStateWithLifecycle()
     val adjustments by scheduleViewModel.adjustments.collectAsStateWithLifecycle()
+    val countdownUiState by scheduleViewModel.todayCountdownUiState.collectAsStateWithLifecycle()
     val adjustmentsByDate = remember(adjustments) { adjustments.associateBy { it.targetDate } }
     val electricityDays by electricityViewModel.days.collectAsStateWithLifecycle()
     val configVersion by AppContainer.runtimeConfig.version.collectAsStateWithLifecycle()
@@ -246,6 +258,18 @@ fun TodayScreen(
     }
     val networkState by CampusNetworkStatus.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    var hasNotificationPermission by remember {
+        mutableStateOf(ReminderNotifier.canPostNotifications(context))
+    }
+    var showNotifSettingsGuide by remember { mutableStateOf(false) }
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotificationPermission = granted && ReminderNotifier.canPostNotifications(context)
+        if (!hasNotificationPermission) {
+            showNotifSettingsGuide = true
+        }
+    }
     var locationPermissionRequested by rememberSaveable { mutableStateOf(false) }
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -279,9 +303,11 @@ fun TodayScreen(
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        hasNotificationPermission = ReminderNotifier.canPostNotifications(context)
         weatherViewModel.refreshIfStale()
         campusCardViewModel.ensureFresh()
         chaoxingViewModel.refresh()
+        zhihuishuViewModel.refresh()
         huiLifeViewModel.refresh()
         ujingViewModel.refreshHomeSummarySilently()
         if (electricityConfigured) {
@@ -368,6 +394,7 @@ fun TodayScreen(
                 week = currentWeek,
                 todayIndex = todayIndex,
                 todayAdjustment = todayAdjustment,
+                countdownState = countdownUiState,
                 weatherSnapshot = weatherViewModel.snapshot,
                 weatherLoading = weatherViewModel.isLoading,
                 weatherMessage = weatherViewModel.message,
@@ -379,12 +406,15 @@ fun TodayScreen(
         }
 
         item {
-            ChaoxingHomeCard(
-                snapshot = chaoxingViewModel.snapshot,
-                loggedIn = chaoxingViewModel.loggedIn,
-                loading = chaoxingViewModel.loading,
-                error = chaoxingViewModel.error,
-                onClick = onOpenChaoxing
+            EduPlatformsHomeCard(
+                chaoxingSnapshot = chaoxingViewModel.snapshot,
+                chaoxingLoggedIn = chaoxingViewModel.loggedIn,
+                chaoxingLoading = chaoxingViewModel.loading,
+                chaoxingError = chaoxingViewModel.error,
+                zhihuishuSnapshot = zhihuishuViewModel.snapshot,
+                zhihuishuLoggedIn = zhihuishuViewModel.loggedIn,
+                onOpenChaoxing = onOpenChaoxing,
+                onOpenZhihuishu = onOpenZhihuishu
             )
         }
 
@@ -427,6 +457,70 @@ fun TodayScreen(
                 onOpenCampusCard = onOpenCampusCard
             )
         }
+
+        item {
+            val liveActive by LiveUpdateManager.liveNotificationActive.collectAsStateWithLifecycle()
+            val showPill = !hasNotificationPermission || liveActive
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                LiveUpdateStatusPill(
+                    visible = showPill,
+                    text = if (hasNotificationPermission) "实况通知已开启" else "点击开启实况提醒",
+                    dotColor = if (hasNotificationPermission) Color(0xFF34D399) else Color(0xFFF59E0B),
+                    textColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    onClick = if (!hasNotificationPermission) {
+                        {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                showNotifSettingsGuide = true
+                            }
+                        }
+                    } else {
+                        null
+                    }
+                )
+            }
+        }
+    }
+
+    if (showNotifSettingsGuide) {
+        AlertDialog(
+            onDismissRequest = { showNotifSettingsGuide = false },
+            title = { Text("开启通知权限") },
+            text = {
+                Text("课前倒计时与实况胶囊需要通知权限才能展示在状态栏和锁屏上。请在系统设置中允许「冻小梨」发送通知。")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showNotifSettingsGuide = false
+                        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                        }
+                        runCatching { context.startActivity(intent) }.onFailure {
+                            val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = Uri.fromParts("package", context.packageName, null)
+                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                            }
+                            runCatching { context.startActivity(fallback) }
+                        }
+                    }
+                ) {
+                    Text("去系统设置")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNotifSettingsGuide = false }) {
+                    Text("暂不开启")
+                }
+            }
+        )
     }
 }
 
@@ -495,6 +589,7 @@ private fun TodayScheduleWeatherCard(
     week: Int,
     todayIndex: Int,
     todayAdjustment: ScheduleDayAdjustment?,
+    countdownState: TodayScheduleCountdownUiState,
     weatherSnapshot: WeatherSnapshot?,
     weatherLoading: Boolean,
     weatherMessage: String?,
@@ -639,6 +734,63 @@ private fun TodayScheduleWeatherCard(
             Spacer(Modifier.height(14.dp))
             ThinDivider()
             Spacer(Modifier.height(14.dp))
+
+            // ── 融合实况倒计时：课前 60 分钟内或上课中直接在主卡片内展示 ──
+            val focusCourse = countdownState.activeCourse?.course
+            val showInlineCountdown = focusCourse != null &&
+                (countdownState.isInClass || (countdownState.minutesUntilNext != null && countdownState.minutesUntilNext <= 60))
+            if (showInlineCountdown && focusCourse != null) {
+                val roomText = listOf(focusCourse.campus, focusCourse.room)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" ")
+                    .ifBlank { "教室待定" }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
+                        .border(1.dp, glassBorderBrush(), RoundedCornerShape(16.dp))
+                        .clickable(onClick = onOpenSchedule)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = countdownState.subtitleText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "${focusCourse.title} · $roomText",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = countdownState.headlineText,
+                        style = androidx.compose.ui.text.TextStyle(
+                            fontSize = if (countdownState.headlineText.any { it.code > 127 }) 22.sp else 32.sp,
+                            fontWeight = FontWeight.Light,
+                            brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                                colors = listOf(
+                                    MaterialTheme.colorScheme.primary,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                                )
+                            )
+                        )
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+            }
 
             // ── 主区域：今日课程 / 后续课程预告（点击进课表） ──
             Column(
@@ -1097,34 +1249,45 @@ private fun WeatherHourPill(item: WeatherHourly, modifier: Modifier = Modifier) 
 }
 
 // ---------------------------------------------------------------------------
+/**
+ * 首页「学习通 + 智慧树」融合卡片：一张液态玻璃 AppCard 内以半透明分割线分隔
+ * 两个在线学习平台入口，各自保留独立状态摘要与跳转。
+ */
 @Composable
-private fun ChaoxingHomeCard(
-    snapshot: ChaoxingSnapshot?,
-    loggedIn: Boolean,
-    loading: Boolean,
-    error: String?,
-    onClick: () -> Unit
+private fun EduPlatformsHomeCard(
+    chaoxingSnapshot: ChaoxingSnapshot?,
+    chaoxingLoggedIn: Boolean,
+    chaoxingLoading: Boolean,
+    chaoxingError: String?,
+    zhihuishuSnapshot: com.ecut.campuspocket.data.remote.zhihuishu.ZhihuishuSnapshot?,
+    zhihuishuLoggedIn: Boolean,
+    onOpenChaoxing: () -> Unit,
+    onOpenZhihuishu: () -> Unit
 ) {
-    val ready = loggedIn && snapshot != null
-    val ongoingSigns = snapshot?.signs?.count { it.isOngoing } ?: 0
-    val pendingWorks = snapshot?.pendingWorks?.size ?: 0
-    val pendingExams = snapshot?.pendingExams?.size ?: 0
-    val nextTask = snapshot?.pendingWorks?.firstOrNull()
-        ?: snapshot?.pendingExams?.firstOrNull()
-    val hasPending = ongoingSigns > 0 || pendingWorks > 0 || pendingExams > 0
-
-    val hint = when {
-        !loggedIn -> "登录后查看作业、考试与签到提醒"
-        loading && snapshot == null -> "正在同步学习通…"
-        error != null -> "读取失败，点此查看详情"
-        ready && !hasPending -> "当前暂无待办任务"
-        ready -> "有待处理事项"
-        else -> "点此进入学习通"
-    }
-
-    AppCard(onClick = onClick) {
+    AppCard {
         Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // ---------- 学习通 ----------
+            val cxReady = chaoxingLoggedIn && chaoxingSnapshot != null
+            val ongoingSigns = chaoxingSnapshot?.signs?.count { it.isOngoing } ?: 0
+            val pendingWorks = chaoxingSnapshot?.pendingWorks?.size ?: 0
+            val pendingExams = chaoxingSnapshot?.pendingExams?.size ?: 0
+            val nextTask = chaoxingSnapshot?.pendingWorks?.firstOrNull()
+                ?: chaoxingSnapshot?.pendingExams?.firstOrNull()
+            val hasPending = ongoingSigns > 0 || pendingWorks > 0 || pendingExams > 0
+
+            val cxHint = when {
+                !chaoxingLoggedIn -> "登录后查看作业、考试与签到提醒"
+                chaoxingLoading && chaoxingSnapshot == null -> "正在同步学习通…"
+                chaoxingError != null -> "读取失败，点此查看详情"
+                cxReady && !hasPending -> "当前暂无待办任务"
+                cxReady -> "有待处理事项"
+                else -> "点此进入学习通"
+            }
+
+            Row(
+                modifier = Modifier.clickable(onClick = onOpenChaoxing),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 IconBadge(text = "习", color = CourseBlue, size = 36.dp)
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
@@ -1134,9 +1297,9 @@ private fun ChaoxingHomeCard(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = hint,
+                        text = cxHint,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (error != null && loggedIn) {
+                        color = if (chaoxingError != null && chaoxingLoggedIn) {
                             MaterialTheme.colorScheme.error
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
@@ -1146,12 +1309,12 @@ private fun ChaoxingHomeCard(
                     )
                 }
                 Text(
-                    text = if (loggedIn) "详情 ›" else "去登录 ›",
+                    text = if (chaoxingLoggedIn) "进入 ›" else "去登录 ›",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary
                 )
             }
-            if (ready) {
+            if (cxReady) {
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     HomeMetricTile(
@@ -1196,6 +1359,66 @@ private fun ChaoxingHomeCard(
                         )
                     }
                 }
+            }
+
+            // ---------- 半透明分割线（内嵌双子行） ----------
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 14.dp)
+                    .height(1.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(
+                                Color.Transparent,
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f),
+                                Color.Transparent
+                            )
+                        )
+                    )
+            )
+
+            // ---------- 智慧树 ----------
+            val zhsReady = zhihuishuLoggedIn && zhihuishuSnapshot != null
+            val zhsCourses = zhihuishuSnapshot?.courses?.size ?: 0
+            val zhsExams = zhihuishuSnapshot?.exams?.count { it.isPending } ?: 0
+            val zhsSigns = zhihuishuSnapshot?.signs?.size ?: 0
+            val zhsHint = when {
+                !zhihuishuLoggedIn -> "登录后同步课程、考试与悬浮挂课"
+                !zhsReady -> "点击同步我的学堂"
+                zhsCourses == 0 && zhsExams == 0 && zhsSigns == 0 -> "点击同步我的学堂"
+                else -> buildString {
+                    append("$zhsCourses 门课")
+                    if (zhsExams > 0) append(" · $zhsExams 场考试")
+                    if (zhsSigns > 0) append(" · $zhsSigns 场见面课")
+                }
+            }
+
+            Row(
+                modifier = Modifier.clickable(onClick = onOpenZhihuishu),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconBadge(text = "智", color = CourseTeal, size = 36.dp)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "智慧树",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = zhsHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    text = if (zhihuishuLoggedIn) "进入 ›" else "去登录 ›",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
             }
         }
     }

@@ -9,12 +9,14 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <!-- 学习通签到/作业/考试提醒（Android 13+ 运行时申请） -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Android 16+ Live Updates (Promoted Ongoing) 实况通知声明（兼容 OPPO 流体云 / 荣耀灵动胶囊标准路径） -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <!-- 仅用于扫描慧生活798设备二维码；图片只在本地识别，不上传 -->
     <uses-permission android:name="android.permission.CAMERA" />
-    <!-- WorkManager 仅在普通后台任务中使用，不需要前台服务权限 -->
-    <uses-permission
-        android:name="android.permission.FOREGROUND_SERVICE"
-        tools:node="remove" />
+    <!-- 智慧树贴边悬浮挂课：悬浮窗 + specialUse 前台服务常驻播放 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
     <!-- 仅用于发现并唤起学校 aTrust 客户端，不读取其他应用数据。 -->
     <queries>
@@ -50,6 +52,15 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".service.ZhihuishuFloatingService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="floating_course_watch_overlay" />
+        </service>
     </application>
 
 </manifest>

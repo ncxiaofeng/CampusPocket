@@ -18,30 +18,30 @@ class CookieRecord {
   });
 
   Map<String, dynamic> toJson() => {
-        'domain': domain,
-        'name': name,
-        'value': value,
-        'path': path,
-        'expiresAt': expiresAt,
-        'secure': secure,
-        'updatedAt': updatedAt,
-      };
+    'domain': domain,
+    'name': name,
+    'value': value,
+    'path': path,
+    'expiresAt': expiresAt,
+    'secure': secure,
+    'updatedAt': updatedAt,
+  };
 
   factory CookieRecord.fromJson(Map<String, dynamic> json) => CookieRecord(
-        domain: (json['domain'] ?? '').toString(),
-        name: (json['name'] ?? '').toString(),
-        value: (json['value'] ?? '').toString(),
-        path: (json['path'] ?? '/').toString().isEmpty
-            ? '/'
-            : (json['path'] ?? '/').toString(),
-        expiresAt: (json['expiresAt'] is int)
-            ? json['expiresAt'] as int
-            : int.tryParse('${json['expiresAt']}') ?? 0,
-        secure: json['secure'] == true,
-        updatedAt: (json['updatedAt'] is int)
-            ? json['updatedAt'] as int
-            : int.tryParse('${json['updatedAt']}') ?? 0,
-      );
+    domain: (json['domain'] ?? '').toString(),
+    name: (json['name'] ?? '').toString(),
+    value: (json['value'] ?? '').toString(),
+    path: (json['path'] ?? '/').toString().isEmpty
+        ? '/'
+        : (json['path'] ?? '/').toString(),
+    expiresAt: (json['expiresAt'] is int)
+        ? json['expiresAt'] as int
+        : int.tryParse('${json['expiresAt']}') ?? 0,
+    secure: json['secure'] == true,
+    updatedAt: (json['updatedAt'] is int)
+        ? json['updatedAt'] as int
+        : int.tryParse('${json['updatedAt']}') ?? 0,
+  );
 }
 
 class AuthCredential {
@@ -58,20 +58,20 @@ class AuthCredential {
   });
 
   Map<String, dynamic> toJson() => {
-        'systemId': systemId,
-        'domain': domain,
-        'cookie': cookie,
-        'updatedAt': updatedAt,
-      };
+    'systemId': systemId,
+    'domain': domain,
+    'cookie': cookie,
+    'updatedAt': updatedAt,
+  };
 
   factory AuthCredential.fromJson(Map<String, dynamic> json) => AuthCredential(
-        systemId: (json['systemId'] ?? '').toString(),
-        domain: (json['domain'] ?? '').toString(),
-        cookie: (json['cookie'] ?? '').toString(),
-        updatedAt: (json['updatedAt'] is int)
-            ? json['updatedAt'] as int
-            : int.tryParse('${json['updatedAt']}') ?? 0,
-      );
+    systemId: (json['systemId'] ?? '').toString(),
+    domain: (json['domain'] ?? '').toString(),
+    cookie: (json['cookie'] ?? '').toString(),
+    updatedAt: (json['updatedAt'] is int)
+        ? json['updatedAt'] as int
+        : int.tryParse('${json['updatedAt']}') ?? 0,
+  );
 }
 
 class JwCourse {
@@ -108,40 +108,40 @@ class JwCourse {
   });
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'name': name,
-        'teacher': teacher,
-        'room': room,
-        'campus': campus,
-        'dayOfWeek': dayOfWeek,
-        'startSlot': startSlot,
-        'slotSpan': slotSpan,
-        'startPeriod': startPeriod,
-        'endPeriod': endPeriod,
-        'weeks': weeks.toList()..sort(),
-        'weeksSpec': weeksSpec,
-        'courseCode': courseCode,
-        'isCustom': isCustom,
-      };
+    'id': id,
+    'name': name,
+    'teacher': teacher,
+    'room': room,
+    'campus': campus,
+    'dayOfWeek': dayOfWeek,
+    'startSlot': startSlot,
+    'slotSpan': slotSpan,
+    'startPeriod': startPeriod,
+    'endPeriod': endPeriod,
+    'weeks': weeks.toList()..sort(),
+    'weeksSpec': weeksSpec,
+    'courseCode': courseCode,
+    'isCustom': isCustom,
+  };
 
   factory JwCourse.fromJson(Map<String, dynamic> json) => JwCourse(
-        id: (json['id'] ?? '').toString(),
-        name: (json['name'] ?? '').toString(),
-        teacher: (json['teacher'] ?? '').toString(),
-        room: (json['room'] ?? '').toString(),
-        campus: (json['campus'] ?? '').toString(),
-        dayOfWeek: (json['dayOfWeek'] as num?)?.toInt() ?? 0,
-        startSlot: (json['startSlot'] as num?)?.toInt() ?? 0,
-        slotSpan: (json['slotSpan'] as num?)?.toInt() ?? 1,
-        startPeriod: (json['startPeriod'] as num?)?.toInt() ?? 1,
-        endPeriod: (json['endPeriod'] as num?)?.toInt() ?? 2,
-        weeks: ((json['weeks'] as List?) ?? const [])
-            .map((e) => (e as num).toInt())
-            .toSet(),
-        weeksSpec: (json['weeksSpec'] ?? '').toString(),
-        courseCode: (json['courseCode'] ?? '').toString(),
-        isCustom: json['isCustom'] == true,
-      );
+    id: (json['id'] ?? '').toString(),
+    name: (json['name'] ?? '').toString(),
+    teacher: (json['teacher'] ?? '').toString(),
+    room: (json['room'] ?? '').toString(),
+    campus: (json['campus'] ?? '').toString(),
+    dayOfWeek: (json['dayOfWeek'] as num?)?.toInt() ?? 0,
+    startSlot: (json['startSlot'] as num?)?.toInt() ?? 0,
+    slotSpan: (json['slotSpan'] as num?)?.toInt() ?? 1,
+    startPeriod: (json['startPeriod'] as num?)?.toInt() ?? 1,
+    endPeriod: (json['endPeriod'] as num?)?.toInt() ?? 2,
+    weeks: ((json['weeks'] as List?) ?? const [])
+        .map((e) => (e as num).toInt())
+        .toSet(),
+    weeksSpec: (json['weeksSpec'] ?? '').toString(),
+    courseCode: (json['courseCode'] ?? '').toString(),
+    isCustom: json['isCustom'] == true,
+  );
 }
 
 class JwScheduleResult {
@@ -182,30 +182,30 @@ class JwGrade {
   });
 
   Map<String, dynamic> toJson() => {
-        'key': key,
-        'courseName': courseName,
-        'score': score,
-        'credit': credit,
-        'gpa': gpa,
-        'term': term,
-        'courseCode': courseCode,
-        'nature': nature,
-        'examType': examType,
-        'passed': passed,
-      };
+    'key': key,
+    'courseName': courseName,
+    'score': score,
+    'credit': credit,
+    'gpa': gpa,
+    'term': term,
+    'courseCode': courseCode,
+    'nature': nature,
+    'examType': examType,
+    'passed': passed,
+  };
 
   factory JwGrade.fromJson(Map<String, dynamic> json) => JwGrade(
-        key: (json['key'] ?? '').toString(),
-        courseName: (json['courseName'] ?? '').toString(),
-        score: (json['score'] ?? '').toString(),
-        credit: (json['credit'] as num?)?.toDouble() ?? 0.0,
-        gpa: (json['gpa'] as num?)?.toDouble() ?? 0.0,
-        term: (json['term'] ?? '').toString(),
-        courseCode: (json['courseCode'] ?? '').toString(),
-        nature: (json['nature'] ?? '').toString(),
-        examType: (json['examType'] ?? '').toString(),
-        passed: json['passed'] != false,
-      );
+    key: (json['key'] ?? '').toString(),
+    courseName: (json['courseName'] ?? '').toString(),
+    score: (json['score'] ?? '').toString(),
+    credit: (json['credit'] as num?)?.toDouble() ?? 0.0,
+    gpa: (json['gpa'] as num?)?.toDouble() ?? 0.0,
+    term: (json['term'] ?? '').toString(),
+    courseCode: (json['courseCode'] ?? '').toString(),
+    nature: (json['nature'] ?? '').toString(),
+    examType: (json['examType'] ?? '').toString(),
+    passed: json['passed'] != false,
+  );
 }
 
 class JwExam {
@@ -246,42 +246,42 @@ class JwExam {
   });
 
   Map<String, dynamic> toJson() => {
-        'key': key,
-        'courseName': courseName,
-        'courseCode': courseCode,
-        'examTime': examTime,
-        'examDate': examDate,
-        'startClock': startClock,
-        'endClock': endClock,
-        'examName': examName,
-        'examType': examType,
-        'location': location,
-        'campus': campus,
-        'seatNo': seatNo,
-        'ticketNo': ticketNo,
-        'note': note,
-        'term': term,
-        'isCustom': isCustom,
-      };
+    'key': key,
+    'courseName': courseName,
+    'courseCode': courseCode,
+    'examTime': examTime,
+    'examDate': examDate,
+    'startClock': startClock,
+    'endClock': endClock,
+    'examName': examName,
+    'examType': examType,
+    'location': location,
+    'campus': campus,
+    'seatNo': seatNo,
+    'ticketNo': ticketNo,
+    'note': note,
+    'term': term,
+    'isCustom': isCustom,
+  };
 
   factory JwExam.fromJson(Map<String, dynamic> json) => JwExam(
-        key: (json['key'] ?? '').toString(),
-        courseName: (json['courseName'] ?? '').toString(),
-        courseCode: (json['courseCode'] ?? '').toString(),
-        examTime: (json['examTime'] ?? '').toString(),
-        examDate: (json['examDate'] ?? '').toString(),
-        startClock: (json['startClock'] ?? '').toString(),
-        endClock: (json['endClock'] ?? '').toString(),
-        examName: (json['examName'] ?? '').toString(),
-        examType: (json['examType'] ?? '').toString(),
-        location: (json['location'] ?? '').toString(),
-        campus: (json['campus'] ?? '').toString(),
-        seatNo: (json['seatNo'] ?? '').toString(),
-        ticketNo: (json['ticketNo'] ?? '').toString(),
-        note: (json['note'] ?? '').toString(),
-        term: (json['term'] ?? '').toString(),
-        isCustom: json['isCustom'] == true,
-      );
+    key: (json['key'] ?? '').toString(),
+    courseName: (json['courseName'] ?? '').toString(),
+    courseCode: (json['courseCode'] ?? '').toString(),
+    examTime: (json['examTime'] ?? '').toString(),
+    examDate: (json['examDate'] ?? '').toString(),
+    startClock: (json['startClock'] ?? '').toString(),
+    endClock: (json['endClock'] ?? '').toString(),
+    examName: (json['examName'] ?? '').toString(),
+    examType: (json['examType'] ?? '').toString(),
+    location: (json['location'] ?? '').toString(),
+    campus: (json['campus'] ?? '').toString(),
+    seatNo: (json['seatNo'] ?? '').toString(),
+    ticketNo: (json['ticketNo'] ?? '').toString(),
+    note: (json['note'] ?? '').toString(),
+    term: (json['term'] ?? '').toString(),
+    isCustom: json['isCustom'] == true,
+  );
 }
 
 class JwCampus {
@@ -319,15 +319,14 @@ class JwClassroomFilters {
     String? campusId,
     String? campusName,
     List<JwClassroomBuilding>? buildings,
-  }) =>
-      JwClassroomFilters(
-        campusId: campusId ?? this.campusId,
-        campusName: campusName ?? this.campusName,
-        campuses: campuses,
-        buildings: buildings ?? this.buildings,
-        xnm: xnm,
-        xqm: xqm,
-      );
+  }) => JwClassroomFilters(
+    campusId: campusId ?? this.campusId,
+    campusName: campusName ?? this.campusName,
+    campuses: campuses,
+    buildings: buildings ?? this.buildings,
+    xnm: xnm,
+    xqm: xqm,
+  );
 }
 
 class JwClassroom {
@@ -532,4 +531,179 @@ class AppUpdateInfo {
     required this.releasePageUrl,
     required this.ipaDownloadUrl,
   });
+}
+
+// ---------------------------------------------------------------------------
+// 智慧树只读快照模型（对齐 Android v0.7.5 ZhihuishuModels.kt）
+// ---------------------------------------------------------------------------
+
+/// 智慧树课程卡片（从学堂页只读 DOM 同步）。
+class ZhihuishuCourse {
+  final String courseId;
+  final String recruitId;
+  final String name;
+  final String teacher;
+  final String progressText;
+  final int progressPercent;
+  final String url;
+
+  const ZhihuishuCourse({
+    required this.courseId,
+    required this.name,
+    required this.url,
+    this.recruitId = '',
+    this.teacher = '',
+    this.progressText = '',
+    this.progressPercent = 0,
+  });
+
+  Map<String, dynamic> toJson() => {
+    'courseId': courseId,
+    'recruitId': recruitId,
+    'name': name,
+    'teacher': teacher,
+    'progressText': progressText,
+    'progressPercent': progressPercent,
+    'url': url,
+  };
+
+  factory ZhihuishuCourse.fromJson(Map<String, dynamic> json) =>
+      ZhihuishuCourse(
+        courseId: (json['courseId'] ?? '').toString(),
+        recruitId: (json['recruitId'] ?? '').toString(),
+        name: (json['name'] ?? '').toString(),
+        teacher: (json['teacher'] ?? '').toString(),
+        progressText: (json['progressText'] ?? '').toString(),
+        progressPercent: ((json['progressPercent'] as num?)?.toInt() ?? 0)
+            .clamp(0, 100),
+        url: (json['url'] ?? '').toString(),
+      );
+}
+
+/// 智慧树见面课签到 / 课堂互动条目。
+class ZhihuishuSign {
+  final String id;
+  final String title;
+  final String courseName;
+  final String statusText;
+  final String url;
+
+  const ZhihuishuSign({
+    required this.id,
+    required this.title,
+    required this.courseName,
+    required this.statusText,
+    required this.url,
+  });
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'title': title,
+    'courseName': courseName,
+    'statusText': statusText,
+    'url': url,
+  };
+
+  factory ZhihuishuSign.fromJson(Map<String, dynamic> json) => ZhihuishuSign(
+    id: (json['id'] ?? '').toString(),
+    title: (json['title'] ?? '').toString(),
+    courseName: (json['courseName'] ?? '').toString(),
+    statusText: (json['statusText'] ?? '').toString(),
+    url: (json['url'] ?? '').toString(),
+  );
+}
+
+/// 智慧树作业 / 考试任务（type = work | exam）。
+class ZhihuishuTask {
+  final String type;
+  final String title;
+  final String courseName;
+  final String statusText;
+  final String detail;
+  final bool isPending;
+  final String url;
+
+  const ZhihuishuTask({
+    required this.type,
+    required this.title,
+    required this.courseName,
+    required this.statusText,
+    required this.url,
+    this.detail = '',
+    this.isPending = true,
+  });
+
+  Map<String, dynamic> toJson() => {
+    'type': type,
+    'title': title,
+    'courseName': courseName,
+    'statusText': statusText,
+    'detail': detail,
+    'isPending': isPending,
+    'url': url,
+  };
+
+  factory ZhihuishuTask.fromJson(Map<String, dynamic> json) => ZhihuishuTask(
+    type: (json['type'] ?? 'work').toString(),
+    title: (json['title'] ?? '').toString(),
+    courseName: (json['courseName'] ?? '').toString(),
+    statusText: (json['statusText'] ?? '').toString(),
+    detail: (json['detail'] ?? '').toString(),
+    isPending: json['isPending'] != false,
+    url: (json['url'] ?? '').toString(),
+  );
+}
+
+/// 智慧树完整只读快照（课程 / 签到 / 作业 / 考试）。
+class ZhihuishuSnapshot {
+  final List<ZhihuishuCourse> courses;
+  final List<ZhihuishuSign> signs;
+  final List<ZhihuishuTask> works;
+  final List<ZhihuishuTask> exams;
+  final List<String> warnings;
+  final int fetchedAt;
+
+  const ZhihuishuSnapshot({
+    this.courses = const [],
+    this.signs = const [],
+    this.works = const [],
+    this.exams = const [],
+    this.warnings = const [],
+    required this.fetchedAt,
+  });
+
+  Map<String, dynamic> toJson() => {
+    'courses': courses.map((e) => e.toJson()).toList(),
+    'signs': signs.map((e) => e.toJson()).toList(),
+    'works': works.map((e) => e.toJson()).toList(),
+    'exams': exams.map((e) => e.toJson()).toList(),
+    'warnings': warnings.toList(),
+    'fetchedAt': fetchedAt,
+  };
+
+  factory ZhihuishuSnapshot.fromJson(Map<String, dynamic> json) =>
+      ZhihuishuSnapshot(
+        courses: ((json['courses'] as List?) ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(ZhihuishuCourse.fromJson)
+            .toList(),
+        signs: ((json['signs'] as List?) ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(ZhihuishuSign.fromJson)
+            .toList(),
+        works: ((json['works'] as List?) ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(ZhihuishuTask.fromJson)
+            .toList(),
+        exams: ((json['exams'] as List?) ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(ZhihuishuTask.fromJson)
+            .toList(),
+        warnings: ((json['warnings'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .toList(),
+        fetchedAt: (json['fetchedAt'] is int)
+            ? json['fetchedAt'] as int
+            : int.tryParse('${json['fetchedAt']}') ?? 0,
+      );
 }

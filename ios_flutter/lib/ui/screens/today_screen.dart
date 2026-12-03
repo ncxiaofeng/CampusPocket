@@ -25,6 +25,7 @@ class TodayScreen extends StatelessWidget {
   final VoidCallback onOpenUjing;
   final VoidCallback onOpenHuiLife;
   final VoidCallback onOpenChaoxing;
+  final VoidCallback onOpenZhihuishu;
   final VoidCallback onSync;
 
   const TodayScreen({
@@ -43,6 +44,7 @@ class TodayScreen extends StatelessWidget {
     required this.onOpenUjing,
     required this.onOpenHuiLife,
     required this.onOpenChaoxing,
+    required this.onOpenZhihuishu,
     required this.onSync,
   });
 
@@ -62,16 +64,16 @@ class TodayScreen extends StatelessWidget {
     final week = appState.currentWeek;
     final adjustmentsByDate = appState.scheduleAdjustmentsByDate;
     final todayAdjustment = adjustmentsByDate[todayIso];
-    final todayCourses = ScheduleAdjustments.resolveDayCourses(
-      appState.courses,
-      now,
-      adjustmentsByDate,
-    ).map((r) => r.course).toList()
-      ..sort((a, b) => a.startPeriod.compareTo(b.startPeriod));
-    final todayExams = appState.exams
-        .where((e) => e.examDate == todayIso)
-        .toList()
-      ..sort((a, b) => a.startClock.compareTo(b.startClock));
+    final todayCourses =
+        ScheduleAdjustments.resolveDayCourses(
+            appState.courses,
+            now,
+            adjustmentsByDate,
+          ).map((r) => r.course).toList()
+          ..sort((a, b) => a.startPeriod.compareTo(b.startPeriod));
+    final todayExams =
+        appState.exams.where((e) => e.examDate == todayIso).toList()
+          ..sort((a, b) => a.startClock.compareTo(b.startClock));
 
     return RefreshIndicator(
       onRefresh: () async {
@@ -85,6 +87,9 @@ class TodayScreen extends StatelessWidget {
         }
         if (appState.hasChaoxingSession) {
           await appState.refreshChaoxing(silent: true);
+        }
+        if (appState.hasZhihuishuSession) {
+          await appState.refreshZhihuishu(silent: true);
         }
         if (appState.hasHuiLifeAccount || appState.hasHuiLifeApp) {
           await appState.refreshHuiLife(silent: true);
@@ -140,7 +145,7 @@ class TodayScreen extends StatelessWidget {
             _buildElectricityCard(context),
           ],
           const SizedBox(height: 14),
-          _buildChaoxingCard(context),
+          _buildLearningCard(context),
           const SizedBox(height: 14),
           _buildDormDevicesCard(context),
           const SizedBox(height: 14),
@@ -233,24 +238,25 @@ class TodayScreen extends StatelessWidget {
   ) {
     final snap = appState.weather;
     final weatherNow = snap?.now;
-    final todayDaily =
-        (snap != null && snap.daily.isNotEmpty) ? snap.daily.first : null;
+    final todayDaily = (snap != null && snap.daily.isNotEmpty)
+        ? snap.daily.first
+        : null;
 
     final hasAnyToday = todayCourses.isNotEmpty || todayExams.isNotEmpty;
     final adjNote = todayAdjustment == null
         ? ''
         : todayAdjustment.type == ScheduleAdjustmentType.rest
-            ? ' · ${todayAdjustment.label.isEmpty ? '放假停课' : todayAdjustment.label}'
-            : ' · 调休上 ${ScheduleAdjustments.shortDateWithWeekday(todayAdjustment.sourceDate)} 课';
+        ? ' · ${todayAdjustment.label.isEmpty ? '放假停课' : todayAdjustment.label}'
+        : ' · 调休上 ${ScheduleAdjustments.shortDateWithWeekday(todayAdjustment.sourceDate)} 课';
     final summaryText = !hasAnyToday
         ? (todayAdjustment?.type == ScheduleAdjustmentType.rest
-            ? '今日放假停课$adjNote'
-            : '第 $week 周今天暂无安排')
+              ? '今日放假停课$adjNote'
+              : '第 $week 周今天暂无安排')
         : todayExams.isEmpty
-            ? '共 ${todayCourses.length} 节课程$adjNote'
-            : todayCourses.isEmpty
-                ? '今天有 ${todayExams.length} 场考试$adjNote'
-                : '${todayCourses.length} 节课程 · ${todayExams.length} 场考试$adjNote';
+        ? '共 ${todayCourses.length} 节课程$adjNote'
+        : todayCourses.isEmpty
+        ? '今天有 ${todayExams.length} 场考试$adjNote'
+        : '${todayCourses.length} 节课程 · ${todayExams.length} 场考试$adjNote';
 
     // 若今日无课，寻找未来 7 天内最近一天的课程作为后续预告
     DateTime? upcomingDate;
@@ -258,12 +264,13 @@ class TodayScreen extends StatelessWidget {
     if (!hasAnyToday && appState.courses.isNotEmpty) {
       for (int offset = 1; offset <= 7; offset++) {
         final d = now.add(Duration(days: offset));
-        final resolved = ScheduleAdjustments.resolveDayCourses(
-          appState.courses,
-          d,
-          adjustmentsByDate,
-        ).map((r) => r.course).toList()
-          ..sort((a, b) => a.startPeriod.compareTo(b.startPeriod));
+        final resolved =
+            ScheduleAdjustments.resolveDayCourses(
+                appState.courses,
+                d,
+                adjustmentsByDate,
+              ).map((r) => r.course).toList()
+              ..sort((a, b) => a.startPeriod.compareTo(b.startPeriod));
         if (resolved.isNotEmpty) {
           upcomingDate = d;
           upcomingCourses = resolved;
@@ -432,8 +439,11 @@ class TodayScreen extends StatelessWidget {
     final snap = appState.electricity;
     final today = DateTime.now();
     final yKey = ElectricityClient.formatQueryDate(
-      DateTime(today.year, today.month, today.day)
-          .subtract(const Duration(days: 1)),
+      DateTime(
+        today.year,
+        today.month,
+        today.day,
+      ).subtract(const Duration(days: 1)),
     );
     final yesterday = snap?.dailyUsage
         .where((e) => e.date == yKey)
@@ -475,7 +485,9 @@ class TodayScreen extends StatelessWidget {
             ),
           ),
           Text(
-            snap?.balance != null ? '¥${snap!.balance!.toStringAsFixed(2)}' : '--',
+            snap?.balance != null
+                ? '¥${snap!.balance!.toStringAsFixed(2)}'
+                : '--',
             style: const TextStyle(
               fontSize: 22,
               fontWeight: FontWeight.w800,
@@ -487,53 +499,118 @@ class TodayScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildChaoxingCard(BuildContext context) {
-    final snap = appState.chaoxing;
-    final pendingWorks = snap?.pendingWorkCount ?? 0;
-    final pendingExams = snap?.pendingExamCount ?? 0;
-    final signs = snap?.signs.length ?? 0;
-    return GlassCard(
-      onTap: onOpenChaoxing,
-      child: Row(
-        children: [
-          const IconBadge(
-            icon: Icons.assignment_outlined,
-            color: Color(0xFF6366F1),
-            size: 38,
+  /// 首页融合「学习通 + 智慧树」液态玻璃卡片：一张卡内以半透明渐变分割线
+  /// 同时展示两个学习平台的状态摘要，各自点击直达。
+  Widget _buildLearningCard(BuildContext context) {
+    final cx = appState.chaoxing;
+    final cxWorks = cx?.pendingWorkCount ?? 0;
+    final cxExams = cx?.pendingExamCount ?? 0;
+    final cxSigns = cx?.signs.length ?? 0;
+    final zhs = appState.zhihuishu;
+    final zhsCourses = zhs?.courses.length ?? 0;
+    final zhsSigns = zhs?.signs.length ?? 0;
+    final zhsTasks = (zhs?.works.length ?? 0) + (zhs?.exams.length ?? 0);
+
+    Widget platformRow({
+      required String label,
+      required IconData icon,
+      required Color color,
+      required String summary,
+      required Widget trailing,
+      required VoidCallback onTap,
+    }) {
+      return InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          child: Row(
+            children: [
+              IconBadge(icon: icon, color: color, size: 38),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w700,
+                        color: GlassColors.ink(context),
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      summary,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: GlassColors.muted(context),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              trailing,
+            ],
           ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '学习通待办',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                    color: GlassColors.ink(context),
-                  ),
-                ),
-                Text(
-                  !appState.hasChaoxingSession
-                      ? '点击登录查看签到、作业与考试'
-                      : '签到 $signs · 待办作业 $pendingWorks · 考试 $pendingExams',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: GlassColors.muted(context),
-                  ),
-                ),
-              ],
+        ),
+      );
+    }
+
+    const dividerColor = Color(0x33CBD5E1);
+    return GlassCard(
+      padding: EdgeInsets.zero,
+      child: Column(
+        children: [
+          platformRow(
+            label: '学习通',
+            icon: Icons.assignment_outlined,
+            color: const Color(0xFF6366F1),
+            summary: !appState.hasChaoxingSession
+                ? '点击登录查看签到、作业与考试'
+                : '签到 $cxSigns · 待办作业 $cxWorks · 考试 $cxExams',
+            trailing: cxSigns > 0
+                ? Chip(
+                    label: Text(
+                      '$cxSigns 签到',
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                    backgroundColor: GlassColors.danger.withValues(alpha: 0.16),
+                    visualDensity: VisualDensity.compact,
+                  )
+                : const Icon(Icons.chevron_right_rounded),
+            onTap: onOpenChaoxing,
+          ),
+          // 精致半透明渐变分割线
+          Container(
+            height: 1,
+            margin: const EdgeInsets.only(left: 62, right: 16),
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                colors: [Color(0x006366F1), dividerColor, Color(0x0010B981)],
+              ),
             ),
           ),
-          if (signs > 0)
-            Chip(
-              label: Text('$signs 签到', style: const TextStyle(fontSize: 11)),
-              backgroundColor: GlassColors.danger.withValues(alpha: 0.16),
-              visualDensity: VisualDensity.compact,
-            )
-          else
-            const Icon(Icons.chevron_right_rounded),
+          platformRow(
+            label: '智慧树',
+            icon: Icons.school_outlined,
+            color: GlassColors.primary,
+            summary: !appState.hasZhihuishuSession
+                ? '点击登录查看课程、签到、作业与挂课'
+                : '课程 $zhsCourses · 签到 $zhsSigns · 作业/考试 $zhsTasks',
+            trailing: appState.zhihuishuFloatingActive
+                ? Chip(
+                    label: const Text('挂课中', style: TextStyle(fontSize: 11)),
+                    backgroundColor: GlassColors.primary.withValues(
+                      alpha: 0.16,
+                    ),
+                    visualDensity: VisualDensity.compact,
+                  )
+                : const Icon(Icons.chevron_right_rounded),
+            onTap: onOpenZhihuishu,
+          ),
         ],
       ),
     );
@@ -542,8 +619,9 @@ class TodayScreen extends StatelessWidget {
   /// 798 与 U净洗衣合并为单张「宿舍生活设备」卡片，节省首页空间。
   Widget _buildDormDevicesCard(BuildContext context) {
     final wallet = appState.huiLifeWallet;
-    final onlineCount =
-        appState.huiLifeStatuses.values.where((s) => s.canStart).length;
+    final onlineCount = appState.huiLifeStatuses.values
+        .where((s) => s.canStart)
+        .length;
     return GlassCard(
       padding: EdgeInsets.zero,
       child: Column(
@@ -703,13 +781,34 @@ class TodayScreen extends StatelessWidget {
     final items = [
       ('成绩查询', Icons.bar_chart_rounded, const Color(0xFF6366F1), onOpenGrades),
       ('考试安排', Icons.event_note_rounded, const Color(0xFFEC4899), onOpenExams),
-      ('空闲教室', Icons.meeting_room_outlined, const Color(0xFF3B82F6), onOpenClassrooms),
+      (
+        '空闲教室',
+        Icons.meeting_room_outlined,
+        const Color(0xFF3B82F6),
+        onOpenClassrooms,
+      ),
       ('通知公告', Icons.campaign_outlined, const Color(0xFFF97316), onOpenNotices),
-      ('图书馆空位', Icons.menu_book_rounded, const Color(0xFF8B5CF6), onOpenLibrary),
-      ('U净洗衣', Icons.local_laundry_service_rounded, const Color(0xFFEC4899), onOpenUjing),
+      (
+        '图书馆空位',
+        Icons.menu_book_rounded,
+        const Color(0xFF8B5CF6),
+        onOpenLibrary,
+      ),
+      (
+        'U净洗衣',
+        Icons.local_laundry_service_rounded,
+        const Color(0xFFEC4899),
+        onOpenUjing,
+      ),
       ('宿舍电费', Icons.bolt_rounded, const Color(0xFFF59E0B), onOpenElectricity),
-      ('慧生活798', Icons.water_drop_outlined, const Color(0xFF0EA5E9), onOpenHuiLife),
+      (
+        '慧生活798',
+        Icons.water_drop_outlined,
+        const Color(0xFF0EA5E9),
+        onOpenHuiLife,
+      ),
       ('学习通', Icons.assignment_outlined, GlassColors.primary, onOpenChaoxing),
+      ('智慧树', Icons.school_outlined, const Color(0xFF0D9488), onOpenZhihuishu),
     ];
     return GlassCard(
       child: Column(
@@ -775,8 +874,9 @@ class _TodayCourseTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final start = ClassTimes.startTime(course.startPeriod) ?? '';
     final end = ClassTimes.endTime(course.endPeriod) ?? '';
-    final color = GlassColors.coursePalette[
-        course.name.hashCode.abs() % GlassColors.coursePalette.length];
+    final color =
+        GlassColors.coursePalette[course.name.hashCode.abs() %
+            GlassColors.coursePalette.length];
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -889,7 +989,10 @@ class _TodayExamTile extends StatelessWidget {
                 Row(
                   children: [
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 1,
+                      ),
                       decoration: BoxDecoration(
                         color: accent,
                         borderRadius: BorderRadius.circular(5),
@@ -968,10 +1071,7 @@ class _AlertBanner extends StatelessWidget {
           Expanded(
             child: Text(
               text,
-              style: TextStyle(
-                fontSize: 12.5,
-                color: GlassColors.ink(context),
-              ),
+              style: TextStyle(fontSize: 12.5, color: GlassColors.ink(context)),
             ),
           ),
           TextButton(

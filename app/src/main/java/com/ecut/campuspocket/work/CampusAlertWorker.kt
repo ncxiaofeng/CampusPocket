@@ -8,6 +8,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.ecut.campuspocket.AppContainer
 import com.ecut.campuspocket.data.ClassTimes
+import com.ecut.campuspocket.data.notifications.LiveUpdateManager
 import com.ecut.campuspocket.data.notifications.ReminderNotifier
 import com.ecut.campuspocket.data.schedule.ScheduleAdjustments
 import com.ecut.campuspocket.navigation.Routes
@@ -58,8 +59,12 @@ class CampusAlertWorker(
         val adjustments = AppContainer.scheduleAdjustments.adjustments.value
             .associateBy { it.targetDate }
         val todayCourses = ScheduleAdjustments.resolveDayCourses(courses, today, adjustments)
-        if (todayCourses.isEmpty()) return
+        if (todayCourses.isEmpty()) {
+            LiveUpdateManager.cancelActiveCourseCountdown(applicationContext)
+            return
+        }
 
+        var hasActiveLiveCourse = false
         for (resolved in todayCourses) {
             val course = resolved.course
             val period = if (course.startPeriod > 0) {
@@ -67,19 +72,50 @@ class CampusAlertWorker(
             } else {
                 (course.startSlot - 1) * 2 + 1
             }
+            val endPeriod = if (course.endPeriod > 0) {
+                course.endPeriod
+            } else {
+                period + (course.slotSpan * 2) - 1
+            }
             val startStr = ClassTimes.startTime(period) ?: continue
+            val endStr = ClassTimes.endTime(endPeriod) ?: ""
             val startTime = parseClock(startStr) ?: continue
+            val endTime = parseClock(endStr) ?: startTime.plusMinutes(45)
+            val zone = ZoneId.systemDefault()
+            val startMillis = LocalDateTime.of(today, startTime).atZone(zone).toInstant().toEpochMilli()
+            val endMillis = LocalDateTime.of(today, endTime).atZone(zone).toInstant().toEpochMilli()
+            val fullRoom = listOf(course.campus, course.room)
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+            val key = "${today}|${course.title}|$period"
+
+            if (!nowTime.isBefore(startTime) && nowTime.isBefore(endTime)) {
+                // 上课中：切换为「正在上课 / 距下课 X 分」并倒计时到下课时间
+                hasActiveLiveCourse = true
+                if (prefs.liveCapsuleEnabled) {
+                    LiveUpdateManager.postCourseCountdown(
+                        context = applicationContext,
+                        request = LiveUpdateManager.CourseLiveUpdateRequest(
+                            uniqueKey = key,
+                            courseName = course.title,
+                            room = fullRoom,
+                            startClock = startStr,
+                            endClock = endStr,
+                            startMillis = startMillis,
+                            endMillis = endMillis,
+                            leadMinutes = leadMin,
+                            minutesLeft = 0,
+                            isInClass = true
+                        )
+                    )
+                }
+                continue
+            }
+
             val minutesUntil = java.time.Duration.between(nowTime, startTime).toMinutes().toInt()
             if (minutesUntil in 0..leadMin) {
-                val key = "${today}|${course.title}|$period"
-                if (prefs.markNotified(BUCKET_COURSE, key)) {
-                    val startMillis = LocalDateTime.of(today, startTime)
-                        .atZone(ZoneId.systemDefault())
-                        .toInstant()
-                        .toEpochMilli()
-                    val fullRoom = listOf(course.campus, course.room)
-                        .filter { it.isNotBlank() }
-                        .joinToString(" ")
+                hasActiveLiveCourse = true
+                if (prefs.markNotified(BUCKET_COURSE, key) || prefs.liveCapsuleEnabled) {
                     ReminderNotifier.notifyUpcomingCourse(
                         context = applicationContext,
                         uniqueKey = key,
@@ -87,10 +123,15 @@ class CampusAlertWorker(
                         room = fullRoom,
                         startClock = startStr,
                         startMillis = startMillis,
-                        minutesLeft = minutesUntil
+                        minutesLeft = minutesUntil,
+                        leadMinutes = leadMin
                     )
                 }
             }
+        }
+
+        if (!hasActiveLiveCourse) {
+            LiveUpdateManager.cancelActiveCourseCountdown(applicationContext)
         }
     }
 
@@ -229,7 +270,7 @@ class CampusAlertWorker(
             ).build()
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                 UNIQUE_NAME,
-                ExistingPeriodicWorkPolicy.UPDATE,
+                ExistingPeriodicWorkPolicy.KEEP,
                 request
             )
         }

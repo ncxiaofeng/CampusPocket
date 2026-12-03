@@ -43,6 +43,7 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LocalLaundryService
 import androidx.compose.material.icons.outlined.LocalLibrary
 import androidx.compose.material.icons.outlined.Menu
+import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.PrivacyTip
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Sync
@@ -85,6 +86,9 @@ import com.ecut.campuspocket.ui.components.rememberLiquidGlassBackdropState
 import com.ecut.campuspocket.ui.components.glassBodyBrush
 import com.ecut.campuspocket.ui.components.glassBorderBrush
 import com.ecut.campuspocket.ui.components.isGlassDark
+import com.ecut.campuspocket.ui.screens.HyperWeatherScreen
+import com.ecut.campuspocket.ui.screens.ZhihuishuScreen
+import com.ecut.campuspocket.ui.screens.ZhihuishuWebScreen
 import com.ecut.campuspocket.ui.theme.ActionGreen
 import com.ecut.campuspocket.ui.theme.ActionGreenBright
 import com.ecut.campuspocket.ui.theme.ActionGreenDeep
@@ -359,9 +363,18 @@ fun CampusPocketRoot(
                     onOpenCampusCard = { openTab(Routes.CAMPUS_CARD) },
                     onOpenSchedule = { openTab(Routes.SCHEDULE) },
                     onOpenChaoxing = { navController.navigate(Routes.CHAOXING) },
+                    onOpenZhihuishu = { navController.navigate(Routes.ZHIHUISHU) },
                     onOpenHuiLife = { navController.navigate(Routes.WATER) },
                     onOpenUjing = { navController.navigate(Routes.LAUNDRY) },
+                    onOpenHyperWeather = { navController.navigate(Routes.HYPER_WEATHER) },
                     vpnAuthenticated = vpnCredential != null
+                )
+            }
+            composable(Routes.HYPER_WEATHER) {
+                HyperWeatherScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenSchedule = { openTab(Routes.SCHEDULE) },
+                    onOpenMore = { openTab(Routes.MORE) }
                 )
             }
             composable(Routes.SCHEDULE) {
@@ -377,6 +390,7 @@ fun CampusPocketRoot(
                         scope.launch {
                             runCatching { AppContainer.authRepository.clearAll() }
                             runCatching { AppContainer.chaoxingRepository.logout() }
+                            runCatching { AppContainer.zhihuishuRepository.logout() }
                             runCatching {
                                 AppContainer.credentialVault.clear()
                                 AppContainer.preferences.autoLoginEnabled = false
@@ -714,6 +728,52 @@ fun CampusPocketRoot(
                     readerModeAvailable = true
                 )
             }
+            composable(Routes.ZHIHUISHU) {
+                ZhihuishuScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenLogin = { navController.navigate(Routes.ZHIHUISHU_LOGIN) },
+                    onOpenWeb = { url, title, mute, rate, autoNext, autoQuiz ->
+                        val encUrl = android.net.Uri.encode(url)
+                        val encTitle = android.net.Uri.encode(title)
+                        navController.navigate(
+                            "${Routes.ZHIHUISHU_WEB}?url=$encUrl&title=$encTitle&mute=$mute&rate=$rate&autoNext=$autoNext&autoQuiz=$autoQuiz"
+                        )
+                    }
+                )
+            }
+            composable(Routes.ZHIHUISHU_LOGIN) {
+                LoginWebViewScreen(
+                    target = CampusEndpoints.ZHIHUISHU_LOGIN,
+                    onBack = { navController.popBackStack() }
+                )
+            }
+            composable(
+                route = Routes.ZHIHUISHU_WEB + "?url={url}&title={title}&mute={mute}&rate={rate}&autoNext={autoNext}&autoQuiz={autoQuiz}",
+                arguments = listOf(
+                    navArgument("url") { defaultValue = "" },
+                    navArgument("title") { defaultValue = "智慧树学堂" },
+                    navArgument("mute") { defaultValue = "false" },
+                    navArgument("rate") { defaultValue = "1.0" },
+                    navArgument("autoNext") { defaultValue = "true" },
+                    navArgument("autoQuiz") { defaultValue = "true" }
+                )
+            ) { entry ->
+                val url = entry.arguments?.getString("url").orEmpty()
+                val title = entry.arguments?.getString("title").orEmpty().ifBlank { "智慧树学堂" }
+                val mute = entry.arguments?.getString("mute")?.toBooleanStrictOrNull() ?: false
+                val rate = entry.arguments?.getString("rate")?.toFloatOrNull() ?: 1.0f
+                val autoNext = entry.arguments?.getString("autoNext")?.toBooleanStrictOrNull() ?: true
+                val autoQuiz = entry.arguments?.getString("autoQuiz")?.toBooleanStrictOrNull() ?: true
+                ZhihuishuWebScreen(
+                    url = url.ifBlank { CampusEndpoints.ZHIHUISHU_HOME_URL },
+                    title = title,
+                    initialAutoMute = mute,
+                    initialPlaybackRate = rate,
+                    initialAutoNext = autoNext,
+                    initialAutoQuiz = autoQuiz,
+                    onBack = { navController.popBackStack() }
+                )
+            }
             }
         }
         }
@@ -764,6 +824,7 @@ private fun QuickActionsSheet(
         ),
         QuickActionItem("空闲教室", Routes.CLASSROOMS, Icons.Outlined.School, Color(0xFF3B7BBF)),
         QuickActionItem("学习通", Routes.CHAOXING, Icons.Outlined.Assignment, Color(0xFF4A7BD0)),
+        QuickActionItem("智慧树", Routes.ZHIHUISHU, Icons.Outlined.PlayCircle, Color(0xFF0EA5E9)),
         QuickActionItem("图书馆", Routes.LIBRARY, Icons.Outlined.LocalLibrary, Color(0xFF7C5CC4)),
         QuickActionItem(
             "U净洗衣",

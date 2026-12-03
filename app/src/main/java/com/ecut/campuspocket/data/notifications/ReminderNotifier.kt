@@ -127,7 +127,8 @@ object ReminderNotifier {
     }
 
     /**
-     * 课前实时倒计时胶囊通知：开课前提醒，开课 15 分钟后自动撤下，避免长期占位。
+     * 课前实时倒计时胶囊通知：委托给 [LiveUpdateManager] 走 Android 16 Promoted Ongoing 标准路径，
+     * 开课 15 分钟后自动撤下，避免长期占位。
      */
     fun notifyUpcomingCourse(
         context: Context,
@@ -136,8 +137,26 @@ object ReminderNotifier {
         room: String,
         startClock: String,
         startMillis: Long,
-        minutesLeft: Int
+        minutesLeft: Int,
+        leadMinutes: Int = 15
     ) {
+        val useLiveCapsule = runCatching { AppContainer.preferences.liveCapsuleEnabled }.getOrDefault(true)
+        if (useLiveCapsule) {
+            LiveUpdateManager.postCourseCountdown(
+                context = context,
+                request = LiveUpdateManager.CourseLiveUpdateRequest(
+                    uniqueKey = uniqueKey,
+                    courseName = courseName,
+                    room = room,
+                    startClock = startClock,
+                    startMillis = startMillis,
+                    leadMinutes = leadMinutes,
+                    minutesLeft = minutesLeft
+                )
+            )
+            return
+        }
+
         val cleanRoom = room.ifBlank { "教室待定" }
         val title = if (minutesLeft <= 1) {
             "即将上课 · $courseName"
@@ -145,10 +164,6 @@ object ReminderNotifier {
             "${minutesLeft}分钟后上课 · $courseName"
         }
         val text = "$startClock 开始 · $cleanRoom"
-        val shortCapsule = buildString {
-            append(if (minutesLeft <= 1) "即将上课" else "${minutesLeft}分后")
-            if (room.isNotBlank()) append("·").append(room.take(8))
-        }
         val timeoutMs = ((startMillis - System.currentTimeMillis()).coerceAtLeast(0L) + 15 * 60_000L)
             .coerceIn(5 * 60_000L, 90 * 60_000L)
 
@@ -161,7 +176,6 @@ object ReminderNotifier {
             route = Routes.SCHEDULE,
             highPriority = true,
             group = "campus_course",
-            capsuleShortText = shortCapsule,
             countdownEndMillis = startMillis,
             timeoutAfterMs = timeoutMs,
             ongoing = false,
@@ -227,27 +241,27 @@ object ReminderNotifier {
     }
 
     /**
-     * 供用户在设置页一键验证实况胶囊 / 流体云 / 超级岛通知效果。
+     * 供用户在设置页一键验证实况胶囊 / 流体云 / 灵动胶囊通知效果。
      */
     fun notifyTestLiveCapsule(context: Context): Boolean {
         if (!canPostNotifications(context)) return false
-        val endMillis = System.currentTimeMillis() + 15 * 60_000L
-        post(
+        val now = System.currentTimeMillis()
+        val endMillis = now + 15 * 60_000L
+        val outcome = LiveUpdateManager.postCourseCountdown(
             context = context,
-            channel = CHANNEL_COURSE,
-            id = stableId("test_capsule", "preview"),
-            title = "15分钟后上课 · 冻小梨实况胶囊测试",
-            text = "广兰校园 3-608 · 已按 Android 原生实况胶囊与主流厂商规范发出",
-            route = Routes.TODAY,
-            highPriority = true,
-            group = "campus_course",
-            capsuleShortText = "15分后·3-608",
-            countdownEndMillis = endMillis,
-            timeoutAfterMs = 3 * 60_000L,
-            ongoing = false,
-            accentColor = COLOR_TEAL
+            request = LiveUpdateManager.CourseLiveUpdateRequest(
+                uniqueKey = "test_capsule_preview",
+                courseName = "GNSS 原理与应用（实况测试）",
+                room = "广兰校园 3-608",
+                startClock = "14:00",
+                startMillis = endMillis,
+                leadMinutes = 15,
+                minutesLeft = 15,
+                forceUpdate = true
+            ),
+            nowMillis = now
         )
-        return true
+        return outcome != LiveUpdateManager.PostOutcome.PERMISSION_DENIED
     }
 
     fun canPostNotifications(context: Context): Boolean {

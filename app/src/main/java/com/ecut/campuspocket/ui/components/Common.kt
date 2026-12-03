@@ -1,5 +1,6 @@
 package com.ecut.campuspocket.ui.components
 
+import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -52,6 +54,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -96,13 +100,33 @@ fun AppCard(
         spotColor = glassShadowColor()
     )
     val inner: @Composable () -> Unit = {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .background(glassBodyBrush())
-                .background(tint)
-        ) {
-            GlassOverlay(Modifier.matchParentSize())
+        Box(Modifier.fillMaxWidth()) {
+            // 背景层：仅对色块 / 光晕层做毛玻璃处理，前景 content() 绝不套 blur。
+            // Android 12+ 使用真实高斯模糊增强通透感；11 及以下平滑回退至渐变毛玻璃。
+            val backgroundLayer: @Composable () -> Unit = {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(glassBodyBrush())
+                        .background(tint)
+                ) {
+                    GlassOverlay(Modifier.matchParentSize())
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .clip(shape)
+                        .blur(16.dp)
+                ) {
+                    backgroundLayer()
+                }
+            } else {
+                Box(Modifier.matchParentSize()) {
+                    backgroundLayer()
+                }
+            }
             Box(Modifier.padding(contentPadding)) { content() }
         }
     }

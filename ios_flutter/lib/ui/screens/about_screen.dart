@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../app_state.dart';
 import '../../core/app_links.dart';
 import '../theme/glass_theme.dart';
+import '../widgets/markdown_content.dart';
 
 /// 关于页：iOS 未越狱免费自签说明、检查更新、交流群与安全边界。
 class AboutScreen extends StatefulWidget {
@@ -26,8 +27,9 @@ class _AboutScreenState extends State<AboutScreen> {
       _updateMessage = null;
     });
     try {
-      final info = await widget.appState.updateChecker
-          .check(CampusAppState.appVersion);
+      final info = await widget.appState.updateChecker.check(
+        CampusAppState.appVersion,
+      );
       if (!mounted) return;
       if (info == null) {
         setState(() => _updateMessage = '当前已是最新 iOS 自签版本');
@@ -38,10 +40,14 @@ class _AboutScreenState extends State<AboutScreen> {
           builder: (ctx) => AlertDialog(
             title: Text('发现新版本 ${info.version}'),
             content: SingleChildScrollView(
-              child: Text(
-                info.releaseNotes.isEmpty
+              child: MarkdownContent(
+                markdown: info.releaseNotes.isEmpty
                     ? '请下载新版未签名 IPA，使用 SideStore / AltStore / Sideloadly 覆盖自签安装（同 Apple ID 会保留数据）。'
                     : info.releaseNotes,
+                onOpenUrl: (url) => launchUrl(
+                  Uri.parse(url),
+                  mode: LaunchMode.externalApplication,
+                ),
               ),
             ),
             actions: [
@@ -144,7 +150,9 @@ class _AboutScreenState extends State<AboutScreen> {
                       size: 38,
                     ),
                     title: const Text('iOS 自签与 7 天续签指南'),
-                    subtitle: const Text('SideStore / Sideloadly / AltStore 安装说明'),
+                    subtitle: const Text(
+                      'SideStore / Sideloadly / AltStore 安装说明',
+                    ),
                     trailing: const Icon(Icons.open_in_new_rounded, size: 18),
                     onTap: () => launchUrl(
                       Uri.parse(AppLinks.iosSideloadGuide),
@@ -201,7 +209,9 @@ class _AboutScreenState extends State<AboutScreen> {
                       if (context.mounted) {
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
-                            content: Text('已复制 QQ 群号 ${AppLinks.qqGroupNumber}'),
+                            content: Text(
+                              '已复制 QQ 群号 ${AppLinks.qqGroupNumber}',
+                            ),
                           ),
                         );
                       }

@@ -27,6 +27,7 @@ import com.ecut.campuspocket.data.repository.JwSyncManager
 import com.ecut.campuspocket.data.repository.ScheduleRepository
 import com.ecut.campuspocket.data.repository.UjingRepository
 import com.ecut.campuspocket.data.repository.XgwxElectricityRepository
+import com.ecut.campuspocket.data.repository.ZhihuishuRepository
 import com.ecut.campuspocket.data.schedule.ScheduleAdjustmentStore
 import com.ecut.campuspocket.network.CampusCookieJar
 import com.ecut.campuspocket.network.CampusEndpoints
@@ -270,6 +271,10 @@ object AppContainer {
 
     val chaoxingRepository: ChaoxingRepository by lazy {
         ChaoxingRepository(chaoxingClient, authRepository, preferences)
+    }
+
+    val zhihuishuRepository: ZhihuishuRepository by lazy {
+        ZhihuishuRepository(authRepository, requireContext())
     }
 
     val huiLifeClient: HuiLifeClient by lazy {

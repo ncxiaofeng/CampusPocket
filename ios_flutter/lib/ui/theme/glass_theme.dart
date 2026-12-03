@@ -66,11 +66,7 @@ class CampusBackdrop extends StatefulWidget {
   final Widget child;
   final int? weatherCode;
 
-  const CampusBackdrop({
-    super.key,
-    required this.child,
-    this.weatherCode,
-  });
+  const CampusBackdrop({super.key, required this.child, this.weatherCode});
 
   @override
   State<CampusBackdrop> createState() => _CampusBackdropState();
@@ -130,9 +126,7 @@ class _CampusBackdropState extends State<CampusBackdrop>
             right: -70,
             child: _GlowCircle(
               size: 280,
-              color: isDark
-                  ? const Color(0x3310B981)
-                  : const Color(0x5534D399),
+              color: isDark ? const Color(0x3310B981) : const Color(0x5534D399),
             ),
           ),
           Positioned(
@@ -140,9 +134,7 @@ class _CampusBackdropState extends State<CampusBackdrop>
             left: -110,
             child: _GlowCircle(
               size: 320,
-              color: isDark
-                  ? const Color(0x338B5CF6)
-                  : const Color(0x55C4B5FD),
+              color: isDark ? const Color(0x338B5CF6) : const Color(0x55C4B5FD),
             ),
           ),
           Positioned(
@@ -150,9 +142,7 @@ class _CampusBackdropState extends State<CampusBackdrop>
             right: -40,
             child: _GlowCircle(
               size: 220,
-              color: isDark
-                  ? const Color(0x2A38BDF8)
-                  : const Color(0x447DD3FC),
+              color: isDark ? const Color(0x2A38BDF8) : const Color(0x447DD3FC),
             ),
           ),
           if (code != null)
@@ -165,7 +155,8 @@ class _CampusBackdropState extends State<CampusBackdrop>
                       progress: _controller.value,
                       weatherCode: code,
                       isDark: isDark,
-                      isNight: DateTime.now().hour < 6 || DateTime.now().hour > 18,
+                      isNight:
+                          DateTime.now().hour < 6 || DateTime.now().hour > 18,
                     ),
                   ),
                 ),
@@ -225,20 +216,24 @@ class _WeatherAtmospherePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final t = progress * 12.0;
-    final isRain = (weatherCode >= 51 && weatherCode <= 67) ||
+    final isRain =
+        (weatherCode >= 51 && weatherCode <= 67) ||
         (weatherCode >= 80 && weatherCode <= 82) ||
         weatherCode >= 95;
-    final isSnow = (weatherCode >= 71 && weatherCode <= 77) ||
+    final isSnow =
+        (weatherCode >= 71 && weatherCode <= 77) ||
         weatherCode == 85 ||
         weatherCode == 86;
 
     if (isRain) {
-      final heavy = weatherCode == 65 ||
+      final heavy =
+          weatherCode == 65 ||
           weatherCode == 66 ||
           weatherCode == 67 ||
           weatherCode == 82 ||
           weatherCode >= 95;
-      final light = weatherCode == 51 ||
+      final light =
+          weatherCode == 51 ||
           weatherCode == 53 ||
           weatherCode == 56 ||
           weatherCode == 61 ||
@@ -249,17 +244,23 @@ class _WeatherAtmospherePainter extends CustomPainter {
       final paint = Paint()
         ..strokeCap = StrokeCap.round
         ..style = PaintingStyle.stroke;
-      final baseCol = isDark ? const Color(0xFFBEE3FF) : const Color(0xFF4F8CC9);
+      final baseCol = isDark
+          ? const Color(0xFFBEE3FF)
+          : const Color(0xFF4F8CC9);
       for (int i = 0; i < count; i++) {
         final h1 = _frac(math.sin(i * 12.9898 + 1.23) * 43758.5453);
         final h2 = _frac(math.sin(i * 78.233 + 4.56) * 24634.6345);
-        final depth = 0.35 + 0.65 * _frac(math.sin(i * 39.425 + 7.89) * 19532.1);
+        final depth =
+            0.35 + 0.65 * _frac(math.sin(i * 39.425 + 7.89) * 19532.1);
         final yProg = (h2 + t * (0.45 + 0.85 * depth) * speed) % 1.18 - 0.10;
         final xPos = ((h1 + yProg * slant * 0.8) % 1.12 - 0.06) * size.width;
         final yPos = yProg * size.height;
-        final len = (16.0 + 22.0 * depth) * (heavy ? 1.25 : (light ? 0.80 : 1.0));
+        final len =
+            (16.0 + 22.0 * depth) * (heavy ? 1.25 : (light ? 0.80 : 1.0));
         paint
-          ..color = baseCol.withValues(alpha: (isDark ? 0.24 : 0.22) * (0.5 + 0.5 * depth))
+          ..color = baseCol.withValues(
+            alpha: (isDark ? 0.24 : 0.22) * (0.5 + 0.5 * depth),
+          )
           ..strokeWidth = (0.75 + 0.85 * depth) * (heavy ? 1.2 : 0.9);
         canvas.drawLine(
           Offset(xPos, yPos),
@@ -276,10 +277,13 @@ class _WeatherAtmospherePainter extends CustomPainter {
       for (int i = 0; i < count; i++) {
         final h1 = _frac(math.sin(i * 12.9898 + 1.23) * 43758.5453);
         final h2 = _frac(math.sin(i * 78.233 + 4.56) * 24634.6345);
-        final depth = 0.35 + 0.65 * _frac(math.sin(i * 39.425 + 7.89) * 19532.1);
+        final depth =
+            0.35 + 0.65 * _frac(math.sin(i * 39.425 + 7.89) * 19532.1);
         final yProg = (h2 + t * (0.08 + 0.08 * depth)) % 1.12 - 0.06;
         final sway = math.sin(t * 0.9 + h1 * 6.28) * size.width * 0.03;
-        paint.color = baseCol.withValues(alpha: (isDark ? 0.50 : 0.72) * (0.45 + 0.55 * depth));
+        paint.color = baseCol.withValues(
+          alpha: (isDark ? 0.50 : 0.72) * (0.45 + 0.55 * depth),
+        );
         canvas.drawCircle(
           Offset(h1 * size.width + sway, yProg * size.height),
           1.5 + 2.4 * depth,
@@ -288,12 +292,16 @@ class _WeatherAtmospherePainter extends CustomPainter {
       }
     } else if ((weatherCode == 0 || weatherCode == 1) && isNight) {
       final paint = Paint()..style = PaintingStyle.fill;
-      final baseCol = isDark ? const Color(0xFFEAF4FF) : const Color(0xFF5A7FB8);
+      final baseCol = isDark
+          ? const Color(0xFFEAF4FF)
+          : const Color(0xFF5A7FB8);
       for (int i = 0; i < 22; i++) {
         final h1 = _frac(math.sin(i * 12.9898 + 1.23) * 43758.5453);
         final h2 = _frac(math.sin(i * 78.233 + 4.56) * 24634.6345);
         final twinkle = 0.3 + 0.7 * (0.5 + 0.5 * math.sin(t * 1.4 + i * 1.7));
-        paint.color = baseCol.withValues(alpha: (isDark ? 0.55 : 0.28) * twinkle);
+        paint.color = baseCol.withValues(
+          alpha: (isDark ? 0.55 : 0.28) * twinkle,
+        );
         canvas.drawCircle(
           Offset(h1 * size.width, h2 * size.height * 0.48),
           1.4 + (i % 3) * 0.45,
@@ -339,7 +347,8 @@ class _GlowCircle extends StatelessWidget {
   }
 }
 
-/// 液态玻璃卡片：顶部高光、色散描边、自适应深浅色透明度。
+/// 液态玻璃卡片：更强高斯模糊 + 顶部镜面高光 + 青紫色散折射描边 +
+/// 自适应深浅色通透底色，与 Android v0.7.5 液态玻璃风格对齐。
 class GlassCard extends StatelessWidget {
   final Widget child;
   final EdgeInsetsGeometry padding;
@@ -359,53 +368,115 @@ class GlassCard extends StatelessWidget {
     final isDark = GlassColors.isDark(context);
     final borderRadius = BorderRadius.circular(radius);
 
-    final content = Container(
+    return Container(
       decoration: BoxDecoration(
         borderRadius: borderRadius,
-        border: Border.all(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.24)
-              : Colors.white.withValues(alpha: 0.88),
-          width: 1.1,
-        ),
+        // 外缘镜面折射描边：左上高光 → 青绿 → 紫罗兰色散。
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
           colors: isDark
               ? [
-                  const Color(0xFF21373C).withValues(alpha: 0.62),
-                  const Color(0xFF132227).withValues(alpha: 0.46),
-                  const Color(0xFF192B33).withValues(alpha: 0.56),
+                  Colors.white.withValues(alpha: 0.34),
+                  GlassColors.blueGlow.withValues(alpha: 0.20),
+                  GlassColors.purpleGlow.withValues(alpha: 0.14),
+                  Colors.white.withValues(alpha: 0.20),
                 ]
               : [
-                  Colors.white.withValues(alpha: 0.60),
-                  const Color(0xFFF3FAFF).withValues(alpha: 0.38),
-                  Colors.white.withValues(alpha: 0.52),
+                  Colors.white.withValues(alpha: 0.96),
+                  GlassColors.blueGlow.withValues(alpha: 0.28),
+                  GlassColors.purpleGlow.withValues(alpha: 0.22),
+                  Colors.white.withValues(alpha: 0.72),
                 ],
         ),
         boxShadow: [
           BoxShadow(
-            color: (isDark ? Colors.black : GlassColors.blueGlow)
-                .withValues(alpha: isDark ? 0.28 : 0.16),
-            blurRadius: 24,
+            color: (isDark ? Colors.black : GlassColors.blueGlow).withValues(
+              alpha: isDark ? 0.30 : 0.18,
+            ),
+            blurRadius: 28,
             spreadRadius: -8,
             offset: const Offset(0, 12),
           ),
+          BoxShadow(
+            color: (isDark ? Colors.black : GlassColors.purpleGlow).withValues(
+              alpha: isDark ? 0.18 : 0.12,
+            ),
+            blurRadius: 18,
+            spreadRadius: -10,
+            offset: const Offset(0, 4),
+          ),
         ],
       ),
-      child: ClipRRect(
-        borderRadius: borderRadius,
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.all(1.1),
+        child: DecoratedBox(
+          decoration: BoxDecoration(borderRadius: borderRadius),
+          child: ClipRRect(
             borderRadius: borderRadius,
-            child: Padding(padding: padding, child: child),
+            child: BackdropFilter(
+              // 提升高斯模糊，让背景天气光斑更柔和地透出。
+              filter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
+              child: Container(
+                decoration: BoxDecoration(
+                  borderRadius: borderRadius,
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: isDark
+                        ? [
+                            const Color(0xFF21373C).withValues(alpha: 0.46),
+                            const Color(0xFF132227).withValues(alpha: 0.30),
+                            const Color(0xFF192B33).withValues(alpha: 0.38),
+                          ]
+                        : [
+                            Colors.white.withValues(alpha: 0.42),
+                            const Color(0xFFF3FAFF).withValues(alpha: 0.24),
+                            Colors.white.withValues(alpha: 0.34),
+                          ],
+                  ),
+                ),
+                child: Stack(
+                  children: [
+                    // 顶部弧形镜面漫反射高光（不拦截手势）。
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            borderRadius: borderRadius,
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.center,
+                              colors: isDark
+                                  ? [
+                                      Colors.white.withValues(alpha: 0.10),
+                                      Colors.transparent,
+                                    ]
+                                  : [
+                                      Colors.white.withValues(alpha: 0.30),
+                                      Colors.transparent,
+                                    ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        onTap: onTap,
+                        borderRadius: borderRadius,
+                        child: Padding(padding: padding, child: child),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
         ),
       ),
     );
-    return content;
   }
 }
 
@@ -468,7 +539,7 @@ class LiquidGlassBottomBar extends StatelessWidget {
           child: ClipRRect(
             borderRadius: radius,
             child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+              filter: ImageFilter.blur(sigmaX: 26, sigmaY: 26),
               child: Container(
                 decoration: BoxDecoration(
                   borderRadius: radius,
@@ -542,11 +613,7 @@ class _NavTabButton extends StatelessWidget {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(
-            selected ? item.activeIcon : item.icon,
-            size: 22,
-            color: color,
-          ),
+          Icon(selected ? item.activeIcon : item.icon, size: 22, color: color),
           const SizedBox(height: 2),
           Text(
             item.label,

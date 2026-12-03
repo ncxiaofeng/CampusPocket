@@ -10,8 +10,10 @@ class LoginTarget {
   final Set<String> requiredAnyCookieNames;
   final bool clearWebViewCookiesAfterSave;
   final Set<String> autoCompleteHosts;
+
   /// 若非空，自动完成除了匹配 host 外，还要求路径命中这些前缀之一。
   final Set<String> autoCompletePathPrefixes;
+
   /// 页面 URL 包含这些关键词（如短信/二次验证/新设备认证）时禁止自动退出。
   final Set<String> blockAutoCompleteKeywords;
   final bool preloadStoredCookies;
@@ -64,7 +66,9 @@ class LoginTarget {
 
     if (autoCompletePathPrefixes.isNotEmpty) {
       final path = uri.path.toLowerCase();
-      return autoCompletePathPrefixes.any((p) => path.startsWith(p.toLowerCase()));
+      return autoCompletePathPrefixes.any(
+        (p) => path.startsWith(p.toLowerCase()),
+      );
     }
     return true;
   }
@@ -80,6 +84,7 @@ class CampusEndpoints {
   static const String systemCard = 'ecut_card';
   static const String systemUjing = 'ecut_ujing';
   static const String systemChaoxing = 'ecut_chaoxing';
+  static const String systemZhihuishu = 'ecut_zhihuishu';
   static const String systemHuiLifeAccount = 'ecut_huilife_account';
   static const String systemHuiLifeApp = 'ecut_huilife_app';
 
@@ -93,7 +98,8 @@ class CampusEndpoints {
       'Mobile/15E148 Safari/604.1';
 
   static const String jwBaseUrl = 'http://172.20.130.13';
-  static const String jwProxyBaseUrl = 'https://172-20-130-13.atrust.ecut.edu.cn';
+  static const String jwProxyBaseUrl =
+      'https://172-20-130-13.atrust.ecut.edu.cn';
   static const String jwProxyHost = '172-20-130-13.atrust.ecut.edu.cn';
 
   static const String casHost = 'authserver.ecut.edu.cn';
@@ -114,9 +120,11 @@ class CampusEndpoints {
       '$jwBaseUrl/sso/jziotlogin'
       '?url=cdjy%2fcdjy_cxKxcdlb.html%3fgnmkdm%3dN2155%26layout%3ddefault';
 
-  static const String jwNoticePath = '/jwglxt/xtgl/xwglMobile_cxMoreXwList.html';
+  static const String jwNoticePath =
+      '/jwglxt/xtgl/xwglMobile_cxMoreXwList.html';
 
-  static const String atrustCasHost = 'authserver-ecut-edu-cn-s.atrust.ecut.edu.cn';
+  static const String atrustCasHost =
+      'authserver-ecut-edu-cn-s.atrust.ecut.edu.cn';
   static const String atrustPortalHost = 'atrust1.ecut.edu.cn';
   static const String atrustLoginUrl =
       'https://authserver-ecut-edu-cn-s.atrust.ecut.edu.cn/authserver/login'
@@ -228,6 +236,61 @@ class CampusEndpoints {
     userAgent: mobileBrowserUserAgent,
     httpsHosts: chaoxingHosts,
     helperText: '登录后仅只读查询课程、进行中签到、作业与考试，不会代签、代交作业。',
+  );
+
+  // 智慧树网课：默认使用桌面端 UA，避免提示“请使用电脑端观看”。
+  static const String zhihuishuRootDomain = 'zhihuishu.com';
+  static const String zhihuishuHomeUrl = 'https://www.zhihuishu.com/';
+  static const String zhihuishuStudyHallUrl =
+      'https://onlineweb.zhihuishu.com/onlinestuh5';
+  static const String zhihuishuPassportUrl =
+      'https://passport.zhihuishu.com/login?service=https%3A%2F%2Fonlineweb.zhihuishu.com%2Fonlinestuh5';
+
+  static const Set<String> zhihuishuHosts = {
+    zhihuishuRootDomain,
+    'www.zhihuishu.com',
+    'onlineweb.zhihuishu.com',
+    'onlineh5.zhihuishu.com',
+    'passport.zhihuishu.com',
+    'studyservice.zhihuishu.com',
+    'studyservice-api.zhihuishu.com',
+    'hike.zhihuishu.com',
+    'onlineservice.zhihuishu.com',
+    'onlineservice-api.zhihuishu.com',
+  };
+
+  static const LoginTarget zhihuishuLogin = LoginTarget(
+    systemId: systemZhihuishu,
+    title: '智慧树登录',
+    startUrl: zhihuishuStudyHallUrl,
+    primaryHost: 'onlineweb.zhihuishu.com',
+    extraCookieUrls: [
+      'https://www.zhihuishu.com/',
+      'https://onlineweb.zhihuishu.com/',
+      'https://onlineh5.zhihuishu.com/',
+      'https://passport.zhihuishu.com/',
+      'https://studyservice.zhihuishu.com/',
+      'https://onlineservice-api.zhihuishu.com/',
+      'https://hike.zhihuishu.com/',
+    ],
+    requiredAnyCookieNames: {
+      'castgc',
+      'session',
+      'cas_logined',
+      'zhihuishu_token',
+    },
+    primaryPathPrefix: null,
+    clearWebViewCookiesAfterSave: false,
+    autoCompleteHosts: {
+      'www.zhihuishu.com',
+      'onlineweb.zhihuishu.com',
+      'onlineh5.zhihuishu.com',
+      'hike.zhihuishu.com',
+    },
+    preloadStoredCookies: true,
+    userAgent: desktopUserAgent,
+    httpsHosts: zhihuishuHosts,
+    helperText: '使用桌面端内核登录智慧树，仅用于本地查看课程与辅助播放，不上传任何账号信息。',
   );
 
   static final LoginTarget casLogin = LoginTarget(

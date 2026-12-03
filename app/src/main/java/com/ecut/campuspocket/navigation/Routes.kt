@@ -24,6 +24,9 @@ object Routes {
     const val CHAOXING = "chaoxing"
     const val CHAOXING_LOGIN = "chaoxing_login"
     const val CHAOXING_WEB = "chaoxing_web"
+    const val ZHIHUISHU = "zhihuishu"
+    const val ZHIHUISHU_LOGIN = "zhihuishu_login"
+    const val ZHIHUISHU_WEB = "zhihuishu_web"
     const val EHALL = "ehall"
     const val LIBRARY = "library"
     const val LIBRARY_BOOKING = "library_booking"
@@ -36,4 +39,5 @@ object Routes {
     const val PRIVACY = "privacy"
     const val ABOUT = "about"
     const val ADVANCED_CONFIG = "advanced_config"
+    const val HYPER_WEATHER = "hyper_weather"
 }

@@ -17,14 +17,14 @@ val keystoreProperties = Properties().apply {
 
 android {
     namespace = "com.ecut.campuspocket"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.ecut.campuspocket"
         minSdk = 26
         targetSdk = 35
-        versionCode = 21
-        versionName = "0.7.0"
+        versionCode = 22
+        versionName = "0.7.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
@@ -118,6 +118,7 @@ dependencies {
 
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.coil.compose)
+    implementation(libs.haze)
     // 798 设备二维码扫描（离线 ML Kit，不上传图片）
     implementation("com.github.T8RIN.QuickieExtended:quickie-bundled:1.14.0")
     // 截图智能识别加课/考试（纯本地离线中文 OCR，不上传图片）

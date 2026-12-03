@@ -20,6 +20,7 @@ class MoreScreen extends StatelessWidget {
   final VoidCallback onOpenUjing;
   final VoidCallback onOpenHuiLife;
   final VoidCallback onOpenChaoxing;
+  final VoidCallback onOpenZhihuishu;
   final VoidCallback onOpenAutoLogin;
   final VoidCallback onOpenRuntimeConfig;
   final VoidCallback onOpenAbout;
@@ -42,6 +43,7 @@ class MoreScreen extends StatelessWidget {
     required this.onOpenUjing,
     required this.onOpenHuiLife,
     required this.onOpenChaoxing,
+    required this.onOpenZhihuishu,
     required this.onOpenAutoLogin,
     required this.onOpenRuntimeConfig,
     required this.onOpenAbout,
@@ -84,9 +86,7 @@ class MoreScreen extends StatelessWidget {
                 icon: Icons.school_outlined,
                 color: const Color(0xFF3B82F6),
                 title: '教务系统直连登录（校内）',
-                subtitle: appState.hasJwSession
-                    ? '已建立教务会话'
-                    : '校内网环境可直接授权教务',
+                subtitle: appState.hasJwSession ? '已建立教务会话' : '校内网环境可直接授权教务',
                 onTap: onOpenJwLogin,
               ),
               const Divider(height: 1),
@@ -174,6 +174,16 @@ class MoreScreen extends StatelessWidget {
                     ? '已登录 · 查看进行中签到、作业与考试'
                     : '只读待办提醒，不代签不代交',
                 onTap: onOpenChaoxing,
+              ),
+              const Divider(height: 1),
+              _MenuRow(
+                icon: Icons.school_outlined,
+                color: const Color(0xFF10B981),
+                title: '智慧树',
+                subtitle: appState.hasZhihuishuSession
+                    ? '已登录 · 课程 / 签到 / 作业 / 考试与挂课控制台'
+                    : '桌面端登录，只读同步课程与挂课辅助',
+                onTap: onOpenZhihuishu,
               ),
             ],
           ),
@@ -274,9 +284,8 @@ class MoreScreen extends StatelessWidget {
     if (ok == true) {
       await appState.logoutAndClearAll();
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('已清空本机凭据与缓存')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('已清空本机凭据与缓存')));
       }
     }
   }

@@ -34,10 +34,9 @@ fun AppUpdateDialog(
                     .heightIn(max = 380.dp)
                     .verticalScroll(rememberScrollState())
             ) {
-                Text(
-                    text = info.releaseNotes.ifBlank { "本次更新没有附带说明。" },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                MarkdownContent(
+                    markdown = info.releaseNotes.ifBlank { "本次更新没有附带说明。" },
+                    onOpenUrl = onOpenUrl
                 )
                 Spacer(Modifier.height(12.dp))
                 Text(

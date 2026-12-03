@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../app_state.dart';
 import '../../core/campus_endpoints.dart';
+import '../../data/models.dart';
 import '../../network/campus_network_status.dart';
 import '../theme/glass_theme.dart';
+import '../widgets/markdown_content.dart';
+import '../widgets/zhihuishu_floating_overlay.dart';
 import 'about_screen.dart';
 import 'auto_login_screen.dart';
 import 'campus_card_screen.dart';
@@ -22,6 +26,7 @@ import 'runtime_config_screen.dart';
 import 'schedule_screen.dart';
 import 'today_screen.dart';
 import 'ujing_screen.dart';
+import 'zhihuishu_screen.dart';
 
 /// 主框架：4 Tab 悬浮液态玻璃底栏 + 中央加号快捷面板 + 前台恢复自动重探校园网。
 class ShellScreen extends StatefulWidget {
@@ -35,10 +40,15 @@ class ShellScreen extends StatefulWidget {
 
 class _ShellScreenState extends State<ShellScreen> with WidgetsBindingObserver {
   int _tabIndex = 0;
+  AppUpdateInfo? _autoUpdateInfo;
 
   static const _tabs = [
     NavTabItem('首页', Icons.home_outlined, Icons.home_rounded),
-    NavTabItem('课表', Icons.calendar_month_outlined, Icons.calendar_month_rounded),
+    NavTabItem(
+      '课表',
+      Icons.calendar_month_outlined,
+      Icons.calendar_month_rounded,
+    ),
     NavTabItem('校园卡', Icons.credit_card_outlined, Icons.credit_card_rounded),
     NavTabItem('更多', Icons.menu_rounded, Icons.menu_open_rounded),
   ];
@@ -47,6 +57,26 @@ class _ShellScreenState extends State<ShellScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _checkUpdateOnStart();
+  }
+
+  Future<void> _checkUpdateOnStart() async {
+    try {
+      final info = await widget.appState.updateChecker.check(
+        CampusAppState.appVersion,
+      );
+      if (info != null && mounted) {
+        setState(() => _autoUpdateInfo = info);
+      }
+    } catch (_) {
+      // 冷启动更新检查失败静默忽略，用户可在「关于」页手动重试。
+    }
+  }
+
+  void _openExternal(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null) return;
+    launchUrl(uri, mode: LaunchMode.externalApplication);
   }
 
   @override
@@ -70,10 +100,8 @@ class _ShellScreenState extends State<ShellScreen> with WidgetsBindingObserver {
   Future<void> _openLogin(LoginTarget target) async {
     final ok = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
-        builder: (_) => LoginWebViewScreen(
-          appState: widget.appState,
-          target: target,
-        ),
+        builder: (_) =>
+            LoginWebViewScreen(appState: widget.appState, target: target),
       ),
     );
     if (ok == true && mounted) {
@@ -138,11 +166,17 @@ class _ShellScreenState extends State<ShellScreen> with WidgetsBindingObserver {
     final msg = await widget.appState.syncJwAll();
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(msg),
-        behavior: SnackBarBehavior.floating,
-      ),
+      SnackBar(content: Text(msg), behavior: SnackBarBehavior.floating),
     );
+  }
+
+  void _restoreZhihuishuFullScreen() {
+    final app = widget.appState;
+    final url = app.zhihuishuFloatingUrl;
+    if (url == null || url.isEmpty) return;
+    final title = app.zhihuishuFloatingTitle;
+    app.stopZhihuishuFloating();
+    _push(ZhihuishuWebScreen(appState: app, url: url, title: title));
   }
 
   void _showQuickActions() {
@@ -175,6 +209,12 @@ class _ShellScreenState extends State<ShellScreen> with WidgetsBindingObserver {
             Icons.assignment_outlined,
             const Color(0xFF6366F1),
             () => _push(ChaoxingScreen(appState: widget.appState)),
+          ),
+          (
+            '智慧树',
+            Icons.school_outlined,
+            const Color(0xFF0D9488),
+            () => _push(ZhihuishuScreen(appState: widget.appState)),
           ),
           (
             '空闲教室',
@@ -298,6 +338,8 @@ class _ShellScreenState extends State<ShellScreen> with WidgetsBindingObserver {
                 _push(HuiLifeScreen(appState: widget.appState)),
             onOpenChaoxing: () =>
                 _push(ChaoxingScreen(appState: widget.appState)),
+            onOpenZhihuishu: () =>
+                _push(ZhihuishuScreen(appState: widget.appState)),
             onSync: _syncJw,
           ),
           ScheduleScreen(appState: widget.appState, onSync: _syncJw),
@@ -329,6 +371,8 @@ class _ShellScreenState extends State<ShellScreen> with WidgetsBindingObserver {
                 _push(HuiLifeScreen(appState: widget.appState)),
             onOpenChaoxing: () =>
                 _push(ChaoxingScreen(appState: widget.appState)),
+            onOpenZhihuishu: () =>
+                _push(ZhihuishuScreen(appState: widget.appState)),
             onOpenAutoLogin: () =>
                 _push(AutoLoginScreen(appState: widget.appState)),
             onOpenRuntimeConfig: () =>
@@ -338,23 +382,71 @@ class _ShellScreenState extends State<ShellScreen> with WidgetsBindingObserver {
           ),
         ];
 
-        return CampusBackdrop(
-          weatherCode: widget.appState.weather?.now?.weatherCode,
-          child: Scaffold(
-            extendBody: true,
-            backgroundColor: Colors.transparent,
-            body: SafeArea(
-              top: _tabIndex != 0,
-              bottom: false,
-              child: IndexedStack(index: _tabIndex, children: pages),
+        final info = _autoUpdateInfo;
+        return Stack(
+          children: [
+            CampusBackdrop(
+              weatherCode: widget.appState.weather?.now?.weatherCode,
+              child: Scaffold(
+                extendBody: true,
+                backgroundColor: Colors.transparent,
+                body: Stack(
+                  children: [
+                    Positioned.fill(
+                      child: SafeArea(
+                        top: _tabIndex != 0,
+                        bottom: false,
+                        child: IndexedStack(index: _tabIndex, children: pages),
+                      ),
+                    ),
+                    // 应用内悬浮挂课：跨 Tab 存活，可拖拽贴边 / 展开小窗 / 切回全屏。
+                    if (widget.appState.zhihuishuFloatingActive &&
+                        widget.appState.zhihuishuFloatingUrl != null)
+                      ZhihuishuFloatingOverlay(
+                        appState: widget.appState,
+                        onRestoreFullScreen: _restoreZhihuishuFullScreen,
+                      ),
+                  ],
+                ),
+                bottomNavigationBar: LiquidGlassBottomBar(
+                  items: _tabs,
+                  currentIndex: _tabIndex,
+                  onTabSelected: (idx) => setState(() => _tabIndex = idx),
+                  onAddPressed: _showQuickActions,
+                ),
+              ),
             ),
-            bottomNavigationBar: LiquidGlassBottomBar(
-              items: _tabs,
-              currentIndex: _tabIndex,
-              onTabSelected: (idx) => setState(() => _tabIndex = idx),
-              onAddPressed: _showQuickActions,
-            ),
-          ),
+            // 冷启动自动更新弹窗：Markdown 渲染 releaseNotes。
+            if (info != null)
+              AlertDialog(
+                title: Text('发现新版本 v${info.version}'),
+                content: SizedBox(
+                  width: double.maxFinite,
+                  height: 340,
+                  child: SingleChildScrollView(
+                    child: MarkdownContent(
+                      markdown: info.releaseNotes.isEmpty
+                          ? '本次更新没有附带说明。'
+                          : info.releaseNotes,
+                      onOpenUrl: _openExternal,
+                    ),
+                  ),
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => setState(() => _autoUpdateInfo = null),
+                    child: const Text('稍后'),
+                  ),
+                  FilledButton(
+                    onPressed: () {
+                      _openExternal(info.ipaDownloadUrl ?? info.releasePageUrl);
+                      setState(() => _autoUpdateInfo = null);
+                    },
+                    child: const Text('前往下载 IPA'),
+                  ),
+                ],
+              ),
+          ],
         );
       },
     );

@@ -40,25 +40,25 @@ fun glassBodyBrush(tinted: Boolean = false): Brush {
     return if (dark) {
         Brush.linearGradient(
             listOf(
-                Color(0xFF21373C).copy(alpha = 0.64f),
-                Color(0xFF132227).copy(alpha = 0.48f),
-                Color(0xFF192B33).copy(alpha = 0.56f)
+                Color(0xFF21373C).copy(alpha = 0.46f),
+                Color(0xFF132227).copy(alpha = 0.28f),
+                Color(0xFF192B33).copy(alpha = 0.36f)
             )
         )
     } else if (tinted) {
         Brush.linearGradient(
             listOf(
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                Color.White.copy(alpha = 0.38f),
-                Color(0xFFEAF7FF).copy(alpha = 0.48f)
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                Color.White.copy(alpha = 0.22f),
+                Color(0xFFEAF7FF).copy(alpha = 0.34f)
             )
         )
     } else {
         Brush.linearGradient(
             listOf(
-                Color.White.copy(alpha = 0.58f),
-                Color(0xFFF3FAFF).copy(alpha = 0.36f),
-                Color.White.copy(alpha = 0.50f)
+                Color.White.copy(alpha = 0.42f),
+                Color(0xFFF3FAFF).copy(alpha = 0.22f),
+                Color.White.copy(alpha = 0.34f)
             )
         )
     }
@@ -73,21 +73,29 @@ fun glassBorderBrush(): Brush {
     return if (dark) {
         Brush.linearGradient(
             listOf(
-                Color.White.copy(alpha = 0.42f),
-                Color.White.copy(alpha = 0.12f),
-                GlowTeal.copy(alpha = 0.28f),
-                GlowBlue.copy(alpha = 0.26f),
-                Color.White.copy(alpha = 0.22f)
+                // 左上镜面漫反射高光
+                Color.White.copy(alpha = 0.52f),
+                Color.White.copy(alpha = 0.16f),
+                // 中段内圈折射轮廓
+                GlowTeal.copy(alpha = 0.32f),
+                GlowBlue.copy(alpha = 0.30f),
+                // 右下极细色散高光边
+                GlowViolet.copy(alpha = 0.18f),
+                Color.White.copy(alpha = 0.28f)
             )
         )
     } else {
         Brush.linearGradient(
             listOf(
-                Color.White.copy(alpha = 0.96f),
-                Color.White.copy(alpha = 0.44f),
-                GlowTeal.copy(alpha = 0.26f),
-                GlowViolet.copy(alpha = 0.24f),
-                Color.White.copy(alpha = 0.72f)
+                // 左上镜面漫反射高光
+                Color.White.copy(alpha = 0.98f),
+                Color.White.copy(alpha = 0.52f),
+                // 中段内圈折射轮廓
+                GlowTeal.copy(alpha = 0.30f),
+                GlowViolet.copy(alpha = 0.28f),
+                // 右下极细色散高光边
+                GlowBlue.copy(alpha = 0.14f),
+                Color.White.copy(alpha = 0.80f)
             )
         )
     }
@@ -128,25 +136,43 @@ fun GlassOverlay(modifier: Modifier = Modifier) {
         )
         // 3. 内圈极细高光折射轮廓，增强玻璃厚度感
         val inset = 1.2.dp.toPx()
+        val innerSize = Size(
+            (size.width - inset * 2f).coerceAtLeast(1f),
+            (size.height - inset * 2f).coerceAtLeast(1f)
+        )
         drawRoundRect(
             brush = Brush.verticalGradient(
                 colors = listOf(
-                    Color.White.copy(alpha = if (dark) 0.18f else 0.62f),
+                    Color.White.copy(alpha = if (dark) 0.22f else 0.68f),
                     Color.Transparent,
-                    Color.White.copy(alpha = if (dark) 0.08f else 0.26f)
+                    Color.White.copy(alpha = if (dark) 0.10f else 0.30f)
                 )
             ),
             topLeft = Offset(inset, inset),
-            size = Size(
-                (size.width - inset * 2f).coerceAtLeast(1f),
-                (size.height - inset * 2f).coerceAtLeast(1f)
-            ),
+            size = innerSize,
             cornerRadius = CornerRadius(cornerPx, cornerPx),
             style = Stroke(width = 0.9.dp.toPx())
         )
+        // 3b. 内圈更细的色散轮廓：青→紫的极淡过渡，模拟玻璃边缘的光谱分离
+        drawRoundRect(
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    GlowTeal.copy(alpha = if (dark) 0.16f else 0.24f),
+                    Color.Transparent,
+                    GlowViolet.copy(alpha = if (dark) 0.12f else 0.18f)
+                )
+            ),
+            topLeft = Offset(inset + 1.dp.toPx(), inset + 1.dp.toPx()),
+            size = Size(
+                (innerSize.width - 2.dp.toPx()).coerceAtLeast(1f),
+                (innerSize.height - 2.dp.toPx()).coerceAtLeast(1f)
+            ),
+            cornerRadius = CornerRadius(cornerPx, cornerPx),
+            style = Stroke(width = 0.5.dp.toPx())
+        )
         // 4. 顶部沿边缘的锐利镜面高光线
         drawLine(
-            color = Color.White.copy(alpha = if (dark) 0.28f else 0.85f),
+            color = Color.White.copy(alpha = if (dark) 0.34f else 0.92f),
             start = Offset(size.width * 0.08f, 1.4.dp.toPx()),
             end = Offset(size.width * 0.56f, 1.4.dp.toPx()),
             strokeWidth = 1.3.dp.toPx(),

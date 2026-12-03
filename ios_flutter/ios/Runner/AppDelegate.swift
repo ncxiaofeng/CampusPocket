@@ -5,6 +5,9 @@ import PhotosUI
 import UIKit
 import Vision
 import WebKit
+#if canImport(ActivityKit)
+import ActivityKit
+#endif
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
@@ -153,6 +156,63 @@ import WebKit
           return
         }
         ocr.pickAndRecognize(from: presenter, result: result)
+      }
+    }
+
+    // 5. 原生 ActivityKit 灵动岛 / Live Activity 桥接（纯本地，无需 APNs 推送）。
+    let liveActivityChannel = FlutterMethodChannel(
+      name: "com.ecut.campuspocket/live_activity",
+      binaryMessenger: messenger
+    )
+    liveActivityChannel.setMethodCallHandler { call, result in
+      let args = call.arguments as? [String: Any] ?? [:]
+      switch call.method {
+      case "start":
+        let courseId = (args["courseId"] as? String) ?? "default_course"
+        let courseName = (args["courseName"] as? String) ?? "即将上课"
+        let room = (args["room"] as? String) ?? "教室待定"
+        let startClock = (args["startClock"] as? String) ?? ""
+        let startTimestampMs = (args["startTimestampMs"] as? NSNumber)?.int64Value
+          ?? Int64((Date().timeIntervalSince1970 + 15 * 60) * 1000)
+        result(
+          CampusLiveActivityBridge.start(
+            courseId: courseId,
+            courseName: courseName,
+            room: room,
+            startClock: startClock,
+            startTimestampMs: startTimestampMs
+          )
+        )
+      case "update":
+        let courseName = (args["courseName"] as? String) ?? "即将上课"
+        let room = (args["room"] as? String) ?? "教室待定"
+        let startClock = (args["startClock"] as? String) ?? ""
+        let startTimestampMs = (args["startTimestampMs"] as? NSNumber)?.int64Value
+          ?? Int64((Date().timeIntervalSince1970 + 15 * 60) * 1000)
+        CampusLiveActivityBridge.update(
+          courseName: courseName,
+          room: room,
+          startClock: startClock,
+          startTimestampMs: startTimestampMs
+        ) { ok in
+          result(ok)
+        }
+      case "end":
+        CampusLiveActivityBridge.endAll {
+          result(true)
+        }
+      case "checkPermission":
+        result(CampusLiveActivityBridge.areActivitiesEnabled())
+      case "openSettings":
+        DispatchQueue.main.async {
+          if let url = URL(string: UIApplication.openSettingsURLString),
+             UIApplication.shared.canOpenURL(url) {
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+          }
+          result(true)
+        }
+      default:
+        result(FlutterMethodNotImplemented)
       }
     }
   }
@@ -492,5 +552,97 @@ private final class CampusOfflineOcrBridge: NSObject, PHPickerViewControllerDele
       pendingResult = nil
       callback(value)
     }
+  }
+}
+
+private enum CampusLiveActivityBridge {
+  static func areActivitiesEnabled() -> Bool {
+    #if canImport(ActivityKit)
+    if #available(iOS 16.2, *) {
+      return ActivityAuthorizationInfo().areActivitiesEnabled
+    }
+    #endif
+    return false
+  }
+
+  static func start(
+    courseId: String,
+    courseName: String,
+    room: String,
+    startClock: String,
+    startTimestampMs: Int64
+  ) -> Bool {
+    #if canImport(ActivityKit)
+    if #available(iOS 16.2, *) {
+      guard ActivityAuthorizationInfo().areActivitiesEnabled else { return false }
+      let attributes = CourseCountdownAttributes(courseId: courseId)
+      let state = CourseCountdownAttributes.ContentState(
+        courseName: courseName,
+        room: room,
+        startClock: startClock,
+        startTimestampMs: startTimestampMs
+      )
+      do {
+        _ = try Activity<CourseCountdownAttributes>.request(
+          attributes: attributes,
+          content: ActivityContent(state: state, staleDate: state.targetDate.addingTimeInterval(15 * 60)),
+          pushType: nil
+        )
+        return true
+      } catch {
+        return false
+      }
+    }
+    #endif
+    return false
+  }
+
+  static func update(
+    courseName: String,
+    room: String,
+    startClock: String,
+    startTimestampMs: Int64,
+    completion: @escaping (Bool) -> Void
+  ) {
+    #if canImport(ActivityKit)
+    if #available(iOS 16.2, *) {
+      let activities = Activity<CourseCountdownAttributes>.activities
+      guard !activities.isEmpty else {
+        completion(false)
+        return
+      }
+      let state = CourseCountdownAttributes.ContentState(
+        courseName: courseName,
+        room: room,
+        startClock: startClock,
+        startTimestampMs: startTimestampMs
+      )
+      let content = ActivityContent(state: state, staleDate: state.targetDate.addingTimeInterval(15 * 60))
+      Task {
+        for activity in activities {
+          await activity.update(content)
+        }
+        DispatchQueue.main.async { completion(true) }
+      }
+      return
+    }
+    #endif
+    completion(false)
+  }
+
+  static func endAll(completion: @escaping () -> Void) {
+    #if canImport(ActivityKit)
+    if #available(iOS 16.2, *) {
+      let activities = Activity<CourseCountdownAttributes>.activities
+      Task {
+        for activity in activities {
+          await activity.end(nil, dismissalPolicy: .immediate)
+        }
+        DispatchQueue.main.async { completion() }
+      }
+      return
+    }
+    #endif
+    completion()
   }
 }

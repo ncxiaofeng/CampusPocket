@@ -144,6 +144,7 @@ fun MoreScreen(
         ),
         "学习空间" to listOf(
             MoreItem("习", CourseBlue, "学习通", "作业、考试与签到提醒", null) { onNavigate(Routes.CHAOXING) },
+            MoreItem("智", CourseTeal, "智慧树", "网课进度、见面课签到与挂课助手", null) { onNavigate(Routes.ZHIHUISHU) },
             MoreItem("绩", CourseLavender, "成绩查询", "学期成绩与绩点", null) { onNavigate(Routes.GRADES) },
             MoreItem("考", CourseRose, "考试安排", "考场与考试时间", null) { onNavigate(Routes.EXAMS) },
             MoreItem("教", CourseTeal, "空闲教室", "按教学楼查询空教室", null) { onNavigate(Routes.CLASSROOMS) },

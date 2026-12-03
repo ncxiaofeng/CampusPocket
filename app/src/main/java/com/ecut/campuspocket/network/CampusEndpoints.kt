@@ -52,6 +52,8 @@ object CampusEndpoints {
     const val SYSTEM_UJING = "ecut_ujing"
     /** 超星学习通会话（Cookie）。 */
     const val SYSTEM_CHAOXING = "ecut_chaoxing"
+    /** 智慧树网课会话（Cookie）。 */
+    const val SYSTEM_ZHIHUISHU = "ecut_zhihuishu"
     /** 慧生活798 查询端 Token（ApplicationType=1,5）。 */
     const val SYSTEM_HUILIFE_ACCOUNT = "ecut_huilife_account"
     /** 慧生活798 设备控制端 Token（ApplicationType=1,1）。 */
@@ -228,6 +230,50 @@ object CampusEndpoints {
         userAgent = MOBILE_BROWSER_USER_AGENT,
         httpsHosts = CHAOXING_HOSTS,
         helperText = "登录后只读取作业、考试和签到活动，不会代签、代交。"
+    )
+
+    /** 智慧树网课：默认使用桌面端 UA，避免提示“请使用电脑端观看”。 */
+    const val ZHIHUISHU_ROOT_DOMAIN = "zhihuishu.com"
+    const val ZHIHUISHU_HOME_URL = "https://www.zhihuishu.com/"
+    const val ZHIHUISHU_STUDY_HALL_URL = "https://onlineweb.zhihuishu.com/onlinestuh5"
+    const val ZHIHUISHU_PASSPORT_URL =
+        "https://passport.zhihuishu.com/login?service=https%3A%2F%2Fonlineweb.zhihuishu.com%2Fonlinestuh5"
+
+    val ZHIHUISHU_HOSTS = setOf(
+        ZHIHUISHU_ROOT_DOMAIN,
+        "www.zhihuishu.com",
+        "onlineweb.zhihuishu.com",
+        "onlineh5.zhihuishu.com",
+        "passport.zhihuishu.com",
+        "studyservice.zhihuishu.com",
+        "studyservice-api.zhihuishu.com",
+        "hike.zhihuishu.com",
+        "onlineservice.zhihuishu.com",
+        "onlineservice-api.zhihuishu.com"
+    )
+
+    val ZHIHUISHU_LOGIN = LoginTarget(
+        systemId = SYSTEM_ZHIHUISHU,
+        title = "智慧树登录",
+        startUrl = ZHIHUISHU_STUDY_HALL_URL,
+        primaryHost = "onlineweb.zhihuishu.com",
+        extraCookieUrls = listOf(
+            "https://www.zhihuishu.com/",
+            "https://onlineweb.zhihuishu.com/",
+            "https://onlineh5.zhihuishu.com/",
+            "https://passport.zhihuishu.com/",
+            "https://studyservice.zhihuishu.com/",
+            "https://onlineservice-api.zhihuishu.com/",
+            "https://hike.zhihuishu.com/"
+        ),
+        requiredAnyCookieNames = setOf("castgc", "session", "cas_logined", "zhihuishu_token"),
+        primaryPathPrefix = null,
+        clearWebViewCookiesAfterSave = false,
+        autoCompleteHosts = setOf("www.zhihuishu.com", "onlineweb.zhihuishu.com", "onlineh5.zhihuishu.com", "hike.zhihuishu.com"),
+        preloadStoredCookies = true,
+        userAgent = DESKTOP_USER_AGENT,
+        httpsHosts = ZHIHUISHU_HOSTS,
+        helperText = "使用桌面端内核登录智慧树，仅用于本地查看课程与辅助播放，不上传任何账号信息。"
     )
 
     /** 慧生活798：H5 只是说明页，登录与设备接口走 i.ilife798.com。 */
