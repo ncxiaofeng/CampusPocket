@@ -1483,7 +1483,7 @@ class CampusAppState extends ChangeNotifier {
         c.campus,
         c.room,
       ].where((s) => s.trim().isNotEmpty).join(' ');
-      final key = '${now.year}-${now.month}-${now.day}|${c.title}|$startPeriod';
+      final key = '${now.year}-${now.month}-${now.day}|${c.name}|$startPeriod';
 
       // 1. 上课中：更新（或启动）为倒计时到下课时间
       if (!now.isBefore(startDt) && now.isBefore(endDt)) {
@@ -1492,14 +1492,14 @@ class CampusAppState extends ChangeNotifier {
         }
         final ok = _activeLiveActivityKey == key
             ? await LiveActivityBridge.updateCourseCountdown(
-                courseName: '${c.title}（上课中）',
+                courseName: '${c.name}（上课中）',
                 room: room.isEmpty ? '教室待定' : room,
                 startClock: '$endClock 下课',
                 startTimestampMs: endDt.millisecondsSinceEpoch,
               )
             : await LiveActivityBridge.startCourseCountdown(
                 courseId: key,
-                courseName: '${c.title}（上课中）',
+                courseName: '${c.name}（上课中）',
                 room: room.isEmpty ? '教室待定' : room,
                 startClock: '$endClock 下课',
                 startTimestampMs: endDt.millisecondsSinceEpoch,
@@ -1519,7 +1519,7 @@ class CampusAppState extends ChangeNotifier {
         }
         final ok = await LiveActivityBridge.startCourseCountdown(
           courseId: key,
-          courseName: c.title,
+          courseName: c.name,
           room: room.isEmpty ? '教室待定' : room,
           startClock: startClock,
           startTimestampMs: startDt.millisecondsSinceEpoch,

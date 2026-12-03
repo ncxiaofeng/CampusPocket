@@ -60,21 +60,21 @@ class _ZhihuishuFloatingOverlayState extends State<ZhihuishuFloatingOverlay> {
     }
     await WkCookieBridge.setCookies(cookies);
 
-    final controller = WebViewController()
-      ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..setUserAgent(CampusEndpoints.desktopUserAgent)
-      ..setNavigationDelegate(
-        NavigationDelegate(
-          onPageFinished: (_) async {
-            try {
-              await controller.runJavaScript(
-                'var m=document.querySelector(\'meta[name="viewport"]\');'
-                'if(m){m.setAttribute("content","width=1280, initial-scale=0.32");}',
-              );
-            } catch (_) {}
-          },
-        ),
-      );
+    final controller = WebViewController();
+    await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
+    await controller.setUserAgent(CampusEndpoints.desktopUserAgent);
+    await controller.setNavigationDelegate(
+      NavigationDelegate(
+        onPageFinished: (_) async {
+          try {
+            await controller.runJavaScript(
+              'var m=document.querySelector(\'meta[name="viewport"]\');'
+              'if(m){m.setAttribute("content","width=1280, initial-scale=0.32");}',
+            );
+          } catch (_) {}
+        },
+      ),
+    );
     await controller.loadRequest(Uri.parse(url));
     if (!mounted) return;
     setState(() => _controller = controller);
