@@ -59,8 +59,9 @@ import dev.chrisbanes.haze.hazeSource
  * 沉浸式玻璃拟态今日课程倒计时页面（复刻 HyperOS 视觉层次）。
  *
  * - 底层：纯 Compose `DynamicGradientBackground`（按早/午/晚/夜时段渐变并缓慢流动）
- * - 中层：订阅 `ScheduleViewModel.todayCountdownUiState`（分钟级 Flow + 真实 Room 课表），挂载 `hazeSource`
- * - 顶层：底部悬浮胶囊栏挂载 `hazeEffect`，实时透视模糊底层滚动内容
+ * - 中层：订阅 `ScheduleViewModel.todayCountdownUiState`（分钟级 Flow + 真实 Room 课表）
+ * - 模糊源：`hazeSource` 挂在整个页面父 `Box` 上，同层包裹渐变背景与滚动内容
+ * - 顶层：底部悬浮胶囊栏挂载 `hazeEffect`，实时透视模糊底层渐变与滚动内容
  */
 @Composable
 fun HyperWeatherScreen(
@@ -76,144 +77,151 @@ fun HyperWeatherScreen(
     val focusCourse = uiState.activeCourse?.course ?: uiState.nextCourse?.course
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // 1. 底层：纯 Compose 动态渐变背景
-        DynamicGradientBackground(hour = uiState.currentHour)
-
-        // 2. 中层：可滚动内容，应用 hazeSource 作为底部悬浮栏的模糊源
-        val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-
-        LazyColumn(
+        // hazeSource 挂在一个父 Box 上，同时包裹底层动态渐变与中层滚动内容，
+        // 底部悬浮胶囊的 hazeEffect 才能同时模糊到背景渐变与列表内容。
+        // 注意：hazeEffect 必须是该 hazeSource 的「兄弟节点」，不能嵌在 source 内部。
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .hazeSource(state = hazeState),
-            contentPadding = PaddingValues(
-                start = 20.dp,
-                end = 20.dp,
-                top = statusBarTop + 20.dp,
-                bottom = navBarBottom + 104.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .hazeSource(state = hazeState)
         ) {
-            // 顶部地点
-            item {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.LocationOn,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = locationLabel,
-                        color = Color.White,
-                        fontSize = 28.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
+            // 1. 底层：纯 Compose 动态渐变背景
+            DynamicGradientBackground(hour = uiState.currentHour)
 
-            // 玻璃字大数字：分钟级倒计时 / 「上课中」
-            item {
-                val headlineFontSize = if (uiState.headlineText.any { it.code > 127 }) 72.sp else 140.sp
-                Column(modifier = Modifier.padding(top = 10.dp, bottom = 8.dp)) {
-                    Text(
-                        text = uiState.subtitleText,
-                        color = Color.White.copy(alpha = 0.82f),
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                    GlassText(
-                        text = uiState.headlineText,
-                        fontSize = headlineFontSize,
-                        fontWeight = FontWeight.Light
-                    )
-                    if (focusCourse != null) {
-                        val period = focusCourse.startPeriod.takeIf { it > 0 }
-                            ?: ((focusCourse.startSlot - 1) * 2 + 1)
-                        val startClock = ClassTimes.startTime(period) ?: "--:--"
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.Schedule,
-                                contentDescription = null,
-                                tint = Color.White.copy(alpha = 0.9f),
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "${focusCourse.title} · $startClock · ${focusCourse.campus} ${focusCourse.room}".trim(),
-                                color = Color.White.copy(alpha = 0.88f),
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                    }
-                }
-            }
+            // 2. 中层：可滚动内容
+            val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+            val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-            // 玻璃卡片 1：当前 / 下节课程提醒摘要
-            if (focusCourse != null) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 20.dp,
+                    end = 20.dp,
+                    top = statusBarTop + 20.dp,
+                    bottom = navBarBottom + 104.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                // 顶部地点
                 item {
-                    val startPeriod = focusCourse.startPeriod.takeIf { it > 0 }
-                        ?: ((focusCourse.startSlot - 1) * 2 + 1)
-                    val endPeriod = focusCourse.endPeriod.takeIf { it > 0 }
-                        ?: (startPeriod + (focusCourse.slotSpan * 2) - 1)
-                    val startClock = ClassTimes.startTime(startPeriod) ?: "--:--"
-                    val endClock = ClassTimes.endTime(endPeriod) ?: "--:--"
-
-                    GlassCard {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.Notifications,
-                                contentDescription = null,
-                                tint = Color(0xFF80CBC4),
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = if (uiState.isInClass) "当前课堂" else "课前实况提醒",
-                                color = Color.White,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.LocationOn,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "${focusCourse.title}（第${startPeriod}-${endPeriod}节 $startClock-$endClock）· ${focusCourse.campus} ${focusCourse.room} · ${focusCourse.teacher}".trim(),
-                            color = Color.White.copy(alpha = 0.82f),
-                            fontSize = 13.sp,
-                            lineHeight = 19.sp
+                            text = locationLabel,
+                            color = Color.White,
+                            fontSize = 28.sp,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
-            }
 
-            // 玻璃卡片 2：真实 Room 今日课程日程列表
-            item {
-                GlassCard {
-                    Text(
-                        text = "今日课程日程（共 ${uiState.todayCourses.size} 门）",
-                        color = Color.White.copy(alpha = 0.72f),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    if (uiState.todayCourses.isEmpty()) {
+                // 玻璃字大数字：分钟级倒计时 / 「上课中」
+                item {
+                    val headlineFontSize = if (uiState.headlineText.any { it.code > 127 }) 72.sp else 140.sp
+                    Column(modifier = Modifier.padding(top = 10.dp, bottom = 8.dp)) {
                         Text(
-                            text = "今日暂无排课，祝你度过轻松的一天",
-                            color = Color.White.copy(alpha = 0.78f),
-                            fontSize = 14.sp,
-                            modifier = Modifier.padding(vertical = 8.dp)
+                            text = uiState.subtitleText,
+                            color = Color.White.copy(alpha = 0.82f),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium
                         )
-                    } else {
-                        uiState.todayCourses.forEachIndexed { index, resolved ->
-                            TodayCourseRow(resolved = resolved)
-                            if (index < uiState.todayCourses.lastIndex) {
-                                HorizontalDivider(
-                                    thickness = 0.5.dp,
-                                    color = Color.White.copy(alpha = 0.1f)
+                        GlassText(
+                            text = uiState.headlineText,
+                            fontSize = headlineFontSize,
+                            fontWeight = FontWeight.Light
+                        )
+                        if (focusCourse != null) {
+                            val period = focusCourse.startPeriod.takeIf { it > 0 }
+                                ?: ((focusCourse.startSlot - 1) * 2 + 1)
+                            val startClock = ClassTimes.startTime(period) ?: "--:--"
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.Schedule,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.9f),
+                                    modifier = Modifier.size(16.dp)
                                 )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "${focusCourse.title} · $startClock · ${focusCourse.campus} ${focusCourse.room}".trim(),
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 玻璃卡片 1：当前 / 下节课程提醒摘要
+                if (focusCourse != null) {
+                    item {
+                        val startPeriod = focusCourse.startPeriod.takeIf { it > 0 }
+                            ?: ((focusCourse.startSlot - 1) * 2 + 1)
+                        val endPeriod = focusCourse.endPeriod.takeIf { it > 0 }
+                            ?: (startPeriod + (focusCourse.slotSpan * 2) - 1)
+                        val startClock = ClassTimes.startTime(startPeriod) ?: "--:--"
+                        val endClock = ClassTimes.endTime(endPeriod) ?: "--:--"
+
+                        GlassCard {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.Notifications,
+                                    contentDescription = null,
+                                    tint = Color(0xFF80CBC4),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (uiState.isInClass) "当前课堂" else "课前实况提醒",
+                                    color = Color.White,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "${focusCourse.title}（第${startPeriod}-${endPeriod}节 $startClock-$endClock）· ${focusCourse.campus} ${focusCourse.room} · ${focusCourse.teacher}".trim(),
+                                color = Color.White.copy(alpha = 0.82f),
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp
+                            )
+                        }
+                    }
+                }
+
+                // 玻璃卡片 2：真实 Room 今日课程日程列表
+                item {
+                    GlassCard {
+                        Text(
+                            text = "今日课程日程（共 ${uiState.todayCourses.size} 门）",
+                            color = Color.White.copy(alpha = 0.72f),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        if (uiState.todayCourses.isEmpty()) {
+                            Text(
+                                text = "今日暂无排课，祝你度过轻松的一天",
+                                color = Color.White.copy(alpha = 0.78f),
+                                fontSize = 14.sp,
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
+                        } else {
+                            uiState.todayCourses.forEachIndexed { index, resolved ->
+                                TodayCourseRow(resolved = resolved)
+                                if (index < uiState.todayCourses.lastIndex) {
+                                    HorizontalDivider(
+                                        thickness = 0.5.dp,
+                                        color = Color.White.copy(alpha = 0.1f)
+                                    )
+                                }
                             }
                         }
                     }

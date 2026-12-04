@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ecut.campuspocket.AppContainer
 import com.ecut.campuspocket.BuildConfig
+import com.ecut.campuspocket.data.notifications.LiveUpdateManager
 import com.ecut.campuspocket.data.notifications.ReminderNotifier
 import com.ecut.campuspocket.navigation.Routes
 import com.ecut.campuspocket.network.AtrustClient
@@ -406,6 +407,10 @@ private fun AlertPreferencesSheet(onDismiss: () -> Unit) {
                     courseOn = it
                     prefs.courseReminders = it
                     CampusAlertWorker.ensureScheduled(context)
+                    // 用户关闭课前提醒时，立即撤下状态栏/流体云胶囊，无需等回到今日页
+                    if (!it) {
+                        LiveUpdateManager.cancelActiveCourseCountdown(context.applicationContext)
+                    }
                 }
             )
             if (courseOn) {
@@ -469,6 +474,10 @@ private fun AlertPreferencesSheet(onDismiss: () -> Unit) {
                 onCheckedChange = {
                     capsuleOn = it
                     prefs.liveCapsuleEnabled = it
+                    // 关闭实况胶囊时立即撤下已展示的胶囊
+                    if (!it) {
+                        LiveUpdateManager.cancelActiveCourseCountdown(context.applicationContext)
+                    }
                 }
             )
 

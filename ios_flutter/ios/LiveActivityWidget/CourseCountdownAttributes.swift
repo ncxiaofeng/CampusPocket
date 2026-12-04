@@ -11,6 +11,10 @@ struct CourseCountdownAttributes: ActivityAttributes {
     var room: String
     var startClock: String
     var startTimestampMs: Int64
+    /// `true` 表示已在上课中（`startClock` / `startTimestampMs` 指向下课时刻），
+    /// `false` 表示课前提醒（两者指向开课时刻）。
+    /// Widget 依据该字段切换「开课 / 下课」「距上课 / 距下课」「课前提醒 / 正在上课」三处文案。
+    var isInClass: Bool = false
 
     var targetDate: Date {
       Date(timeIntervalSince1970: TimeInterval(startTimestampMs) / 1000.0)

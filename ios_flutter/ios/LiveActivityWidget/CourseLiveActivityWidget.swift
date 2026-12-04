@@ -13,14 +13,16 @@ struct CourseLiveActivityWidget: Widget {
           Text(context.state.courseName)
             .font(.headline)
             .lineLimit(1)
-          Text("\(context.state.startClock) 开课 · \(context.state.room)")
+          Text(
+            "\(context.state.startClock) \(CourseLiveActivityWidget.subtitleSuffix(for: context.state)) · \(context.state.room)"
+          )
             .font(.subheadline)
             .foregroundColor(.secondary)
             .lineLimit(1)
         }
         Spacer()
         VStack(alignment: .trailing, spacing: 2) {
-          Text("距上课")
+          Text(CourseLiveActivityWidget.countdownCaption(for: context.state))
             .font(.caption2)
             .foregroundColor(.secondary)
           Text(timerInterval: Date()...max(Date(), context.state.targetDate), countsDown: true)
@@ -36,7 +38,10 @@ struct CourseLiveActivityWidget: Widget {
       DynamicIsland {
         // 灵动岛展开态
         DynamicIslandExpandedRegion(.leading) {
-          Label("课前提醒", systemImage: "book.closed.fill")
+          Label(
+            CourseLiveActivityWidget.expandedLeadingTitle(for: context.state),
+            systemImage: "book.closed.fill"
+          )
             .font(.caption.weight(.semibold))
             .foregroundColor(.teal)
         }
@@ -75,6 +80,21 @@ struct CourseLiveActivityWidget: Widget {
           .foregroundColor(.teal)
       }
     }
+  }
+
+  /// 副标题后缀：上课中为「下课」，课前提醒为「开课」。
+  private static func subtitleSuffix(for state: CourseCountdownAttributes.ContentState) -> String {
+    state.isInClass ? "下课" : "开课"
+  }
+
+  /// 倒计时标签：上课中为「距下课」，课前提醒为「距上课」。
+  private static func countdownCaption(for state: CourseCountdownAttributes.ContentState) -> String {
+    state.isInClass ? "距下课" : "距上课"
+  }
+
+  /// 灵动岛展开态左上角标题：上课中为「正在上课」，课前提醒为「课前提醒」。
+  private static func expandedLeadingTitle(for state: CourseCountdownAttributes.ContentState) -> String {
+    state.isInClass ? "正在上课" : "课前提醒"
   }
 }
 

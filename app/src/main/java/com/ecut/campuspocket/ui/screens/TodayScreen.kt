@@ -302,6 +302,11 @@ fun TodayScreen(
         }
     }
 
+    // 今日页在可见时按分钟边界驱动实况通知同步：开关均开启则发/更新，否则立即撤下胶囊。
+    LaunchedEffect(countdownUiState) {
+        scheduleViewModel.syncLiveUpdate(context, countdownUiState)
+    }
+
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         hasNotificationPermission = ReminderNotifier.canPostNotifications(context)
         weatherViewModel.refreshIfStale()

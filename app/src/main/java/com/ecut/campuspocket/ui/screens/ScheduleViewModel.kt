@@ -1,5 +1,6 @@
 package com.ecut.campuspocket.ui.screens
 
+import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -94,23 +95,26 @@ class ScheduleViewModel(
         initialValue = TodayScheduleCountdownUiState()
     )
 
-    init {
-        // 自动监听课程状态并在本地触发/更新/清理 Live Update 通知，形成全自动闭环
-        viewModelScope.launch {
-            todayCountdownUiState.collect { uiState ->
-                runCatching {
-                    val context = AppContainer.applicationContext
-                    val prefs = AppContainer.preferences
-                    if (prefs.courseReminders && prefs.liveCapsuleEnabled) {
-                        syncLiveUpdateFromState(context, uiState)
-                    }
-                }
+    /**
+     * 由 UI 层按需驱动的 Live Update 同步入口。
+     *
+     * 不再在 [ScheduleViewModel] 内常驻 `collect`，避免 `SharingStarted.WhileSubscribed(5_000)`
+     * 被永久订阅架空、导致分钟级时钟在后台无限唤醒；改由今日页 `LaunchedEffect` 在状态变化时调用。
+     */
+    fun syncLiveUpdate(context: Context, uiState: TodayScheduleCountdownUiState) {
+        runCatching {
+            val prefs = AppContainer.preferences
+            if (prefs.courseReminders && prefs.liveCapsuleEnabled) {
+                syncLiveUpdateFromState(context, uiState)
+            } else {
+                // 任一开关关闭：立即撤下状态栏胶囊，无需等回到今日页
+                LiveUpdateManager.cancelActiveCourseCountdown(context.applicationContext)
             }
         }
     }
 
     private fun syncLiveUpdateFromState(
-        context: android.content.Context,
+        context: Context,
         uiState: TodayScheduleCountdownUiState
     ) {
         val active = uiState.activeCourse?.course

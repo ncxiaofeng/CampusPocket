@@ -34,6 +34,9 @@ object LiveUpdateManager {
     /** 同一通知 ID 的最小刷新间隔（毫秒），防止高频重建吞掉 PendingIntent 点击事件。 */
     internal const val DEFAULT_MIN_UPDATE_INTERVAL_MS = 30_000L
 
+    /** 课程实况通知分组，用于进程重启后按分组兜底清理僵尸胶囊。 */
+    const val GROUP_COURSE_LIVE = "campus_course"
+
     private const val COLOR_TEAL = 0xFF0F766E.toInt()
 
     private val lastPostedAtMs = ConcurrentHashMap<Int, Long>()
@@ -67,7 +70,11 @@ object LiveUpdateManager {
     data class LiveUpdateSpec(
         val notificationId: Int,
         val phase: CoursePhase,
-        val shortCriticalText: String,
+        /**
+         * 胶囊右侧短态文案。常规倒计时期间保持为 null，交由系统原生 Chronometer 自动跳秒；
+         * 仅在剩余 <= 1 分钟时写入 4 字以内的临场文案（"即将上课" / "即将下课"）。
+         */
+        val shortCriticalText: String?,
         val contentTitle: String,
         val contentText: String,
         val subText: String,
@@ -145,7 +152,11 @@ object LiveUpdateManager {
     }
 
     /**
-     * 当课程结束或当天无课时，清理当前正在展示的实况通知。
+     * 当课程结束、当天无课、或用户关闭实况开关时，清理当前正在展示的实况通知。
+     *
+     * 除内存中的 [activeNotificationId] 外，还会通过系统 [NotificationManager.getActiveNotifications]
+     * 兜底扫描同分组中仍存活（ongoing）的通知并逐一撤下。这样即使 App 进程已被系统回收重建、
+     * 内存态丢失，也不会残留无人回收的僵尸胶囊。
      */
     fun cancelActiveCourseCountdown(context: Context) {
         val id = activeNotificationId
@@ -155,6 +166,22 @@ object LiveUpdateManager {
             lastPostedPhase.remove(id)
             activeNotificationId = null
         }
+
+        // 进程重启后 activeNotificationId 已丢失，需按分组兜底清理残留的 ongoing 通知
+        runCatching {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            manager?.activeNotifications
+                ?.filter { it.notification?.group == GROUP_COURSE_LIVE && it.isOngoing }
+                ?.forEach { status ->
+                    val staleId = status.id
+                    NotificationManagerCompat.from(context).cancel(staleId)
+                    lastPostedAtMs.remove(staleId)
+                    lastPostedPhase.remove(staleId)
+                }
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to sweep stale live update notifications", err)
+        }
+
         _liveNotificationActive.value = false
     }
 
@@ -192,7 +219,7 @@ object LiveUpdateManager {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
-            .setGroup("campus_course")
+            .setGroup(GROUP_COURSE_LIVE)
             // Promoted Ongoing 硬性要求：ongoing=true 且不可被自动划掉
             .setOngoing(true)
             .setAutoCancel(false)
@@ -202,7 +229,12 @@ object LiveUpdateManager {
             .setTimeoutAfter(spec.timeoutAfterMs)
             // 标准 Android 16 Live Updates 字段
             .setRequestPromotedOngoing(true)
-            .setShortCriticalText(spec.shortCriticalText)
+
+        // 仅临场时刻写入短态文案；常规倒计时留空，交给系统 Chronometer 自动跳秒避免静态分钟数冻结
+        val shortText = spec.shortCriticalText
+        if (!shortText.isNullOrBlank()) {
+            builder.setShortCriticalText(shortText)
+        }
 
         if (spec.countdownTargetMillis > nowMillis) {
             builder
@@ -246,22 +278,17 @@ object LiveUpdateManager {
         return if (phase == CoursePhase.IN_PROGRESS) {
             val totalClassMs = (request.endMillis - request.startMillis).coerceAtLeast(60_000L)
             val remainingMs = (request.endMillis - nowMillis).coerceAtLeast(0L)
-            val minsToEnd = ((remainingMs + 59_999L) / 60_000L).toInt().coerceAtLeast(0)
-            // 流体云未展开胶囊右侧宽度约 5~6 个汉字，优先放「余X分·短教室」确保时间与地点同时完整可见
-            val shortText = buildCompactCapsuleText(
-                minutes = minsToEnd,
-                isInClass = true,
-                room = request.room
-            )
             val elapsedMs = (totalClassMs - remainingMs).coerceIn(0L, totalClassMs)
             val progressPercent = ((elapsedMs * 100f) / totalClassMs).toInt().coerceIn(5, 100)
             val endLabel = request.endClock.ifBlank { "本节结束" }
+            // 仅在最后 1 分钟内给出 4 字临场文案，其余时间交给系统 Chronometer 跳秒
+            val shortText = if (remainingMs <= 60_000L) "即将下课" else null
 
             LiveUpdateSpec(
                 notificationId = stableNotificationId(request.uniqueKey),
                 phase = phase,
                 shortCriticalText = shortText,
-                contentTitle = "正在上课 · ${request.courseName}（距下课 ${minsToEnd} 分）",
+                contentTitle = "正在上课 · ${request.courseName}",
                 contentText = "${request.courseName} · $cleanRoom",
                 subText = "$endLabel 下课 · $cleanRoom",
                 countdownTargetMillis = request.endMillis,
@@ -270,66 +297,26 @@ object LiveUpdateManager {
             )
         } else {
             val cleanMinutes = request.minutesLeft.coerceAtLeast(0)
-            // 流体云未展开胶囊右侧宽度约 5~6 个汉字，优先放「X分·短教室」确保不被截断
-            val shortText = buildCompactCapsuleText(
-                minutes = cleanMinutes,
-                isInClass = false,
-                room = request.room
-            )
-            val title = if (cleanMinutes <= 1) {
-                "即将上课 · ${request.courseName}"
-            } else {
-                "距上课 ${cleanMinutes} 分钟 · ${request.courseName}"
-            }
+            val remainsNext = (request.startMillis - nowMillis).coerceAtLeast(0L)
+            // 同上：常规课前倒计时留空短态，仅在 <= 1 分钟时写「即将上课」
+            val shortText = if (cleanMinutes <= 1 || remainsNext <= 60_000L) "即将上课" else null
             val lead = request.leadMinutes.coerceAtLeast(1)
             val elapsed = (lead - cleanMinutes).coerceIn(0, lead)
             val progressPercent = ((elapsed * 100f) / lead).toInt().coerceIn(5, 100)
-            val timeoutMs = ((request.startMillis - nowMillis).coerceAtLeast(0L) + 15 * 60_000L)
+            val timeoutMs = (remainsNext + 15 * 60_000L)
                 .coerceIn(5 * 60_000L, 90 * 60_000L)
 
             LiveUpdateSpec(
                 notificationId = stableNotificationId(request.uniqueKey),
                 phase = phase,
                 shortCriticalText = shortText,
-                contentTitle = title,
+                contentTitle = "即将上课 · ${request.courseName}",
                 contentText = "${request.courseName} · $cleanRoom",
                 subText = "${request.startClock} 开课 · $cleanRoom",
                 countdownTargetMillis = request.startMillis,
                 progressPercent = progressPercent,
                 timeoutAfterMs = timeoutMs
             )
-        }
-    }
-
-    private fun buildCompactCapsuleText(
-        minutes: Int,
-        isInClass: Boolean,
-        room: String
-    ): String {
-        val compactRoom = room
-            .replace("广兰校园", "")
-            .replace("枫林校区", "")
-            .replace("抚州校区", "")
-            .replace("实验楼", "")
-            .trim()
-            .takeLast(6)
-
-        val timePart = when {
-            isInClass && minutes <= 1 -> "快下课"
-            isInClass -> "余${minutes}分"
-            minutes <= 1 -> "即将"
-            else -> "${minutes}分"
-        }
-
-        return if (compactRoom.isNotBlank()) {
-            "$timePart·$compactRoom".take(11)
-        } else {
-            when {
-                isInClass && minutes <= 1 -> "即将下课"
-                isInClass -> "距下课${minutes}分"
-                minutes <= 1 -> "即将上课"
-                else -> "距上课${minutes}分"
-            }
         }
     }
 

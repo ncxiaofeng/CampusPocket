@@ -37,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +45,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.ecut.campuspocket.AppContainer
 import com.ecut.campuspocket.network.CampusEndpoints
 import kotlinx.coroutines.Dispatchers
@@ -81,6 +84,11 @@ fun BaseCourseWebScreen(
     var canGoBack by remember { mutableStateOf(false) }
     val webViewHolder = remember { mutableStateOf<WebView?>(null) }
 
+    // AndroidView 的 factory 只在首次组合时执行一次，闭包会永久捕获那一刻的入参。
+    // 用 rememberUpdatedState 转发到最新值，保证页面切换后 onPageFinished 仍执行最新脚本/回调。
+    val latestJsScripts by rememberUpdatedState(jsScriptsOnPageFinished)
+    val latestOnPageFinished by rememberUpdatedState(onPageFinishedCallback)
+
     // 预注入加密数据库里的平台 Cookie
     LaunchedEffect(url, cookieHosts) {
         if (cookieHosts.isEmpty()) {
@@ -115,21 +123,35 @@ fun BaseCourseWebScreen(
         }
     }
 
-    // 严格释放 WebView 资源，防止视频后台偷跑或内存泄漏
+    // 严格释放 WebView 资源，防止视频后台偷跑或内存泄漏。
+    // 顺序不可调整：先停播放与加载，再解绑客户端，最后从父容器摘下并 destroy()，
+    // 否则会触发 "WebView.destroy() called while still attached"。
     DisposableEffect(Unit) {
         onDispose {
             webViewHolder.value?.let { wv ->
-                wv.stopLoading()
-                wv.loadUrl("about:blank")
-                wv.clearHistory()
-                wv.removeAllViews()
-                wv.destroy()
+                runCatching { wv.onPause() }
+                runCatching { wv.stopLoading() }
+                runCatching { wv.loadUrl("about:blank") }
+                runCatching { wv.clearHistory() }
+                runCatching { wv.webChromeClient = null }
+                runCatching { wv.webViewClient = WebViewClient() }
+                runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }
+                runCatching { wv.removeAllViews() }
+                runCatching { wv.destroy() }
             }
             webViewHolder.value = null
             if (clearCookiesOnDispose) {
                 CookieManager.getInstance().removeSessionCookies(null)
             }
         }
+    }
+
+    // 跟随宿主生命周期暂停/恢复 WebView，避免页面不可见时音频继续播放。
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        webViewHolder.value?.onResume()
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        webViewHolder.value?.onPause()
     }
 
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -229,7 +251,17 @@ fun BaseCourseWebScreen(
                                 override fun shouldOverrideUrlLoading(
                                     view: WebView?,
                                     request: WebResourceRequest?
-                                ): Boolean = false
+                                ): Boolean {
+                                    val target = request?.url?.toString().orEmpty()
+                                    // 只放行 http/https（以及销毁时用于清屏的 about:blank），
+                                    // intent://、weixin://、alipays:// 等自定义 scheme 在 WebView 内
+                                    // 无法处理，交由外部应用处理并终止加载，避免 ERR_UNKNOWN_URL_SCHEME。
+                                    val scheme = target.substringBefore(':', "").lowercase()
+                                    if (scheme == "http" || scheme == "https" || scheme == "about") {
+                                        return false
+                                    }
+                                    return true
+                                }
 
                                 override fun onPageStarted(
                                     view: WebView?,
@@ -244,10 +276,10 @@ fun BaseCourseWebScreen(
                                     isLoading = false
                                     canGoBack = view?.canGoBack() == true
                                     if (view != null) {
-                                        for (script in jsScriptsOnPageFinished) {
+                                        for (script in latestJsScripts) {
                                             view.evaluateJavascript(wrapIframeJs(script), null)
                                         }
-                                        onPageFinishedCallback?.invoke(view)
+                                        latestOnPageFinished?.invoke(view)
                                     }
                                 }
                             }

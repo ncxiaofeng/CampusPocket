@@ -1437,6 +1437,19 @@ class CampusAppState extends ChangeNotifier {
     });
   }
 
+  /// 进入后台时暂停分钟级监听：取消 Timer 并置空，
+  /// 避免应用退到后台后仍反复触发 `Activity.request()`。
+  void pauseLiveActivityWatcher() {
+    _liveActivityTimer?.cancel();
+    _liveActivityTimer = null;
+  }
+
+  /// 回到前台时恢复监听：复用 [startLiveActivityWatcher] 重建 Timer，
+  /// 并立即同步一次，校准后台期间可能错过的上下课切换。
+  void resumeLiveActivityWatcher() {
+    startLiveActivityWatcher();
+  }
+
   /// 根据当前课表与时间，自动执行 LiveActivityBridge.start / update / end。
   Future<void> syncLiveActivityNow() async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return;
@@ -1455,11 +1468,11 @@ class CampusAppState extends ChangeNotifier {
           });
 
     if (todayCourses.isEmpty) {
-      if (_activeLiveActivityKey != null) {
-        _activeLiveActivityKey = null;
-        _activeLiveActivityInClass = false;
-        await LiveActivityBridge.endCourseCountdown();
-      }
+      // 冷启动时内存态必为 null，但系统里可能还残留上次进程遗留的灵动岛，
+      // 因此无条件清空本地状态并让原生侧清理全部 Activity。
+      _activeLiveActivityKey = null;
+      _activeLiveActivityInClass = false;
+      await LiveActivityBridge.endCourseCountdown();
       return;
     }
 
@@ -1492,17 +1505,19 @@ class CampusAppState extends ChangeNotifier {
         }
         final ok = _activeLiveActivityKey == key
             ? await LiveActivityBridge.updateCourseCountdown(
-                courseName: '${c.name}（上课中）',
+                courseName: c.name,
                 room: room.isEmpty ? '教室待定' : room,
-                startClock: '$endClock 下课',
+                startClock: endClock,
                 startTimestampMs: endDt.millisecondsSinceEpoch,
+                isInClass: true,
               )
             : await LiveActivityBridge.startCourseCountdown(
                 courseId: key,
-                courseName: '${c.name}（上课中）',
+                courseName: c.name,
                 room: room.isEmpty ? '教室待定' : room,
-                startClock: '$endClock 下课',
+                startClock: endClock,
                 startTimestampMs: endDt.millisecondsSinceEpoch,
+                isInClass: true,
               );
         if (ok) {
           _activeLiveActivityKey = key;
@@ -1523,6 +1538,7 @@ class CampusAppState extends ChangeNotifier {
           room: room.isEmpty ? '教室待定' : room,
           startClock: startClock,
           startTimestampMs: startDt.millisecondsSinceEpoch,
+          isInClass: false,
         );
         if (ok) {
           _activeLiveActivityKey = key;
@@ -1533,11 +1549,10 @@ class CampusAppState extends ChangeNotifier {
     }
 
     // 3. 当天课程已结束或暂无临近课程：清理 Live Activity
-    if (_activeLiveActivityKey != null) {
-      _activeLiveActivityKey = null;
-      _activeLiveActivityInClass = false;
-      await LiveActivityBridge.endCourseCountdown();
-    }
+    // 同样不依赖内存标记：冷启动后内存必为 null，仍需清掉系统里的残留灵动岛。
+    _activeLiveActivityKey = null;
+    _activeLiveActivityInClass = false;
+    await LiveActivityBridge.endCourseCountdown();
   }
 
   DateTime? _parseTodayClock(DateTime date, String clock) {

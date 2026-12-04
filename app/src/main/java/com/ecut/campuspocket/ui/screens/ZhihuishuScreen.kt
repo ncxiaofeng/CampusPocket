@@ -58,6 +58,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -90,7 +91,9 @@ import com.ecut.campuspocket.ui.theme.CourseTeal
 import com.ecut.campuspocket.ui.theme.ErrorRed
 import com.ecut.campuspocket.ui.theme.ActionGreen
 import com.ecut.campuspocket.ui.theme.WarningAmber
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.random.Random
 
@@ -947,6 +950,12 @@ fun ZhihuishuWebScreen(
     val rateOptions = remember { ZhihuishuViewModel.SUPPORTED_RATES }
     var machine by remember { mutableStateOf(WatchMachineState()) }
     val context = LocalContext.current
+    val extractScope = rememberCoroutineScope()
+    var extractJob by remember { mutableStateOf<Job?>(null) }
+    // 页面退出时取消挂起中的 DOM 采集，避免延迟任务访问已销毁的 WebView。
+    DisposableEffect(Unit) {
+        onDispose { extractJob?.cancel() }
+    }
 
     fun startFloating() {
         if (!Settings.canDrawOverlays(context)) {
@@ -1042,18 +1051,21 @@ fun ZhihuishuWebScreen(
         onWebViewReady = { webViewRef.value = it },
         onPageFinishedCallback = { webView ->
             webViewRef.value = webView
-            // Vue SPA 异步渲染：分三次只读 DOM 采集课程数据。
-            listOf(1500L, 3000L, 5000L).forEach { delayMs ->
-                webView.postDelayed(
-                    {
-                        webView.evaluateJavascript(ZhihuishuRepository.DOM_EXTRACT_SCRIPT) { raw ->
-                            if (!raw.isNullOrBlank() && raw != "null") {
-                                AppContainer.zhihuishuRepository.updateFromDomJson(raw)
-                            }
+            // Vue SPA 异步渲染：三次只读 DOM 采集改为一个可取消的协程任务。
+            // 新页面加载前先取消上一次未跑完的采集，页面退出时随 DisposableEffect 一并取消。
+            extractJob?.cancel()
+            extractJob = extractScope.launch {
+                for (delayMs in listOf(1500L, 1500L, 2000L)) {
+                    delay(delayMs)
+                    // 每次执行 JS 前校验 WebView 仍然存活且已挂载，杜绝访问已销毁实例。
+                    val wv = webViewRef.value
+                    if (wv == null || !wv.isAttachedToWindow) return@launch
+                    wv.evaluateJavascript(ZhihuishuRepository.DOM_EXTRACT_SCRIPT) { raw ->
+                        if (!raw.isNullOrBlank() && raw != "null") {
+                            AppContainer.zhihuishuRepository.updateFromDomJson(raw)
                         }
-                    },
-                    delayMs
-                )
+                    }
+                }
             }
         },
         bottomBar = { webView ->

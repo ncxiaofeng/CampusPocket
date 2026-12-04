@@ -28,7 +28,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -106,37 +108,45 @@ fun GlassCard(
  * 纯 Compose 绘制的动态渐变背景：
  * - 根据当前时段（早晨/下午/傍晚/夜晚）自动切换晨曦蓝、晴空蓝、晚霞紫、深空灰蓝配色。
  * - 使用 rememberInfiniteTransition 驱动色彩与垂直光带缓慢漂移，模拟云层流动感。
+ *
+ * 性能约束：动画值保留为 `State<Float>`，只在 `Canvas` 的 draw 回调里读取，
+ * 因此渐变漂移完全走绘制阶段（不触发任何重组），支持硬件层直接复用。
+ * 暗色可读性遮罩合并进同一个 `Canvas` 绘制，避免多一层全屏 20% 黑色 Overdraw。
  */
 @Composable
 fun DynamicGradientBackground(
     modifier: Modifier = Modifier,
     hour: Int = LocalTime.now().hour
 ) {
-    val palette = when (hour) {
-        in 5..11 -> listOf(
-            Color(0xFF1A4B7C),
-            Color(0xFF2D74A8),
-            Color(0xFF5CA3C6)
-        ) // 早晨：晨曦蓝
-        in 12..16 -> listOf(
-            Color(0xFF133C68),
-            Color(0xFF1F659E),
-            Color(0xFF4895C9)
-        ) // 下午：晴空蓝
-        in 17..19 -> listOf(
-            Color(0xFF251B47),
-            Color(0xFF5B2E6E),
-            Color(0xFFA8516B)
-        ) // 傍晚：晚霞紫
-        else -> listOf(
-            Color(0xFF0A0F1A),
-            Color(0xFF151E2E),
-            Color(0xFF222E42)
-        ) // 夜晚：深空灰蓝
+    // 时段配色只与 hour 有关，缓存后避免每次重组重建 List。
+    val palette = remember(hour) {
+        when (hour) {
+            in 5..11 -> listOf(
+                Color(0xFF1A4B7C),
+                Color(0xFF2D74A8),
+                Color(0xFF5CA3C6)
+            ) // 早晨：晨曦蓝
+            in 12..16 -> listOf(
+                Color(0xFF133C68),
+                Color(0xFF1F659E),
+                Color(0xFF4895C9)
+            ) // 下午：晴空蓝
+            in 17..19 -> listOf(
+                Color(0xFF251B47),
+                Color(0xFF5B2E6E),
+                Color(0xFFA8516B)
+            ) // 傍晚：晚霞紫
+            else -> listOf(
+                Color(0xFF0A0F1A),
+                Color(0xFF151E2E),
+                Color(0xFF222E42)
+            ) // 夜晚：深空灰蓝
+        }
     }
 
     val transition = rememberInfiniteTransition(label = "dynamic_bg_flow")
-    val drift by transition.animateFloat(
+    // 刻意不做 `by` 解包：解包会在组合阶段读取动画值，导致每帧重组整个页面背景。
+    val driftState: State<Float> = transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -146,42 +156,36 @@ fun DynamicGradientBackground(
         label = "gradient_drift"
     )
 
-    val animatedColors = listOf(
-        lerp(palette[0], palette[1], drift * 0.35f),
-        lerp(palette[1], palette[2], drift * 0.45f),
-        lerp(palette[2], palette[0], drift * 0.25f)
-    )
-
-    Box(modifier = modifier.fillMaxSize()) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colors = animatedColors,
-                    startY = -size.height * 0.15f * drift,
-                    endY = size.height * (1.0f + 0.15f * (1f - drift))
-                )
+    Canvas(modifier = modifier.fillMaxSize()) {
+        // 绘制阶段读取动画值：只有 draw 重新执行，组合与布局均被跳过。
+        val drift = driftState.value
+        drawRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(
+                    lerp(palette[0], palette[1], drift * 0.35f),
+                    lerp(palette[1], palette[2], drift * 0.45f),
+                    lerp(palette[2], palette[0], drift * 0.25f)
+                ),
+                startY = -size.height * 0.15f * drift,
+                endY = size.height * (1.0f + 0.15f * (1f - drift))
             )
-            // 柔和云层光斑漂移
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.10f),
-                        Color.Transparent
-                    ),
-                    center = Offset(
-                        x = size.width * (0.25f + 0.5f * drift),
-                        y = size.height * (0.22f + 0.08f * (1f - drift))
-                    ),
-                    radius = size.width * 0.75f
-                )
-            )
-        }
-        // 统一叠加 20% 暗色遮罩保证前景白色文字可读性
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.2f))
         )
+        // 柔和云层光斑漂移
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.10f),
+                    Color.Transparent
+                ),
+                center = Offset(
+                    x = size.width * (0.25f + 0.5f * drift),
+                    y = size.height * (0.22f + 0.08f * (1f - drift))
+                ),
+                radius = size.width * 0.75f
+            )
+        )
+        // 统一叠加 20% 暗色遮罩保证前景白色文字可读性（同 Canvas 内绘制，零额外 Overdraw）。
+        drawRect(color = Color.Black.copy(alpha = 0.2f))
     }
 }
 

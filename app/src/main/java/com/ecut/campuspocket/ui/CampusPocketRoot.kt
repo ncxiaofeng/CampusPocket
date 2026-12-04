@@ -157,6 +157,19 @@ private val tabs = listOf(
 
 private val topLevelRoutes = tabs.map { it.route }.toSet()
 
+/**
+ * 底栏 Tab 数据提升为顶层只读常量：
+ * 若在 `bottomBar` lambda 内 `tabs.map { ... }`，每次重组都会生成新的 `List` 实例，
+ * 破坏 `LiquidGlassBottomBar(tabs = ...)` 的参数稳定性并触发无谓重组。
+ */
+private val liquidGlassTabs: List<LiquidGlassTabItem> = tabs.map {
+    LiquidGlassTabItem(
+        label = it.label,
+        icon = it.icon,
+        selectedIcon = it.selectedIcon
+    )
+}
+
 @Composable
 fun CampusPocketRoot(
     initialRoute: String? = null,
@@ -288,13 +301,7 @@ fun CampusPocketRoot(
         bottomBar = {
             if (showBottomBar) {
                 LiquidGlassBottomBar(
-                    tabs = tabs.map {
-                        LiquidGlassTabItem(
-                            label = it.label,
-                            icon = it.icon,
-                            selectedIcon = it.selectedIcon
-                        )
-                    },
+                    tabs = liquidGlassTabs,
                     selectedIndex = tabs
                         .indexOfFirst { it.route == currentRoute }
                         .coerceAtLeast(0),

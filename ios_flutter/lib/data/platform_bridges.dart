@@ -127,12 +127,16 @@ class LiveActivityBridge {
       MethodChannel('com.ecut.campuspocket/live_activity');
 
   /// 启动课前倒计时 Live Activity。
+  ///
+  /// [isInClass] 为 `true` 表示已在上课中（倒计时目标是下课时刻），
+  /// 原生侧据此切换「距上课 / 距下课」与「课前提醒 / 正在上课」文案。
   static Future<bool> startCourseCountdown({
     required String courseId,
     required String courseName,
     required String room,
     required String startClock,
     required int startTimestampMs,
+    bool isInClass = false,
   }) async {
     try {
       final ok = await _channel.invokeMethod<bool>('start', {
@@ -141,6 +145,7 @@ class LiveActivityBridge {
         'room': room,
         'startClock': startClock,
         'startTimestampMs': startTimestampMs,
+        'isInClass': isInClass,
       });
       return ok == true;
     } on MissingPluginException {
@@ -156,6 +161,7 @@ class LiveActivityBridge {
     required String room,
     required String startClock,
     required int startTimestampMs,
+    bool isInClass = false,
   }) async {
     try {
       final ok = await _channel.invokeMethod<bool>('update', {
@@ -163,6 +169,7 @@ class LiveActivityBridge {
         'room': room,
         'startClock': startClock,
         'startTimestampMs': startTimestampMs,
+        'isInClass': isInClass,
       });
       return ok == true;
     } on MissingPluginException {

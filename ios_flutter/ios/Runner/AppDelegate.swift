@@ -174,26 +174,30 @@ import ActivityKit
         let startClock = (args["startClock"] as? String) ?? ""
         let startTimestampMs = (args["startTimestampMs"] as? NSNumber)?.int64Value
           ?? Int64((Date().timeIntervalSince1970 + 15 * 60) * 1000)
-        result(
-          CampusLiveActivityBridge.start(
-            courseId: courseId,
-            courseName: courseName,
-            room: room,
-            startClock: startClock,
-            startTimestampMs: startTimestampMs
-          )
-        )
+        let isInClass = (args["isInClass"] as? Bool) ?? false
+        CampusLiveActivityBridge.start(
+          courseId: courseId,
+          courseName: courseName,
+          room: room,
+          startClock: startClock,
+          startTimestampMs: startTimestampMs,
+          isInClass: isInClass
+        ) { ok in
+          result(ok)
+        }
       case "update":
         let courseName = (args["courseName"] as? String) ?? "即将上课"
         let room = (args["room"] as? String) ?? "教室待定"
         let startClock = (args["startClock"] as? String) ?? ""
         let startTimestampMs = (args["startTimestampMs"] as? NSNumber)?.int64Value
           ?? Int64((Date().timeIntervalSince1970 + 15 * 60) * 1000)
+        let isInClass = (args["isInClass"] as? Bool) ?? false
         CampusLiveActivityBridge.update(
           courseName: courseName,
           room: room,
           startClock: startClock,
-          startTimestampMs: startTimestampMs
+          startTimestampMs: startTimestampMs,
+          isInClass: isInClass
         ) { ok in
           result(ok)
         }
@@ -570,31 +574,53 @@ private enum CampusLiveActivityBridge {
     courseName: String,
     room: String,
     startClock: String,
-    startTimestampMs: Int64
-  ) -> Bool {
+    startTimestampMs: Int64,
+    isInClass: Bool,
+    completion: @escaping (Bool) -> Void
+  ) {
     #if canImport(ActivityKit)
     if #available(iOS 16.2, *) {
-      guard ActivityAuthorizationInfo().areActivitiesEnabled else { return false }
+      guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+        completion(false)
+        return
+      }
       let attributes = CourseCountdownAttributes(courseId: courseId)
       let state = CourseCountdownAttributes.ContentState(
         courseName: courseName,
         room: room,
         startClock: startClock,
-        startTimestampMs: startTimestampMs
+        startTimestampMs: startTimestampMs,
+        isInClass: isInClass
       )
-      do {
-        _ = try Activity<CourseCountdownAttributes>.request(
-          attributes: attributes,
-          content: ActivityContent(state: state, staleDate: state.targetDate.addingTimeInterval(15 * 60)),
-          pushType: nil
-        )
-        return true
-      } catch {
-        return false
+      let content = ActivityContent(
+        state: state,
+        staleDate: state.targetDate.addingTimeInterval(15 * 60)
+      )
+      // 单实例契约：先结束全部已存在的 Activity，再请求新的一条，
+      // 彻底杜绝切课 / 冷启动后叠加多条灵动岛。
+      let existing = Activity<CourseCountdownAttributes>.activities
+      Task {
+        for activity in existing {
+          await activity.end(nil, dismissalPolicy: .immediate)
+        }
+        // Activity.request 与 FlutterResult 回调统一回到主线程执行。
+        DispatchQueue.main.async {
+          do {
+            _ = try Activity<CourseCountdownAttributes>.request(
+              attributes: attributes,
+              content: content,
+              pushType: nil
+            )
+            completion(true)
+          } catch {
+            completion(false)
+          }
+        }
       }
+      return
     }
     #endif
-    return false
+    completion(false)
   }
 
   static func update(
@@ -602,6 +628,7 @@ private enum CampusLiveActivityBridge {
     room: String,
     startClock: String,
     startTimestampMs: Int64,
+    isInClass: Bool,
     completion: @escaping (Bool) -> Void
   ) {
     #if canImport(ActivityKit)
@@ -615,7 +642,8 @@ private enum CampusLiveActivityBridge {
         courseName: courseName,
         room: room,
         startClock: startClock,
-        startTimestampMs: startTimestampMs
+        startTimestampMs: startTimestampMs,
+        isInClass: isInClass
       )
       let content = ActivityContent(state: state, staleDate: state.targetDate.addingTimeInterval(15 * 60))
       Task {

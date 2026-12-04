@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -42,9 +40,20 @@ class _CampusPocketIosAppState extends State<CampusPocketIosApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // 后台待机久了 Dart Timer 可能被系统挂起，回到前台时立即校准一次 Live Activity
-    if (state == AppLifecycleState.resumed) {
-      unawaited(widget.appState.syncLiveActivityNow());
+    switch (state) {
+      case AppLifecycleState.resumed:
+        // 后台待机久了 Dart Timer 可能被系统挂起，回到前台时重建监听并立即校准一次。
+        widget.appState.resumeLiveActivityWatcher();
+        break;
+      case AppLifecycleState.paused:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.detached:
+        // 进入后台立即停掉分钟级 Timer，避免后台继续触发 Activity.request()。
+        widget.appState.pauseLiveActivityWatcher();
+        break;
+      case AppLifecycleState.inactive:
+        // 仅短暂失焦（如下拉通知中心 / 来电横幅），保持监听不断档。
+        break;
     }
   }
 
