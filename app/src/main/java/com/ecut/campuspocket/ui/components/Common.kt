@@ -1,10 +1,14 @@
 package com.ecut.campuspocket.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,20 +55,24 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -79,11 +87,12 @@ import androidx.compose.ui.unit.sp
  *
  * 性能（120Hz 止血）：这里**刻意不再使用 `hazeEffect`**。每张卡片各挂一层真背景模糊，
  * 滚动时每个高刷帧都要重新采样整屏内容做高斯模糊，真机上直接表现为掉帧。
- * 改用纯解析的液态玻璃板：
- * - 极薄光学着色 [glassBodyBrush]（深色去灰闷，更清澈通透）；
- * - 双层立体光学描边：外圈 0.9dp 锐利对角菲涅耳亮边 [glassCardRimBrush]
- *   + 内圈柔和折光暗影 [GlassCardOptics]，营造玻璃板厚度；
- * - 迎光边缘随天气光源与陀螺仪倾角流动的镜面扫光。
+ * 改用纯解析的液态玻璃板（做减法后的极简光学层）：
+ * - 极薄低饱和深蓝灰玻璃体 [glassBodyBrush]（深色去灰闷，更清澈通透）；
+ * - 外圈仅 0.6dp、亮度很低的对角菲涅耳亮边 [glassCardRimBrush]，不再有厚重白框；
+ * - 极简 [GlassOverlay]（单层顶部漫反射 + 一圈 0.5dp 内折射轮廓）
+ *   + 内圈软暗影 [GlassCardOptics]，保留玻璃板厚度；
+ * - 迎光边缘随天气光源与陀螺仪倾角流动的克制镜面扫光（alpha ≤ 0.22）。
  *
  * 同时通过 [LocalWeatherCardRegistry] 上报自身位置（普通 `ConcurrentHashMap`，
  * 不参与组合快照），供 [WeatherForegroundOverlay] 做雨雪落点/积雪/光束等物理交互。
@@ -144,10 +153,34 @@ fun AppCard(
         }
     }
 
+    // 关键（深色模式止血）：这里**绝不再使用 `Card(onClick = ...)`**。
+    // Material3 的可点击 Card 会自带 `LocalIndication`（默认是矩形 ripple），
+    // 深色玻璃卡片上表现为点击/聚焦时突然冒出一块直角白块，与圆角玻璃完全割裂。
+    // 改为「不可点击 Card + 自挂 clickable(indication = null)」：
+    // - 先 clip 成同一圆角，命中区/绘制区域都与玻璃板一致，四角不再画出直角；
+    // - 关闭默认指示器，静止/聚焦/按下都不再绘制任何白色矩形或水波纹；
+    // - 仅用 0.985f 弹性微缩作为按压反馈，保持液态玻璃的轻盈感。
     if (onClick != null) {
+        val interaction = remember { MutableInteractionSource() }
+        val pressed by interaction.collectIsPressedAsState()
+        val scale by animateFloatAsState(
+            targetValue = if (pressed) 0.985f else 1f,
+            animationSpec = spring(dampingRatio = 0.62f, stiffness = 620f),
+            label = "appCardPressScale"
+        )
         Card(
-            onClick = onClick,
-            modifier = tracked,
+            modifier = tracked
+                .clip(shape)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onClick
+                ),
             shape = shape,
             colors = colors,
             elevation = elevation,
@@ -192,8 +225,18 @@ fun SectionHeader(
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier
                     .then(
-                        if (onAction != null) Modifier.clickable(onClick = onAction)
-                        else Modifier
+                        if (onAction != null) {
+                            // 同上：显式圆角 + 关闭默认指示器，避免深色下露出直角白块。
+                            Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = onAction
+                                )
+                        } else {
+                            Modifier
+                        }
                     )
                     .padding(vertical = 4.dp)
             )
@@ -396,7 +439,13 @@ fun ChoiceChip(
         modifier = modifier
             .background(glassPillBrush(selected), shape)
             .border(1.dp, glassBorderBrush(), shape)
-            .clickable(onClick = onClick)
+            // 先裁圆角再挂无指示器点击：深色下不再出现直角白水波。
+            .clip(shape)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
             .padding(horizontal = 13.dp, vertical = 8.dp)
     ) {
         Text(

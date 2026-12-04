@@ -26,8 +26,8 @@ import com.ecut.campuspocket.ui.theme.GlowBlue
 import com.ecut.campuspocket.ui.theme.GlowTeal
 import com.ecut.campuspocket.ui.theme.GlowViolet
 
-/** 锐利菲涅耳高光描边宽度：统一 0.75dp，画在模糊 / 着色层之外保持锐利。 */
-internal val FresnelBorderWidth = 0.75.dp
+/** 底栏玻璃岛锐利菲涅耳高光描边宽度：收到 0.65dp，画在模糊 / 着色层之外保持锐利。 */
+internal val FresnelBorderWidth = 0.65.dp
 
 /** 当前是否为深色玻璃主题。 */
 @Composable
@@ -47,8 +47,9 @@ fun GlassBackdrop(modifier: Modifier = Modifier) {
 /**
  * 玻璃卡片的底色渐变：更通透的对角折射层，自然透出背后的动态天气氛围。
  *
- * 深色不再用带灰绿的中性色叠三层（会发闷、发灰），改为「极薄白高光 → 深海蓝玻璃体」的两段式：
- * 玻璃板自身几乎不着色，颜色与亮度全部交给背后的天气氛围，卡片因此更清澈通透。
+ * 深色模式改为**低饱和深蓝灰半透明玻璃体**（`#1A2438 @ 0.48f → #141D2E @ 0.56f`）：
+ * 不再用带灰绿的中性色叠三层（会发闷、发灰），也不再用发白的白色高光打头，
+ * 卡片的亮度全部交给背后的天气氛围，因此更清澈、更有「深空玻璃」的深邃感。
  */
 @Composable
 fun glassBodyBrush(tinted: Boolean = false): Brush {
@@ -59,8 +60,8 @@ fun glassBodyBrush(tinted: Boolean = false): Brush {
         if (dark) {
             Brush.linearGradient(
                 listOf(
-                    Color.White.copy(alpha = 0.10f),
-                    Color(0xFF142430).copy(alpha = 0.26f)
+                    Color(0xFF1A2438).copy(alpha = 0.48f),
+                    Color(0xFF141D2E).copy(alpha = 0.56f)
                 )
             )
         } else if (tinted) {
@@ -123,10 +124,16 @@ fun glassBorderBrush(): Brush {
 }
 
 /**
- * 液态玻璃立体光学覆层：
- * - 顶部柔和弧形镜面漫反射；
- * - 整圈 0.9dp 内发光折射轮廓（Inset Specular Rim）；
- * - 上沿主高光条 + 底部微弱厚度折射影。
+ * 液态玻璃立体光学覆层（减法版）。
+ *
+ * 只保留两件事：
+ * 1. 顶部一层极薄的弧形镜面漫反射（`alpha ≤ 0.14`，深色下克制到 0.10）；
+ * 2. 一条极细（0.5dp）的内圈折射轮廓，给玻璃板一点点厚度。
+ *
+ * 已刻意移除（ColorOS 17 极简液态玻璃的要点是「少即是多」）：
+ * - 多层重复的 `drawRoundRect` 亮框（内外双圈 + 色散圈叠加会糊成白框）；
+ * - 粗顶部白线（1.3dp 实白线在深色卡上是最大的一块「发白」来源）；
+ * - 左上角发白圆斑（原本想模拟凸面折射，实际只会让左上角脏白）。
  */
 @Composable
 fun GlassOverlay(modifier: Modifier = Modifier) {
@@ -134,48 +141,26 @@ fun GlassOverlay(modifier: Modifier = Modifier) {
     // 尺寸无关的渐变统一缓存，避免每帧 Draw 阶段重新分配 Brush。
     val topSheen = remember(dark) {
         Brush.verticalGradient(
-            0f to Color.White.copy(alpha = if (dark) 0.14f else 0.36f),
-            0.28f to Color.White.copy(alpha = if (dark) 0.04f else 0.10f),
-            0.55f to Color.Transparent,
+            0f to Color.White.copy(alpha = if (dark) 0.10f else 0.32f),
+            0.30f to Color.White.copy(alpha = if (dark) 0.02f else 0.08f),
+            0.62f to Color.Transparent,
             1f to Color.Transparent
         )
     }
     val innerRim = remember(dark) {
         Brush.verticalGradient(
             colors = listOf(
-                Color.White.copy(alpha = if (dark) 0.22f else 0.68f),
+                Color.White.copy(alpha = if (dark) 0.10f else 0.42f),
                 Color.Transparent,
-                Color.White.copy(alpha = if (dark) 0.10f else 0.30f)
-            )
-        )
-    }
-    val dispersionRim = remember(dark) {
-        Brush.linearGradient(
-            colors = listOf(
-                GlowTeal.copy(alpha = if (dark) 0.16f else 0.24f),
-                Color.Transparent,
-                GlowViolet.copy(alpha = if (dark) 0.12f else 0.18f)
+                Color.White.copy(alpha = if (dark) 0.04f else 0.16f)
             )
         )
     }
     Canvas(modifier = modifier) {
         val cornerPx = 25.dp.toPx()
-        // 1. 顶部液态玻璃漫反射高光渐变
+        // 1. 顶部液态玻璃漫反射高光渐变（唯一的大面亮层）
         drawRect(brush = topSheen)
-        // 2. 左上角柔和曲面光斑（模拟凸面玻璃折射）
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    Color.White.copy(alpha = if (dark) 0.10f else 0.32f),
-                    Color.Transparent
-                ),
-                center = Offset(size.width * 0.18f, -size.height * 0.15f),
-                radius = size.width * 0.58f
-            ),
-            radius = size.width * 0.58f,
-            center = Offset(size.width * 0.18f, -size.height * 0.15f)
-        )
-        // 3. 内圈极细高光折射轮廓，增强玻璃厚度感
+        // 2. 内圈极细高光折射轮廓：只有一圈，0.5dp。
         val inset = 1.2.dp.toPx()
         val innerSize = Size(
             (size.width - inset * 2f).coerceAtLeast(1f),
@@ -186,34 +171,7 @@ fun GlassOverlay(modifier: Modifier = Modifier) {
             topLeft = Offset(inset, inset),
             size = innerSize,
             cornerRadius = CornerRadius(cornerPx, cornerPx),
-            style = Stroke(width = 0.9.dp.toPx())
-        )
-        // 3b. 内圈更细的色散轮廓：青→紫的极淡过渡，模拟玻璃边缘的光谱分离
-        drawRoundRect(
-            brush = dispersionRim,
-            topLeft = Offset(inset + 1.dp.toPx(), inset + 1.dp.toPx()),
-            size = Size(
-                (innerSize.width - 2.dp.toPx()).coerceAtLeast(1f),
-                (innerSize.height - 2.dp.toPx()).coerceAtLeast(1f)
-            ),
-            cornerRadius = CornerRadius(cornerPx, cornerPx),
             style = Stroke(width = 0.5.dp.toPx())
-        )
-        // 4. 顶部沿边缘的锐利镜面高光线
-        drawLine(
-            color = Color.White.copy(alpha = if (dark) 0.34f else 0.92f),
-            start = Offset(size.width * 0.08f, 1.4.dp.toPx()),
-            end = Offset(size.width * 0.56f, 1.4.dp.toPx()),
-            strokeWidth = 1.3.dp.toPx(),
-            cap = StrokeCap.Round
-        )
-        // 5. 底部细微厚度暗影
-        drawLine(
-            color = Color.Black.copy(alpha = if (dark) 0.26f else 0.055f),
-            start = Offset(size.width * 0.16f, size.height - 1.dp.toPx()),
-            end = Offset(size.width * 0.92f, size.height - 1.dp.toPx()),
-            strokeWidth = 1.dp.toPx(),
-            cap = StrokeCap.Round
         )
     }
 }
@@ -221,25 +179,27 @@ fun GlassOverlay(modifier: Modifier = Modifier) {
 /** 卡片圆角：`AppCard` 与前景天气交互层共用同一半径，保证边缘高光贴合。 */
 internal val AppCardShapeRadius = 26.dp
 
-/** 卡片外圈锐利菲涅耳亮边宽度：0.9dp，画在着色层之外，任何缩放下都保持锐利。 */
-internal val CardFresnelWidth = 0.9.dp
+/** 卡片外圈锐利菲涅耳亮边宽度：收到 0.6dp，配合压低的亮度消除「厚重白框」感。 */
+internal val CardFresnelWidth = 0.6.dp
 
 /**
- * 卡片玻璃板的外圈「对角菲涅耳亮边」：左上纯白镜面高光 → 右下青紫色散折射边。
+ * 卡片玻璃板的外圈「对角菲涅耳亮边」：左上冷白镜面高光 → 右下青紫色散折射边。
  *
- * 与全屏底栏的描边同源但更收敛：卡片面积小，亮边太散会糊成白框。
+ * 收敛后亮度很低（左上白仅 0.24、右下白仅 0.06），在深色深蓝灰玻璃上只留下
+ * 一条几乎察觉不到的边缘轮廓，彻底去掉之前的发白、厚重白框感。
  */
 @Composable
 fun glassCardRimBrush(): Brush = remember {
     Brush.linearGradient(
         colors = listOf(
-            // 左上迎光面：纯白镜面高光
-            Color.White.copy(alpha = 0.68f),
-            Color.White.copy(alpha = 0.18f),
+            // 左上迎光面：冷白镜面高光（克制）
+            Color.White.copy(alpha = 0.24f),
+            Color.White.copy(alpha = 0.10f),
             // 中段极淡色散
-            GlowTeal.copy(alpha = 0.16f),
-            // 右下背光面：青紫折射边
-            GlowViolet.copy(alpha = 0.26f)
+            GlowTeal.copy(alpha = 0.08f),
+            // 右下背光面：几乎只剩一点冷色折射
+            GlowViolet.copy(alpha = 0.10f),
+            Color.White.copy(alpha = 0.06f)
         )
     )
 }
@@ -278,7 +238,7 @@ fun GlassCardOptics(
 
     Canvas(modifier = modifier) {
         val cornerPx = cornerRadius.toPx()
-        // 1. 内圈柔和折光暗影（玻璃板厚度感）
+        // 1. 内圈柔和折光暗影（玻璃板厚度感）：压薄到 1.8dp，与减薄后的玻璃体一致。
         val inset = 1.4.dp.toPx()
         val innerW = (size.width - inset * 2f).coerceAtLeast(1f)
         val innerH = (size.height - inset * 2f).coerceAtLeast(1f)
@@ -287,7 +247,7 @@ fun GlassCardOptics(
             topLeft = Offset(inset, inset),
             size = Size(innerW, innerH),
             cornerRadius = CornerRadius(cornerPx, cornerPx),
-            style = Stroke(width = 2.2.dp.toPx())
+            style = Stroke(width = 1.8.dp.toPx())
         )
 
         // 2. 迎光边缘的动态镜面扫光：沿卡片顶边流动，光色跟随天气氛围。
@@ -297,32 +257,33 @@ fun GlassCardOptics(
         val lightDirX: Float
         val lightColor: Color
         val lightAlpha: Float
+        // 扫光亮度整体收敛到 0.14~0.22：保留天气光源的存在感，但不再在顶边堆白光。
         when (atmosphere.scene) {
             WeatherScene.CLEAR -> if (atmosphere.isNight) {
                 // 夜间：冷银色月光自左上斜掠
                 lightDirX = -0.86f - tiltX * 0.12f
                 lightColor = Color(0xFFD9E8FF)
-                lightAlpha = 0.34f
+                lightAlpha = 0.18f
             } else {
                 // 白天：暖金日光自右上斜射
                 lightDirX = 0.86f + tiltX * 0.12f
                 lightColor = Color(0xFFFFE2B0)
-                lightAlpha = 0.46f
+                lightAlpha = 0.22f
             }
             WeatherScene.RAIN, WeatherScene.THUNDER -> {
                 lightDirX = 0.62f + tiltX * 0.16f
                 lightColor = Color(0xFFCDE9FF)
-                lightAlpha = 0.26f
+                lightAlpha = 0.16f
             }
             WeatherScene.SNOW -> {
                 lightDirX = 0.70f + tiltX * 0.14f
                 lightColor = Color(0xFFF2FAFF)
-                lightAlpha = 0.40f
+                lightAlpha = 0.20f
             }
             WeatherScene.CLOUDY, WeatherScene.FOG, WeatherScene.DEFAULT -> {
                 lightDirX = 0.80f + tiltX * 0.10f
                 lightColor = Color(0xFFEAF1FA)
-                lightAlpha = 0.20f
+                lightAlpha = 0.14f
             }
         }
 

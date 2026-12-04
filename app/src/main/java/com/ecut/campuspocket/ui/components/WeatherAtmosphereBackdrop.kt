@@ -684,17 +684,18 @@ private fun paletteFor(atmosphere: WeatherAtmosphere, dark: Boolean): WeatherPal
 
         WeatherScene.CLEAR -> when {
             dark && night -> WeatherPalette(
-                top = Color(0xFF0B1628),
-                mid = Color(0xFF102038),
-                bottom = Color(0xFF141B2D),
+                // 深邃夜蓝基准色板：彻底摆脱旧版发灰的深蓝灰。
+                top = Color(0xFF10172B),
+                mid = Color(0xFF19233E),
+                bottom = Color(0xFF1F2B47),
                 glowPrimary = Color(0xFF3E78C9),
                 glowSecondary = Color(0xFF5A6BD8),
                 glowAccent = Color(0xFF2D8C9E)
             )
             dark -> WeatherPalette(
-                top = Color(0xFF102232),
-                mid = Color(0xFF152938),
-                bottom = Color(0xFF16222E),
+                top = Color(0xFF0E1F33),
+                mid = Color(0xFF142A40),
+                bottom = Color(0xFF16243A),
                 glowPrimary = Color(0xFF4BA6D6),
                 glowSecondary = Color(0xFFE8A85A),
                 glowAccent = Color(0xFF3CB5A4)
@@ -719,9 +720,10 @@ private fun paletteFor(atmosphere: WeatherAtmosphere, dark: Boolean): WeatherPal
 
         WeatherScene.CLOUDY -> if (dark) {
             WeatherPalette(
-                top = Color(0xFF141E28),
-                mid = Color(0xFF1A2530),
-                bottom = Color(0xFF17202A),
+                // 阴天夜景同样收敛到深蓝基调，仅明度略微抬升，避免灰绿脏色。
+                top = Color(0xFF121A2C),
+                mid = Color(0xFF18223A),
+                bottom = Color(0xFF1C2740),
                 glowPrimary = Color(0xFF5D8AA8),
                 glowSecondary = Color(0xFF748CA6),
                 glowAccent = Color(0xFF4A7D8C)
@@ -739,9 +741,10 @@ private fun paletteFor(atmosphere: WeatherAtmosphere, dark: Boolean): WeatherPal
 
         WeatherScene.FOG -> if (dark) {
             WeatherPalette(
-                top = Color(0xFF172026),
-                mid = Color(0xFF1E282E),
-                bottom = Color(0xFF192228),
+                // 雾夜：保留低饱和冷白雾气感，但底色拉到深蓝，不再发灰发脏。
+                top = Color(0xFF151D2E),
+                mid = Color(0xFF1B2437),
+                bottom = Color(0xFF1E2740),
                 glowPrimary = Color(0xFF6B8A96),
                 glowSecondary = Color(0xFF7E98A2),
                 glowAccent = Color(0xFF5A8A88)
@@ -759,9 +762,9 @@ private fun paletteFor(atmosphere: WeatherAtmosphere, dark: Boolean): WeatherPal
 
         WeatherScene.RAIN -> if (dark) {
             WeatherPalette(
-                top = Color(0xFF0E1B2A),
-                mid = Color(0xFF132436),
-                bottom = Color(0xFF141F2E),
+                top = Color(0xFF101A2E),
+                mid = Color(0xFF16233C),
+                bottom = Color(0xFF182742),
                 glowPrimary = Color(0xFF3E7CB8),
                 glowSecondary = Color(0xFF3B99A8),
                 glowAccent = Color(0xFF5A6FA8)
@@ -779,9 +782,9 @@ private fun paletteFor(atmosphere: WeatherAtmosphere, dark: Boolean): WeatherPal
 
         WeatherScene.THUNDER -> if (dark) {
             WeatherPalette(
-                top = Color(0xFF111526),
-                mid = Color(0xFF181E34),
-                bottom = Color(0xFF15192B),
+                top = Color(0xFF121729),
+                mid = Color(0xFF1A2139),
+                bottom = Color(0xFF1C2440),
                 glowPrimary = Color(0xFF5563B8),
                 glowSecondary = Color(0xFF3E78A8),
                 glowAccent = Color(0xFF725CB8)
@@ -799,9 +802,9 @@ private fun paletteFor(atmosphere: WeatherAtmosphere, dark: Boolean): WeatherPal
 
         WeatherScene.SNOW -> if (dark) {
             WeatherPalette(
-                top = Color(0xFF132232),
-                mid = Color(0xFF1A2C3E),
-                bottom = Color(0xFF162432),
+                top = Color(0xFF131F33),
+                mid = Color(0xFF1A2742),
+                bottom = Color(0xFF1D2B48),
                 glowPrimary = Color(0xFF84BEE8),
                 glowSecondary = Color(0xFFA6D8F5),
                 glowAccent = Color(0xFF78B8C8)

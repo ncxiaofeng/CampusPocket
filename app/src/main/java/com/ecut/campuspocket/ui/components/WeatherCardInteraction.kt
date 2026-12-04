@@ -122,8 +122,8 @@ private class OverlayOrigin {
     @Volatile var y: Float = 0f
 }
 
-/** 预分配种子数量：雨滴 / 雪花共用同一批确定性伪随机值。 */
-private const val SEED_COUNT = 32
+/** 预分配种子数量：雨滴 / 雪花共用同一批确定性伪随机值（雨丝需 40~55 根，故取 56）。 */
+private const val SEED_COUNT = 56
 
 /** 前景层最多同时交互的卡片数量，避免长列表把前景绘制拖垮。 */
 private const val MAX_INTERACTIVE_CARDS = 6
@@ -136,13 +136,17 @@ private const val MAX_INTERACTIVE_CARDS = 6
  * 下面的列表照常滑动、卡片照常点击。
  *
  * 按天气类型渲染真实物理反馈：
- * - [WeatherScene.RAIN] / [WeatherScene.THUNDER]：雨滴落到任一已注册卡片顶边即截断，
- *   并在落点抛出 2~3 颗抛物线小水花 + 顶边水光微闪；卡片顶边另随机点缀 2~3 颗挂边水珠；
+ * - [WeatherScene.RAIN] / [WeatherScene.THUNDER]：细密景深分层雨丝（40~55 根，线宽 0.7~1.3dp，
+ *   近亮远暗微斜）落到任一已注册卡片顶边即截断，并在落点抛出 2~3 颗微小抛物线弹跳水珠
+ *   （半径 1.0~1.8dp、0.25~0.4s 生命、重力回落消散）+ 顶边水光微闪；
+ *   卡片顶边另随机点缀 2~3 颗挂边水珠；雨丝进入卡片正文区（`top + 8dp` 以下）时 alpha 降到 0.15 倍，
+ *   不遮挡卡片内文字；滚动列表时随新顶边卡片实时跟随（注册表仍为 `ConcurrentHashMap`，零重组）；
  * - [WeatherScene.SNOW]：雪花落至卡片顶边消融（留一下柔和消融光晕），
  *   同时在可见卡片顶部圆角弧线上绘制半透明薄积雪高光边（随滚动实时贴合）；
  * - [WeatherScene.CLEAR]：白天从右上角投射 3 道柔和丁达尔光束越过卡片上方，
  *   并在每张卡片迎光面叠加暖金镜面高光；夜间改为冷银色月光扫光；
- * - [WeatherScene.CLOUDY] / [WeatherScene.FOG]：1~2 缕极淡（alpha ≤ 0.08）薄雾慢速轻掠卡片缝隙。
+ * - [WeatherScene.CLOUDY] / [WeatherScene.FOG]：顶部标题区 1~2 层极柔和缓慢流动的体积薄雾，
+ *   外加 1~2 缕极淡（alpha ≤ 0.08）薄雾慢速轻掠卡片缝隙。
  *
  * 功耗：仅在宿主 `RESUMED` 且非省电模式下推进帧循环；退出前台立即停帧，后台零耗电。
  */
@@ -272,6 +276,31 @@ fun WeatherForegroundOverlay(modifier: Modifier = Modifier) {
 // 雨 / 雷阵雨
 // ---------------------------------------------------------------------------
 
+/** 雨丝在卡片正文区的避让透明度（契约：0.15 倍）。 */
+private const val RAIN_CARD_BODY_ALPHA = 0.15f
+
+/** 卡片顶边圆角过渡区（dp）：雨滴进入该纵向区间即视为命中了顶边弧面。 */
+private const val CARD_TOP_TRANSITION_DP = 10f
+
+/** 正文避让起始偏移（dp）：`rect.top + 8dp` 以下视为卡片正文区域。 */
+private const val CARD_BODY_INSET_DP = 8f
+
+/** 弹跳水珠最长生命期（秒）：撞击后超过该时长就不再绘制（契约 0.25~0.4s）。 */
+private const val CARD_BOUNCE_LIFE_MAX = 0.40f
+
+/**
+ * 细密景深雨丝 + 卡片顶边弹跳水珠 + 正文避让。
+ *
+ * 分层（`depth` ∈ 0.35..1.0，共 40~55 根）：
+ * - 近景（depth 高）：线宽 ~1.3dp、更亮更长，落点水珠更大；
+ * - 远景（depth 低）：线宽 ~0.7dp、更暗更短，形成真正的景深层次。
+ *
+ * 碰撞（`ConcurrentHashMap` 快照，零重组、零每帧分配）：
+ * - 雨滴头部越过可见卡片顶边（`rect.top` ± 10dp 圆角过渡区）时截断；
+ * - 在撞击点抛出 2~3 颗微小抛物线水珠（半径 1.0~1.8dp，0.25~0.4s 生命，重力下落消散）；
+ * - 雨丝一旦进入 `rect.top + 8dp` 以下的正文区，立即截断在卡片顶边并把 alpha 降到 0.15 倍，
+ *   只在卡片边缘留下几乎看不见的极淡残影，不遮挡、不干扰卡片内文字阅读。
+ */
 private fun DrawScope.drawRainCardInteraction(
     t: Float,
     dark: Boolean,
@@ -287,59 +316,86 @@ private fun DrawScope.drawRainCardInteraction(
 
     val rainColor = if (dark) Color(0xFFD6ECFF) else Color(0xFF5E97C8)
     val splashColor = if (dark) Color(0xFFEAF6FF) else Color(0xFFA9CBE6)
-    val count = (14 + (10 * level).toInt()).coerceIn(14, SEED_COUNT)
-    val slant = 0.18f + 0.10f * level
+    // 细密分层：40（小雨）~ 55（雷阵雨 / 暴雨）根。
+    val count = (40 + (15 * level).toInt()).coerceIn(40, SEED_COUNT)
+    val slant = 0.16f + 0.09f * level
     val speedMul = 0.85f + 0.55f * level
+    val bodyInset = CARD_BODY_INSET_DP * density
+    val edgeBand = CARD_TOP_TRANSITION_DP * density
 
     for (i in 0 until count) {
         val seed = seeds[i]
-        val yProgress = (seed.y + t * seed.speed * speedMul) % 1.15f - 0.10f
+        // 纵向循环相位 ∈ [0,1)：同一相位既驱动绘制，也用于反推撞击时刻。
+        val phase = wrappedFraction(seed.y + t * seed.speed * speedMul / RAIN_Y_RANGE)
+        val yProgress = phase * RAIN_Y_RANGE - 0.10f
         val xDrift = yProgress * slant * 0.8f + tiltX * 0.03f * seed.depth
         val x = ((((seed.x + xDrift) % 1.10f + 1.10f) % 1.10f) - 0.05f) * w
-        val headY = (yProgress + tiltY * 0.012f * seed.depth) * h
-        val length = (16f + 22f * seed.depth) * density * (0.85f + 0.3f * level)
-        val strokeW = (0.75f + 0.85f * seed.depth) * density
-        val alpha = ((if (dark) 0.26f else 0.22f) * (0.5f + 0.5f * seed.depth))
+        val tiltShift = tiltY * 0.012f * seed.depth
+        val headY = (yProgress + tiltShift) * h
+        // 景深分层：线宽 0.7dp（远）~ 1.3dp（近），长度同步拉伸。
+        val strokeW = (0.7f + 0.6f * seed.depth) * density
+        val length = (14f + 22f * seed.depth) * density * (0.85f + 0.3f * level)
+        val alpha = ((if (dark) 0.24f else 0.20f) * (0.42f + 0.58f * seed.depth))
             .coerceIn(0f, 0.42f)
+        // 该雨滴走完一个纵向循环所需的秒数（速度已归一化到「屏幕高度 / 秒」）。
+        val cycleSeconds = (RAIN_Y_RANGE / (seed.speed * speedMul).coerceAtLeast(0.05f))
+            .coerceIn(0.2f, 12f)
 
-        // 落点截断：雨滴头一旦越过某张卡片的顶边，就停在该顶边并触发水花。
         var stopY = headY
-        var impact = -1f
+        var drawAlpha = alpha
+        var hitCardTop = -1f
         for (card in cards) {
             if (x < card.left + 4f * density || x > card.right - 4f * density) continue
             val top = card.top
-            if (headY > top && headY - length < top) {
+            if (headY > top + bodyInset) {
+                // 深入卡片内部（rect.top + 8dp 以下）：截断在顶边，alpha 降到 0.15 倍残影，
+                // 雨丝绝不压到卡片正文，阅读不受任何干扰。
                 stopY = top
-                impact = ((headY - top) / length).coerceIn(0f, 1f)
-                break
+                drawAlpha = alpha * RAIN_CARD_BODY_ALPHA
+            } else if (headY > top - edgeBand) {
+                // 顶边 ± 圆角过渡区：雨丝停在该卡片的可见顶边上（完整亮度）。
+                stopY = top
             }
+            if (headY > top) {
+                // 独立反推「距头部越过顶边过去了多久」：让弹跳水珠在越过顶边后的
+                // 0.25~0.4s 内自然出现（无论雨滴此刻已落到多深），无需保存粒子状态。
+                val topPhase = ((top / h - tiltShift) + 0.10f) / RAIN_Y_RANGE
+                val sinceImpact = wrappedFraction(phase - topPhase) * cycleSeconds
+                if (sinceImpact <= CARD_BOUNCE_LIFE_MAX) hitCardTop = top
+            }
+            break
         }
 
         drawLine(
-            color = rainColor.copy(alpha = alpha),
+            color = rainColor.copy(alpha = drawAlpha),
             start = Offset(x - length * slant, stopY - length),
             end = Offset(x, stopY),
             strokeWidth = strokeW,
             cap = StrokeCap.Round
         )
 
-        if (impact >= 0f) {
-            // 顶边水光微闪
-            drawLine(
-                color = Color.White.copy(alpha = 0.34f * (1f - impact)),
-                start = Offset(x - 7f * density, stopY),
-                end = Offset(x + 7f * density, stopY),
-                strokeWidth = 1.1f * density,
-                cap = StrokeCap.Round
-            )
-            // 2~3 颗抛物线小水花
-            drawParabolicSplash(
+        if (hitCardTop >= 0f) {
+            val topPhase = ((hitCardTop / h - tiltShift) + 0.10f) / RAIN_Y_RANGE
+            val sinceImpact = wrappedFraction(phase - topPhase) * cycleSeconds
+            // 顶边水光微闪：撞击后 0.18s 内快速衰减。
+            val flash = (1f - sinceImpact / 0.18f).coerceIn(0f, 1f)
+            if (flash > 0f) {
+                drawLine(
+                    color = Color.White.copy(alpha = 0.34f * flash),
+                    start = Offset(x - 7f * density, hitCardTop),
+                    end = Offset(x + 7f * density, hitCardTop),
+                    strokeWidth = 1.1f * density,
+                    cap = StrokeCap.Round
+                )
+            }
+            // 2~3 颗微小抛物线弹跳水珠（0.25~0.4s 生命，重力回落消散）。
+            drawTopEdgeBounceDrops(
                 cx = x,
-                topY = stopY,
-                progress = impact,
+                topY = hitCardTop,
+                seed = seed,
+                sinceImpact = sinceImpact,
                 color = splashColor,
-                count = if (seed.depth > 0.62f) 3 else 2,
-                spread = 9f * density * (0.7f + seed.depth * 0.6f)
+                count = if (seed.depth > 0.62f) 3 else 2
             )
         }
     }
@@ -350,28 +406,61 @@ private fun DrawScope.drawRainCardInteraction(
     }
 }
 
-/** 以落点为中心抛出 [count] 颗抛物线小水花，[progress] ∈ [0,1] 控制飞行与淡出。 */
-private fun DrawScope.drawParabolicSplash(
+/** 雨丝纵向循环跨度：`yProgress = fract(...) * RAIN_Y_RANGE - 0.10`。 */
+private const val RAIN_Y_RANGE = 1.15f
+
+/** 归一化到 [0, 1) 的小数部分（负数也正确包裹）。 */
+private fun wrappedFraction(value: Float): Float {
+    val frac = value % 1f
+    return if (frac < 0f) frac + 1f else frac
+}
+
+/**
+ * 卡片顶边的 2~3 颗微小弹跳水珠：半径 1.0~1.8dp，生命 0.25~0.4s，
+ * 以抛物线飞起后自然受重力回落并淡出。
+ *
+ * [sinceImpact] 是距最近一次撞顶的秒数：只有撞顶后 0.25~0.4s 内才可见，
+ * 因此水珠是**真正撞击时才出现**，随后被重力拉回、迅速消散。
+ * 整个过程零对象分配，滚动中也保持零 GC、零重组。
+ */
+private fun DrawScope.drawTopEdgeBounceDrops(
     cx: Float,
     topY: Float,
-    progress: Float,
+    seed: ForegroundSeed,
+    sinceImpact: Float,
     color: Color,
-    count: Int,
-    spread: Float
+    count: Int
 ) {
-    if (progress >= 1f) return
-    val alpha = ((1f - progress) * 0.62f).coerceIn(0f, 0.62f)
+    // 生命期 0.25~0.4s（近景水珠稍长，更有体积感）。
+    val life = 0.25f + 0.15f * seed.depth
+    if (sinceImpact < 0f || sinceImpact > life) return
     for (k in 0 until count) {
         val dir = if (count == 1) 0f else (k.toFloat() / (count - 1) * 2f - 1f)
-        val vx = dir * spread
-        val vy = 16f * density * (0.7f + abs(dir) * 0.4f)
-        val px = cx + vx * progress * 2.4f
-        val py = topY - (vy * progress - 26f * density * progress * progress)
+        // 每颗水珠起飞时刻略微错开（0 ~ 0.09s），形成自然的连续弹跳。
+        val own = sinceImpact - k * 0.045f
+        if (own < 0f) continue
+        val staggered = (own / life).coerceIn(0f, 1f)
+        val spread = 7f * density * (0.7f + seed.depth * 0.6f)
+        // 水平抛物位移 + 垂直抛物线（先上后下，重力主导回落）。
+        val px = cx + dir * spread * staggered * 1.8f
+        val rise = 13f * density * (0.7f + abs(dir) * 0.5f)
+        val py = topY - (rise * staggered - rise * 1.9f * staggered * staggered)
+        val dropFade = 1f - staggered
+        // 半径 1.0dp（远/小）~ 1.8dp（近/大）。
+        val radius = (1.0f + 0.8f * seed.depth) * density * (0.72f + 0.28f * dropFade)
         drawCircle(
-            color = color.copy(alpha = alpha),
-            radius = (0.9f + 0.5f * (1f - progress)) * density,
+            color = color.copy(alpha = (0.62f * dropFade).coerceIn(0f, 0.62f)),
+            radius = radius,
             center = Offset(px, py)
         )
+        // 高光点：让水珠有体积感（只有近景水珠带）。
+        if (seed.depth > 0.5f) {
+            drawCircle(
+                color = Color.White.copy(alpha = (0.68f * dropFade).coerceIn(0f, 0.68f)),
+                radius = (radius * 0.34f).coerceAtLeast(0.4f),
+                center = Offset(px - radius * 0.3f, py - radius * 0.32f)
+            )
+        }
     }
 }
 
@@ -638,10 +727,32 @@ private fun DrawScope.drawMistCardInteraction(
     val mistColor = if (dark) Color(0xFFD3E2EE) else Color.White
     // 契约：极淡（alpha ≤ 0.08）
     val baseAlpha = if (fog) 0.070f else 0.050f
-    val wisps = if (fog) 2 else 1
 
+    // 1. 顶部标题区的 1~2 层体积薄雾：极柔和、缓慢横向流动，
+    //    让标题像是浮在穿行的雾气里（fog 两层，cloudy 一层）。
+    val titleWisps = if (fog) 2 else 1
+    for (k in 0 until titleWisps) {
+        val drift = sin(t * (0.09f + k * 0.04f) + k * 1.9f)
+        val cx = w * (0.44f + k * 0.20f) + drift * w * 0.26f
+        val cy = h * (0.075f + k * 0.075f) + cos(t * 0.07f + k) * h * 0.010f
+        val radius = w * (0.66f - k * 0.10f)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    mistColor.copy(alpha = baseAlpha * (0.9f - k * 0.22f)),
+                    Color.Transparent
+                ),
+                center = Offset(cx, cy),
+                radius = radius
+            ),
+            radius = radius,
+            center = Offset(cx, cy)
+        )
+    }
+
+    // 2. 沿着卡片缝隙慢速掠过的薄雾（没有卡片时退化为全屏漂移）。
+    val wisps = if (fog) 2 else 1
     for (k in 0 until wisps) {
-        // 薄雾贴着卡片缝隙慢速掠过；没有卡片时退化为全屏漂移。
         val anchorY = cards.getOrNull(k)?.let { it.top - it.height * 0.06f }
             ?: h * (0.42f + k * 0.16f)
         val drift = sin(t * (0.16f + k * 0.05f) + k * 2.1f)

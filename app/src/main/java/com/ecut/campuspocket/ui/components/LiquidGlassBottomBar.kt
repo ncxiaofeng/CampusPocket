@@ -143,9 +143,9 @@ private const val LensDispersionR = 1.18f
 private const val LensDispersionG = 1.0f
 private const val LensDispersionB = 0.82f
 
-/** 边缘菲涅耳镜面亮边强度：左上迎光更强，右下背光稍弱。 */
-private const val LensRimLightDark = 0.34f
-private const val LensRimLightBright = 0.14f
+/** 边缘菲涅耳镜面亮边强度：左上迎光更强，右下背光稍弱（整体压低，收敛刺眼白边）。 */
+private const val LensRimLightDark = 0.26f
+private const val LensRimLightBright = 0.10f
 
 /** 底栏布局占用的高度（不含系统导航栏安全区）。 */
 val LiquidGlassBottomBarHeight: Dp = BarHeight + BarBottomGap
@@ -495,7 +495,7 @@ fun LiquidGlassBottomBar(
  * 图层顺序（自下而上）：
  * 1. 真实背景采样层：API 31+ 才绘制（未模糊的 `drawLayer` 在 API 26–30 会造成文字重影，直接跳过）；
  * 2. 极薄光学着色：只做轻微调色 / 提亮，不盖住真实采样；
- * 3. 0.75dp 锐利菲涅耳描边：画在模糊 / 着色层之外，永远保持锐利高光。
+ * 3. 0.65dp 锐利菲涅耳描边：画在模糊 / 着色层之外，永远保持锐利高光（透明度已压低）。
  */
 @Composable
 private fun LiquidGlassIsland(
@@ -580,7 +580,7 @@ private fun LiquidGlassIsland(
                 .background(tint)
         )
 
-        // 3. 锐利菲涅耳描边（不在模糊层内，0.75dp 保持锐利）。
+        // 3. 锐利菲涅耳描边（不在模糊层内，0.65dp 保持锐利且不刺眼）。
         Box(
             Modifier
                 .matchParentSize()
@@ -873,24 +873,27 @@ private fun islandTintBrush(dark: Boolean): Brush = if (dark) {
 }
 
 /**
- * 锐利菲涅耳描边：左上镜面高光 → 中段柔白 → 右下青/紫色散，0.75dp 画在模糊层之外。
+ * 锐利菲涅耳描边：左上镜面高光 → 中段柔白 → 右下青/紫色散。
+ *
+ * 玻璃岛描边宽度收敛到 [BarFresnelWidth] = 0.65dp，且亮度整体压低一档，
+ * 让底栏外圈更通透克制、不再有刺眼白边。
  */
 private fun islandFresnelBrush(dark: Boolean): Brush = if (dark) {
     Brush.linearGradient(
         listOf(
-            Color.White.copy(alpha = 0.34f),
-            Color.White.copy(alpha = 0.10f),
-            GlowTeal.copy(alpha = 0.22f),
-            GlowViolet.copy(alpha = 0.24f)
+            Color.White.copy(alpha = 0.22f),
+            Color.White.copy(alpha = 0.06f),
+            GlowTeal.copy(alpha = 0.15f),
+            GlowViolet.copy(alpha = 0.16f)
         )
     )
 } else {
     Brush.linearGradient(
         listOf(
-            Color.White.copy(alpha = 0.96f),
-            Color.White.copy(alpha = 0.46f),
-            GlowTeal.copy(alpha = 0.26f),
-            GlowViolet.copy(alpha = 0.24f)
+            Color.White.copy(alpha = 0.72f),
+            Color.White.copy(alpha = 0.30f),
+            GlowTeal.copy(alpha = 0.18f),
+            GlowViolet.copy(alpha = 0.16f)
         )
     )
 }

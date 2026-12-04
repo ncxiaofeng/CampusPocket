@@ -8,9 +8,14 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +42,8 @@ import androidx.compose.material.icons.outlined.Thunderstorm
 import androidx.compose.material.icons.outlined.WbCloudy
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -49,20 +56,25 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -106,6 +118,7 @@ import com.ecut.campuspocket.ui.components.ThinDivider
 import com.ecut.campuspocket.ui.components.WeatherAtmosphereState
 import com.ecut.campuspocket.ui.components.glassBodyBrush
 import com.ecut.campuspocket.ui.components.glassBorderBrush
+import com.ecut.campuspocket.ui.components.isGlassDark
 import com.ecut.campuspocket.ui.theme.CourseAmber
 import com.ecut.campuspocket.ui.theme.CourseBlue
 import com.ecut.campuspocket.ui.theme.CourseLavender
@@ -146,6 +159,46 @@ private data class UpcomingDayCourses(
 
 private fun isCourseEnded(course: TodayCourse, now: LocalTime): Boolean =
     runCatching { now.isAfter(LocalTime.parse(course.end)) }.getOrDefault(false)
+
+/**
+ * 卡片内可点击子区域的统一「液态玻璃点击」修饰符。
+ *
+ * 为什么不再用裸 `Modifier.clickable(onClick = ...)`：Compose 默认会使用
+ * `LocalIndication`（Material3 下是矩形 ripple），在深色玻璃卡片里按下 / 聚焦时
+ * 会在圆角玻璃上突然画出一块直角白块，既割裂又会溢出卡片圆角。
+ *
+ * 这里改为：
+ * - `indication = null`：静止、聚焦、按下都不再绘制任何白色矩形或水波纹；
+ * - 自持 `MutableInteractionSource`：只订阅按压态，不参与父级指示器分发；
+ * - `0.985f` 弹性微缩：用极轻的物理反馈替代水波纹，保持玻璃的轻盈通透。
+ *
+ * 调用方请确保先 `clip` 成与视觉一致的圆角，命中区不会溢出到卡片直角。
+ */
+@Composable
+private fun Modifier.glassPressable(
+    enabled: Boolean = true,
+    onClick: () -> Unit
+): Modifier {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.985f else 1f,
+        animationSpec = spring(dampingRatio = 0.66f, stiffness = 720f),
+        label = "todayGlassPressScale"
+    )
+    return this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .clickable(
+            enabled = enabled,
+            interactionSource = interaction,
+            indication = null,
+            role = Role.Button,
+            onClick = onClick
+        )
+}
 
 private fun buildDayItems(
     date: LocalDate,
@@ -190,6 +243,7 @@ fun TodayScreen(
     onOpenHuiLife: () -> Unit,
     onOpenUjing: () -> Unit = {},
     onOpenHyperWeather: () -> Unit = {},
+    onOpenVpnPortal: () -> Unit = {},
     modifier: Modifier = Modifier,
     vpnAuthenticated: Boolean = false,
     scheduleViewModel: ScheduleViewModel = viewModel(factory = ScheduleViewModel.Factory),
@@ -259,6 +313,7 @@ fun TodayScreen(
         electricityDays.lastOrNull { it.balance != null }
     }
     val networkState by CampusNetworkStatus.state.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var hasNotificationPermission by remember {
         mutableStateOf(ReminderNotifier.canPostNotifications(context))
@@ -389,7 +444,16 @@ fun TodayScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        item { TodayHeader(greeting, dateText, networkState, vpnAuthenticated) }
+        item {
+            TodayHeader(
+                greeting = greeting,
+                dateText = dateText,
+                networkState = networkState,
+                vpnAuthenticated = vpnAuthenticated,
+                onRetryNetwork = { scope.launch { CampusNetworkStatus.refresh() } },
+                onOpenVpnPortal = onOpenVpnPortal
+            )
+        }
 
         item {
             TodayScheduleWeatherCard(
@@ -536,7 +600,9 @@ private fun TodayHeader(
     greeting: String,
     dateText: String,
     networkState: CampusNetworkState,
-    vpnAuthenticated: Boolean
+    vpnAuthenticated: Boolean,
+    onRetryNetwork: () -> Unit = {},
+    onOpenVpnPortal: () -> Unit = {}
 ) {
     val (networkLabel, networkColor) = when {
         networkState is CampusNetworkState.OnCampus ->
@@ -550,6 +616,8 @@ private fun TodayHeader(
         else ->
             "校园网检测" to MaterialTheme.colorScheme.onSurfaceVariant
     }
+    var menuExpanded by remember { mutableStateOf(false) }
+    val pillShape = RoundedCornerShape(10.dp)
     Column(Modifier.padding(top = 8.dp, bottom = 2.dp)) {
         Text(
             text = "$greeting，同学",
@@ -564,23 +632,67 @@ private fun TodayHeader(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.width(10.dp))
-            Row(
-                modifier = Modifier
-                    .background(
-                        networkColor.copy(alpha = 0.08f),
-                        RoundedCornerShape(10.dp)
+            // 网络状态玻璃胶囊：顶部不再有通栏横幅时，这里就是唯一的网络入口。
+            // 点击弹出轻量玻璃菜单（重新检测 / 零信任门户），而不是把用户甩进全屏页。
+            Box {
+                Row(
+                    modifier = Modifier
+                        .clip(pillShape)
+                        .background(networkColor.copy(alpha = 0.08f), pillShape)
+                        .border(1.dp, glassBorderBrush(), pillShape)
+                        .glassPressable { menuExpanded = true }
+                        .padding(horizontal = 9.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    StatusDot(networkColor, size = 5.dp)
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = networkLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = networkColor
                     )
-                    .border(1.dp, glassBorderBrush(), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 9.dp, vertical = 3.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                StatusDot(networkColor, size = 5.dp)
-                Spacer(Modifier.width(5.dp))
-                Text(
-                    text = networkLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = networkColor
-                )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    offset = DpOffset(0.dp, 6.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    containerColor = if (isGlassDark()) {
+                        Color(0xFF16211F).copy(alpha = 0.97f)
+                    } else {
+                        Color(0xFFFFFEFC).copy(alpha = 0.97f)
+                    },
+                    tonalElevation = 0.dp,
+                    shadowElevation = 12.dp,
+                    border = BorderStroke(0.8.dp, glassBorderBrush())
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "重新检测网络",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onRetryNetwork()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "打开零信任门户",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onOpenVpnPortal()
+                        }
+                    )
+                }
             }
         }
     }
@@ -627,10 +739,12 @@ private fun TodayScheduleWeatherCard(
     AppCard {
         Column {
             // ── 顶部：极简实时天气栏（点击可展开今明详情与体感/湿度） ──
+            // 先裁圆角再挂无指示器点击：深色下不再出现直角白框/白水波。
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(enabled = weatherSnapshot != null) {
+                    .clip(RoundedCornerShape(16.dp))
+                    .glassPressable(enabled = weatherSnapshot != null) {
                         weatherExpanded = !weatherExpanded
                     },
                 verticalAlignment = Alignment.CenterVertically
@@ -757,7 +871,7 @@ private fun TodayScheduleWeatherCard(
                         .clip(RoundedCornerShape(16.dp))
                         .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
                         .border(1.dp, glassBorderBrush(), RoundedCornerShape(16.dp))
-                        .clickable(onClick = onOpenSchedule)
+                        .glassPressable(onClick = onOpenSchedule)
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -803,7 +917,8 @@ private fun TodayScheduleWeatherCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onOpenSchedule)
+                    .clip(RoundedCornerShape(16.dp))
+                    .glassPressable(onClick = onOpenSchedule)
             ) {
                 val sectionTitle = when {
                     showingPreview -> when (upcomingPreview!!.dayOffset) {
@@ -847,10 +962,13 @@ private fun TodayScheduleWeatherCard(
                             )
                             if (todayAllEnded) {
                                 Spacer(Modifier.width(8.dp))
+                                // 深色可读性：这里必须跟随主题 primary（深色下是亮青 #5EEAD4），
+                                // 硬编码 TealPrimary(#0B7C74) 在深色玻璃上几乎糊成一片。
+                                val endedAccent = MaterialTheme.colorScheme.primary
                                 Box(
                                     modifier = Modifier
                                         .background(
-                                            TealPrimary.copy(alpha = 0.10f),
+                                            endedAccent.copy(alpha = 0.12f),
                                             RoundedCornerShape(8.dp)
                                         )
                                         .padding(horizontal = 7.dp, vertical = 2.dp)
@@ -858,7 +976,7 @@ private fun TodayScheduleWeatherCard(
                                     Text(
                                         text = "今日已结课",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = TealPrimary,
+                                        color = endedAccent,
                                         fontWeight = FontWeight.Medium
                                     )
                                 }
@@ -1333,7 +1451,10 @@ private fun EduPlatformsHomeCard(
             }
 
             Row(
-                modifier = Modifier.clickable(onClick = onOpenChaoxing),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .glassPressable(onClick = onOpenChaoxing),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconBadge(text = "习", color = CourseBlue, size = 36.dp)
@@ -1443,7 +1564,10 @@ private fun EduPlatformsHomeCard(
             }
 
             Row(
-                modifier = Modifier.clickable(onClick = onOpenZhihuishu),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .glassPressable(onClick = onOpenZhihuishu),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconBadge(text = "智", color = CourseTeal, size = 36.dp)
@@ -1525,7 +1649,8 @@ private fun DormDevicesHomeCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onOpenHuiLife)
+                    .clip(RoundedCornerShape(16.dp))
+                    .glassPressable(onClick = onOpenHuiLife)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconBadge(text = "水", color = CourseTeal, size = 36.dp)
@@ -1659,7 +1784,8 @@ private fun DormDevicesHomeCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onOpenUjing)
+                    .clip(RoundedCornerShape(16.dp))
+                    .glassPressable(onClick = onOpenUjing)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconBadge(text = "洗", color = CourseBlue, size = 36.dp)

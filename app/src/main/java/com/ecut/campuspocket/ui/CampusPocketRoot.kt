@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.calculateEndPadding
@@ -23,7 +24,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -52,7 +52,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -87,7 +86,9 @@ import com.ecut.campuspocket.ui.components.WeatherCardBoundsRegistry
 import com.ecut.campuspocket.ui.components.WeatherForegroundOverlay
 import com.ecut.campuspocket.ui.components.liquidGlassBackdropSource
 import com.ecut.campuspocket.ui.components.rememberLiquidGlassBackdropState
+import com.ecut.campuspocket.ui.components.glassBodyBrush
 import com.ecut.campuspocket.ui.components.glassBorderBrush
+import com.ecut.campuspocket.ui.components.glassShadowColor
 import com.ecut.campuspocket.ui.components.isGlassDark
 import com.ecut.campuspocket.ui.screens.HyperWeatherScreen
 import com.ecut.campuspocket.ui.screens.ZhihuishuScreen
@@ -329,18 +330,26 @@ fun CampusPocketRoot(
             Box(Modifier.fillMaxSize()) {
                 GlassBackdrop()
             }
-            val hasTopBanner = (networkState is CampusNetworkState.OffCampus &&
-                currentRoute != Routes.VPN_LOGIN &&
-                currentRoute != Routes.VPN_PORTAL) || sessionExpired
+            // 顶部提示只在「异常」时出现：
+            // - 校外 + 零信任已认证 + 代理就绪：网络完全可用，**不再展示任何通栏横幅**，
+            //   首页顶部保持通透无绿条，入口统一收敛到 TodayHeader 的「● 零信任已认证」玻璃胶囊；
+            // - 其余异常（未连接校园网 / 零信任未认证 / 代理未就绪 / 会话过期）才浮出轻量玻璃提示条。
+            val zeroTrustHealthy = vpnCredential != null && proxyReady
+            val onVpnFlow = currentRoute == Routes.VPN_LOGIN || currentRoute == Routes.VPN_PORTAL
+            val showNetworkBanner = networkState is CampusNetworkState.OffCampus &&
+                !zeroTrustHealthy &&
+                !onVpnFlow
+            val showTopBanner = showNetworkBanner || sessionExpired
             CompositionLocalProvider(LocalWeatherCardRegistry provides weatherCardRegistry) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(
                         start = innerPadding.calculateStartPadding(layoutDirection),
-                        // 顶层 Tab 页全屏沉浸进透明状态栏（除非顶部有提示横幅）；
+                        // 顶层 Tab 页始终全屏沉浸进透明状态栏（横幅已改为悬浮圆角玻璃条，
+                        // 自身带 statusBarsPadding，不再需要靠根布局让出状态栏）；
                         // 二级页面仍按 Scaffold 的安全区正常收缩。
-                        top = if (showBottomBar && !hasTopBanner) 0.dp
+                        top = if (showBottomBar) 0.dp
                         else innerPadding.calculateTopPadding(),
                         end = innerPadding.calculateEndPadding(layoutDirection),
                         // 顶层页面让内容延伸到悬浮底栏后面，由页面自己预留底部空间；
@@ -349,26 +358,35 @@ fun CampusPocketRoot(
                         else innerPadding.calculateBottomPadding()
                     )
             ) {
-            if (networkState is CampusNetworkState.OffCampus &&
-                currentRoute != Routes.VPN_LOGIN &&
-                currentRoute != Routes.VPN_PORTAL
-            ) {
-                CampusNetworkBanner(
-                    vpnAuthenticated = vpnCredential != null,
-                    proxyReady = proxyReady,
-                    onVpnLogin = { navController.navigate(Routes.VPN_LOGIN) },
-                    onOpenPortal = { navController.navigate(Routes.VPN_PORTAL) },
-                    onRetry = { scope.launch { CampusNetworkStatus.refresh() } }
-                )
-            }
-            if (sessionExpired) {
-                SessionExpiredBanner(
-                    onRelogin = {
-                        SessionState.clear()
-                        navController.navigate(Routes.LOGIN)
-                    },
-                    onDismiss = { SessionState.clear() }
-                )
+            if (showTopBanner) {
+                // 悬浮圆角玻璃提示条：顶部留出状态栏高度 + 8dp，左右各 16dp 内缩，
+                // 彻底去掉原来“整屏通栏实心色块 + 状态栏硬切线”的割裂感。
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (showBottomBar) Modifier.statusBarsPadding() else Modifier)
+                        .padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (showNetworkBanner) {
+                        CampusNetworkBanner(
+                            vpnAuthenticated = vpnCredential != null,
+                            proxyReady = proxyReady,
+                            onVpnLogin = { navController.navigate(Routes.VPN_LOGIN) },
+                            onOpenPortal = { navController.navigate(Routes.VPN_PORTAL) },
+                            onRetry = { scope.launch { CampusNetworkStatus.refresh() } }
+                        )
+                    }
+                    if (sessionExpired) {
+                        SessionExpiredBanner(
+                            onRelogin = {
+                                SessionState.clear()
+                                navController.navigate(Routes.LOGIN)
+                            },
+                            onDismiss = { SessionState.clear() }
+                        )
+                    }
+                }
             }
             NavHost(
                 navController = navController,
@@ -385,6 +403,9 @@ fun CampusPocketRoot(
                     onOpenHuiLife = { navController.navigate(Routes.WATER) },
                     onOpenUjing = { navController.navigate(Routes.LAUNDRY) },
                     onOpenHyperWeather = { navController.navigate(Routes.HYPER_WEATHER) },
+                    // 顶部通栏横幅已下沉到 TodayHeader 的玻璃胶囊：
+                    // 已认证 + 代理就绪时首页不再有绿条，网络入口只剩这里的轻量玻璃菜单。
+                    onOpenVpnPortal = { navController.navigate(Routes.VPN_PORTAL) },
                     vpnAuthenticated = vpnCredential != null
                 )
             }
@@ -954,53 +975,84 @@ private fun QuickActionTile(
     }
 }
 
+/**
+ * 顶部提示条的统一液态玻璃外壳：悬浮圆角条，不再是全宽直角的实心 `Surface`。
+ *
+ * 之前是 `Surface(fillMaxWidth, color = ...Container)` 通栏铺满：
+ * 与透明状态栏硬切一刀，且整屏宽色块把顶部切成了两段，首页因此显得割裂。
+ * 现在改为：
+ * - `RoundedCornerShape(20.dp)` 悬浮圆角胶囊条 + 16dp 左右内缩（外边距由调用方给）；
+ * - `glassBodyBrush()` + `0.8dp` 菲涅耳描边，与卡片同一套玻璃语言，透出背后的天气氛围；
+ * - 极淡语义色 tint（错误 / 主色）只做提示识别，不改变玻璃质感。
+ */
+@Composable
+private fun GlassNotice(
+    tint: Color,
+    content: @Composable RowScope.() -> Unit
+) {
+    val shape = RoundedCornerShape(20.dp)
+    val shadow = glassShadowColor()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .shadow(
+                elevation = 12.dp,
+                shape = shape,
+                clip = false,
+                ambientColor = shadow,
+                spotColor = shadow
+            )
+            .clip(shape)
+            .background(glassBodyBrush())
+            .background(tint)
+            .border(0.8.dp, glassBorderBrush(), shape)
+            .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content
+    )
+}
+
 @Composable
 private fun SessionExpiredBanner(
     onRelogin: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.errorContainer
-    ) {
-        Row(
-            modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
-            verticalAlignment = Alignment.CenterVertically
+    val accent = MaterialTheme.colorScheme.error
+    GlassNotice(tint = accent.copy(alpha = 0.18f)) {
+        Text(
+            text = "登录已过期",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = "重新登录一次即可恢复课表/电费/校园卡",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f)
+        )
+        TextButton(
+            onClick = onRelogin,
+            contentPadding = PaddingValues(horizontal = 8.dp)
         ) {
             Text(
-                text = "登录已过期",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onErrorContainer
+                text = "重新登录",
+                style = MaterialTheme.typography.labelMedium,
+                color = accent
             )
-            Spacer(Modifier.width(8.dp))
+        }
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(onClick = onDismiss)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center
+        ) {
             Text(
-                text = "重新登录一次即可恢复课表/电费/校园卡",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f),
-                modifier = Modifier.weight(1f)
+                text = "×",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
             )
-            TextButton(
-                onClick = onRelogin,
-                contentPadding = PaddingValues(horizontal = 8.dp)
-            ) {
-                Text(
-                    text = "重新登录",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onErrorContainer
-                )
-            }
-            androidx.compose.foundation.layout.Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clickable(onClick = onDismiss),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "×",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.7f)
-                )
-            }
         }
     }
 }
@@ -1013,61 +1065,48 @@ private fun CampusNetworkBanner(
     onOpenPortal: () -> Unit,
     onRetry: () -> Unit
 ) {
-    val container = if (vpnAuthenticated) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+    val accent = if (vpnAuthenticated) {
+        MaterialTheme.colorScheme.primary
     } else {
-        MaterialTheme.colorScheme.secondaryContainer
+        MaterialTheme.colorScheme.error
     }
-    val content = if (vpnAuthenticated) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
-        MaterialTheme.colorScheme.onSecondaryContainer
-    }
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = container
-    ) {
-        Row(
-            modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+    GlassNotice(tint = accent.copy(alpha = 0.14f)) {
+        Text(
+            text = if (vpnAuthenticated) "代理未就绪" else "未连接校园网",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = when {
+                vpnAuthenticated && proxyReady -> "教务走 WebVPN 代理"
+                vpnAuthenticated -> "打开门户进入教务即可同步"
+                else -> "内网服务不可用"
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+            maxLines = 1
+        )
+        TextButton(
+            onClick = onRetry,
+            contentPadding = PaddingValues(horizontal = 6.dp)
         ) {
             Text(
-                text = if (vpnAuthenticated) "零信任已认证" else "未连接校园网",
-                style = MaterialTheme.typography.labelLarge,
-                color = content
+                text = "重试",
+                style = MaterialTheme.typography.labelMedium,
+                color = accent
             )
-            Spacer(Modifier.width(8.dp))
+        }
+        TextButton(
+            onClick = if (vpnAuthenticated) onOpenPortal else onVpnLogin,
+            contentPadding = PaddingValues(horizontal = 6.dp)
+        ) {
             Text(
-                text = when {
-                    vpnAuthenticated && proxyReady -> "教务走 WebVPN 代理"
-                    vpnAuthenticated -> "打开门户进入教务即可同步"
-                    else -> "内网服务不可用"
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = content.copy(alpha = 0.75f),
-                modifier = Modifier.weight(1f),
-                maxLines = 1
+                text = if (vpnAuthenticated) "零信任门户" else "零信任登录",
+                style = MaterialTheme.typography.labelMedium,
+                color = accent
             )
-            TextButton(
-                onClick = onRetry,
-                contentPadding = PaddingValues(horizontal = 6.dp)
-            ) {
-                Text(
-                    text = "重试",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = content
-                )
-            }
-            TextButton(
-                onClick = if (vpnAuthenticated) onOpenPortal else onVpnLogin,
-                contentPadding = PaddingValues(horizontal = 6.dp)
-            ) {
-                Text(
-                    text = if (vpnAuthenticated) "零信任门户" else "零信任登录",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = content
-                )
-            }
         }
     }
 }
