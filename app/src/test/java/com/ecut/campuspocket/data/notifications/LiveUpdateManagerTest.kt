@@ -201,4 +201,122 @@ class LiveUpdateManagerTest {
     fun exposesCourseGroupForZombieNotificationCleanup() {
         assertEquals("campus_course", LiveUpdateManager.GROUP_COURSE_LIVE)
     }
+
+    @Test
+    fun keepsFiveMinuteStepWhenCourseStartsMoreThanOneStepAway() {
+        val now = 1_700_000_000_000L
+        val start = now + 20 * 60_000L
+        val end = start + 45 * 60_000L
+
+        // 课前还剩 20 分钟：常规 5 分钟步进早于开课边界，取 5 分钟
+        val triggerAt = requireNotNull(
+            LiveUpdateManager.computeNextProgressTickTriggerAt(
+                startMillis = start,
+                endMillis = end,
+                nowMillis = now
+            )
+        )
+
+        assertEquals(now + LiveUpdateManager.PROGRESS_STEP_MS, triggerAt)
+        assertEquals(now + 5 * 60_000L, triggerAt)
+    }
+
+    @Test
+    fun snapsToStartBoundaryWhenCourseStartsWithinOneStep() {
+        val now = 1_700_000_000_000L
+        val start = now + 2 * 60_000L
+        val end = start + 45 * 60_000L
+
+        // 课前不足 5 分钟：应命中开课准点边界 startMillis + 1s，而不是拖到 5 分钟后
+        val triggerAt = requireNotNull(
+            LiveUpdateManager.computeNextProgressTickTriggerAt(
+                startMillis = start,
+                endMillis = end,
+                nowMillis = now
+            )
+        )
+
+        assertEquals(start + 1_000L, triggerAt)
+        assertTrue(triggerAt < now + LiveUpdateManager.PROGRESS_STEP_MS)
+    }
+
+    @Test
+    fun keepsFiveMinuteStepWhileInClass() {
+        val now = 1_700_000_000_000L
+        val start = now - 10 * 60_000L
+        val end = now + 35 * 60_000L
+
+        // 上课中且距下课 35 分钟：常规 5 分钟步进更早，保证进度条持续推进
+        val triggerAt = requireNotNull(
+            LiveUpdateManager.computeNextProgressTickTriggerAt(
+                startMillis = start,
+                endMillis = end,
+                nowMillis = now
+            )
+        )
+
+        assertEquals(now + LiveUpdateManager.PROGRESS_STEP_MS, triggerAt)
+    }
+
+    @Test
+    fun snapsToEndBoundaryWhenClassEndsWithinOneStep() {
+        val now = 1_700_000_000_000L
+        val start = now - 44 * 60_000L
+        val end = now + 3 * 60_000L
+
+        // 上课中不足 5 分钟即下课：应命中下课准点边界 endMillis + 1s 以准点撤下通知
+        val triggerAt = requireNotNull(
+            LiveUpdateManager.computeNextProgressTickTriggerAt(
+                startMillis = start,
+                endMillis = end,
+                nowMillis = now
+            )
+        )
+
+        assertEquals(end + 1_000L, triggerAt)
+        assertTrue(triggerAt < now + LiveUpdateManager.PROGRESS_STEP_MS)
+    }
+
+    @Test
+    fun returnsNullAfterCourseAlreadyEnded() {
+        val now = 1_700_000_000_000L
+        val start = now - 60 * 60_000L
+        val end = now - 15 * 60_000L
+
+        // 已下课：不再预约任何后续跳，交由接收器收尾撤下通知
+        assertNull(
+            LiveUpdateManager.computeNextProgressTickTriggerAt(
+                startMillis = start,
+                endMillis = end,
+                nowMillis = now
+            )
+        )
+    }
+
+    @Test
+    fun honoursCustomStepForTickComputation() {
+        val now = 1_700_000_000_000L
+        val start = now + 10 * 60_000L
+        val end = start + 45 * 60_000L
+
+        // 自定义 1 分钟步进应被采纳，且默认步长常量本身保持 5 分钟
+        assertEquals(5 * 60_000L, LiveUpdateManager.PROGRESS_STEP_MS)
+        assertEquals(
+            now + 60_000L,
+            requireNotNull(
+                LiveUpdateManager.computeNextProgressTickTriggerAt(
+                    startMillis = start,
+                    endMillis = end,
+                    nowMillis = now,
+                    stepMs = 60_000L
+                )
+            )
+        )
+    }
+
+    @Test
+    fun usesStablePendingIntentRequestCodeForTickAlarm() {
+        // 固定 requestCode 确保同一时刻只存在一条实况进度闹钟，避免多条胶囊互相打架
+        assertEquals(20260706, LiveUpdateManager.TICK_REQUEST_CODE)
+    }
 }

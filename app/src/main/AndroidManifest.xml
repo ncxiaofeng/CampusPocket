@@ -61,6 +61,15 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="floating_course_watch_overlay" />
         </service>
+
+        <!--
+            实况通知进度条推进的轻量内部接收器：由 AlarmManager.setAndAllowWhileIdle 每 5 分钟
+            及开课 / 下课边界拉起，重建通知以推进 ProgressStyle 静态进度条并在下课时准点撤下。
+            刻意不声明任何 intent-filter：仅接受本应用显式广播，exported=false，无需特殊权限。
+        -->
+        <receiver
+            android:name=".data.notifications.LiveUpdateTickReceiver"
+            android:exported="false" />
     </application>
 
 </manifest>

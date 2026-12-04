@@ -1,5 +1,6 @@
 package com.ecut.campuspocket.data.notifications
 
+import android.app.AlarmManager
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -36,6 +37,19 @@ object LiveUpdateManager {
 
     /** 课程实况通知分组，用于进程重启后按分组兜底清理僵尸胶囊。 */
     const val GROUP_COURSE_LIVE = "campus_course"
+
+    /**
+     * 进度条推进步长（5 分钟）。
+     *
+     * [NotificationCompat.ProgressStyle] 的百分比是构建通知时写死的静态值，系统只会自走 Chronometer
+     * 倒计时、不会自行推进进度条；退后台后 `WorkManager` 被系统节流，静态进度条就会「冻住」。
+     * 因此用免权限的 [AlarmManager.setAndAllowWhileIdle] 每 5 分钟重建一次通知，并在开课 / 下课
+     * 边界各补一跳，既让进度条按 5 分钟粒度推进，又能准点撤下通知。
+     */
+    internal const val PROGRESS_STEP_MS = 5 * 60_000L
+
+    /** 实况进度跳闹钟的固定 `PendingIntent` requestCode（单个课程倒计时同时只存在一条实况）。 */
+    internal const val TICK_REQUEST_CODE = 20260706
 
     private const val COLOR_TEAL = 0xFF0F766E.toInt()
 
@@ -124,14 +138,21 @@ object LiveUpdateManager {
         val builder = buildNotification(context, spec, nowMillis)
         val postedPromoted = Build.VERSION.SDK_INT >= 36 && canPostPromotedNotifications(context)
 
+        var posted = false
         runCatching {
             NotificationManagerCompat.from(context).notify(spec.notificationId, builder.build())
             lastPostedAtMs[spec.notificationId] = nowMillis
             lastPostedPhase[spec.notificationId] = spec.phase
             activeNotificationId = spec.notificationId
             _liveNotificationActive.value = true
+            posted = true
         }.onFailure { err ->
             Log.w(TAG, "Failed to post live update notification", err)
+        }
+
+        // 通知真正发出后才链式预约下一跳进度推进，避免失败时留下空转闹钟
+        if (posted) {
+            scheduleNextProgressTick(context.applicationContext, request, nowMillis)
         }
 
         return if (postedPromoted) PostOutcome.POSTED_PROMOTED else PostOutcome.POSTED_FALLBACK
@@ -149,6 +170,8 @@ object LiveUpdateManager {
             _liveNotificationActive.value = false
         }
         NotificationManagerCompat.from(context).cancel(id)
+        // 手动关闭该课程实况后必须同步撤掉预约，避免悬空闹钟把通知又推回来
+        cancelScheduledTick(context.applicationContext)
     }
 
     /**
@@ -159,6 +182,9 @@ object LiveUpdateManager {
      * 内存态丢失，也不会残留无人回收的僵尸胶囊。
      */
     fun cancelActiveCourseCountdown(context: Context) {
+        // 先撤预约，防止取消过程中闹钟回调又把通知重新发出来
+        cancelScheduledTick(context.applicationContext)
+
         val id = activeNotificationId
         if (id != null) {
             NotificationManagerCompat.from(context).cancel(id)
@@ -183,6 +209,126 @@ object LiveUpdateManager {
         }
 
         _liveNotificationActive.value = false
+    }
+
+    /**
+     * 计算下一次进度推进闹钟的触发时刻；返回 `null` 表示无需（或不应）再预约。
+     *
+     * 规则：
+     * - 取下一阶段边界：课前为 [startMillis]（开课准点切换），上课中为 [endMillis]（下课准点撤下）；
+     * - 边界已经到达 / 越过时返回 `null`，交由调用方直接收尾；
+     * - 否则在「常规 5 分钟步进」与「下一阶段边界后 1 秒」之间取更早者，
+     *   保证开课、下课两个时间点都能准点触发一次刷新，而不是被 5 分钟步进拖到边界之后。
+     */
+    internal fun computeNextProgressTickTriggerAt(
+        startMillis: Long,
+        endMillis: Long,
+        nowMillis: Long,
+        stepMs: Long = PROGRESS_STEP_MS
+    ): Long? {
+        val nextBoundary = if (nowMillis < startMillis) startMillis else endMillis
+        if (nextBoundary <= nowMillis) return null
+        // +1_000L：略过边界本身，确保边界时刻拿到的已是切换后的新阶段
+        return minOf(nowMillis + stepMs, nextBoundary + 1_000L)
+    }
+
+    /**
+     * 预约下一跳进度推进（免权限、免前台服务、免 `SCHEDULE_EXACT_ALARM`）。
+     *
+     * 使用 [AlarmManager.setAndAllowWhileIdle] 而非精确闹钟接口：精度足以支撑 5 分钟粒度的进度条推进，
+     * 且在 Doze 下仍会唤醒一次，无需任何特殊权限。
+     */
+    internal fun scheduleNextProgressTick(
+        context: Context,
+        request: CourseLiveUpdateRequest,
+        nowMillis: Long
+    ) {
+        val triggerAt = computeNextProgressTickTriggerAt(
+            startMillis = request.startMillis,
+            endMillis = request.endMillis,
+            nowMillis = nowMillis
+        )
+        if (triggerAt == null) {
+            cancelScheduledTick(context)
+            return
+        }
+
+        runCatching {
+            val alarmManager = context.getSystemService(AlarmManager::class.java)
+            if (alarmManager == null) {
+                Log.w(TAG, "AlarmManager unavailable, skip live update progress tick")
+                return@runCatching
+            }
+            val pendingIntent = buildTickPendingIntent(
+                context,
+                PendingIntent.FLAG_UPDATE_CURRENT,
+                request
+            ) ?: return@runCatching
+            alarmManager.setAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,
+                triggerAt,
+                pendingIntent
+            )
+        }.onFailure { err ->
+            // 部分厂商 ROM 会在后台限制闹钟；预约失败只降级为「进度条停在上一次快照」，不影响倒计时
+            Log.w(TAG, "Failed to schedule live update progress tick", err)
+        }
+    }
+
+    /** 撤掉尚未触发的进度推进闹钟，确保手动关闭或课程结束后不留悬空闹钟。 */
+    internal fun cancelScheduledTick(context: Context) {
+        runCatching {
+            val alarmManager = context.getSystemService(AlarmManager::class.java)
+            if (alarmManager == null) {
+                Log.w(TAG, "AlarmManager unavailable, skip cancel live update progress tick")
+                return@runCatching
+            }
+            val existing = buildTickPendingIntent(context, PendingIntent.FLAG_NO_CREATE)
+                ?: return@runCatching
+            alarmManager.cancel(existing)
+            existing.cancel()
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to cancel live update progress tick", err)
+        }
+    }
+
+    /**
+     * 构建进度推进闹钟的 [PendingIntent]。
+     *
+     * 固定 [TICK_REQUEST_CODE] 保证同一时刻只有一条课程实况的闹钟存在；
+     * 显式 `setPackage` 让 Android 12+ 的隐式广播限制下仍能精确投递到本应用的接收器。
+     * 课程快照通过 extras 随 `PendingIntent` 一起携带，接收器冷启动时无需再查数据库。
+     * 传 `null` 的 [request] 搭配 [PendingIntent.FLAG_NO_CREATE] 即为纯取消场景：
+     * 此时若不存在已注册的 `PendingIntent` 会返回 `null`。
+     *
+     * 注意：`PendingIntent` 的身份匹配不包含 extras，因此取消用的 intent 只保留
+     * action + component 即可命中同一个 `PendingIntent`。
+     */
+    private fun buildTickPendingIntent(
+        context: Context,
+        flags: Int,
+        request: CourseLiveUpdateRequest? = null
+    ): PendingIntent? {
+        val intent = Intent(context, LiveUpdateTickReceiver::class.java).apply {
+            action = LiveUpdateTickReceiver.ACTION_PROGRESS_TICK
+            setPackage(context.packageName)
+            if (request != null) {
+                putExtra(LiveUpdateTickReceiver.EXTRA_UNIQUE_KEY, request.uniqueKey)
+                putExtra(LiveUpdateTickReceiver.EXTRA_COURSE_NAME, request.courseName)
+                putExtra(LiveUpdateTickReceiver.EXTRA_ROOM, request.room)
+                putExtra(LiveUpdateTickReceiver.EXTRA_START_CLOCK, request.startClock)
+                putExtra(LiveUpdateTickReceiver.EXTRA_END_CLOCK, request.endClock)
+                putExtra(LiveUpdateTickReceiver.EXTRA_START_MILLIS, request.startMillis)
+                putExtra(LiveUpdateTickReceiver.EXTRA_END_MILLIS, request.endMillis)
+                putExtra(LiveUpdateTickReceiver.EXTRA_LEAD_MINUTES, request.leadMinutes)
+            }
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            TICK_REQUEST_CODE,
+            intent,
+            flags or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     /**

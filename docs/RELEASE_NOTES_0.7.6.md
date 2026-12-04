@@ -18,6 +18,7 @@
 - **恢复胶囊原生 Chronometer 跳秒**：改由系统原生计时器接管倒计时（`setUsesChronometer` + `setChronometerCountDown`），秒级自动跳动；仅在最后 1 分钟等临场时刻才写入短态文案，兼顾信息量与流畅度。
 - **优化 `ScheduleViewModel` 生命周期订阅**：不再在 ViewModel 内部常驻 `collect`，避免 `SharingStarted.WhileSubscribed` 被永久订阅架空、导致分钟级时钟在后台无限唤醒；改由今日页在状态变化时按需驱动同步，后台零唤醒。
 - **补齐僵尸通知清理**：实况开关任一关闭时立即撤下状态栏胶囊；课程结束、当天无课或进程被系统回收重启后，除内存 ID 外还会按通知分组兜底扫描并清理仍存活的 ongoing 残留胶囊，不再出现无人回收的僵尸通知。
+- **修复退后台后进度条停滞**：`ProgressStyle` 的百分比是一次性静态快照，系统只让原生 `Chronometer` 自己跳秒、不会替我们推进进度，退后台后 `WorkManager` 又被节流，于是出现「秒数在跳、进度条冻住」。新增免权限的 `AlarmManager.setAndAllowWhileIdle` 轻量闹钟（不申请 `SCHEDULE_EXACT_ALARM`、不使用前台服务），每 5 分钟并额外在开课 / 下课两个边界各推进一跳，按 intent 中携带的课程快照重建通知推进进度，下课边界准点自动撤下通知；手动关闭实况、任一开关关闭或课程结束时都会同步取消预约，不留悬空闹钟。
 
 ## iOS 灵动岛与智慧树稳定性加固
 
