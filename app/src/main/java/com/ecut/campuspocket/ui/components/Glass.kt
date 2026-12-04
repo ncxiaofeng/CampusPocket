@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -17,6 +18,9 @@ import androidx.compose.ui.unit.dp
 import com.ecut.campuspocket.ui.theme.GlowBlue
 import com.ecut.campuspocket.ui.theme.GlowTeal
 import com.ecut.campuspocket.ui.theme.GlowViolet
+
+/** 锐利菲涅耳高光描边宽度：统一 0.75dp，画在模糊 / 着色层之外保持锐利。 */
+internal val FresnelBorderWidth = 0.75.dp
 
 /** 当前是否为深色玻璃主题。 */
 @Composable
@@ -37,30 +41,34 @@ fun GlassBackdrop(modifier: Modifier = Modifier) {
 @Composable
 fun glassBodyBrush(tinted: Boolean = false): Brush {
     val dark = isGlassDark()
-    return if (dark) {
-        Brush.linearGradient(
-            listOf(
-                Color(0xFF21373C).copy(alpha = 0.46f),
-                Color(0xFF132227).copy(alpha = 0.28f),
-                Color(0xFF192B33).copy(alpha = 0.36f)
+    // MaterialTheme 读取必须发生在 remember 计算块之外。
+    val primary = MaterialTheme.colorScheme.primary
+    return remember(dark, tinted, primary) {
+        if (dark) {
+            Brush.linearGradient(
+                listOf(
+                    Color(0xFF21373C).copy(alpha = 0.46f),
+                    Color(0xFF132227).copy(alpha = 0.28f),
+                    Color(0xFF192B33).copy(alpha = 0.36f)
+                )
             )
-        )
-    } else if (tinted) {
-        Brush.linearGradient(
-            listOf(
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
-                Color.White.copy(alpha = 0.22f),
-                Color(0xFFEAF7FF).copy(alpha = 0.34f)
+        } else if (tinted) {
+            Brush.linearGradient(
+                listOf(
+                    primary.copy(alpha = 0.10f),
+                    Color.White.copy(alpha = 0.22f),
+                    Color(0xFFEAF7FF).copy(alpha = 0.34f)
+                )
             )
-        )
-    } else {
-        Brush.linearGradient(
-            listOf(
-                Color.White.copy(alpha = 0.42f),
-                Color(0xFFF3FAFF).copy(alpha = 0.22f),
-                Color.White.copy(alpha = 0.34f)
+        } else {
+            Brush.linearGradient(
+                listOf(
+                    Color.White.copy(alpha = 0.42f),
+                    Color(0xFFF3FAFF).copy(alpha = 0.22f),
+                    Color.White.copy(alpha = 0.34f)
+                )
             )
-        )
+        }
     }
 }
 
@@ -70,34 +78,36 @@ fun glassBodyBrush(tinted: Boolean = false): Brush {
 @Composable
 fun glassBorderBrush(): Brush {
     val dark = isGlassDark()
-    return if (dark) {
-        Brush.linearGradient(
-            listOf(
-                // 左上镜面漫反射高光
-                Color.White.copy(alpha = 0.52f),
-                Color.White.copy(alpha = 0.16f),
-                // 中段内圈折射轮廓
-                GlowTeal.copy(alpha = 0.32f),
-                GlowBlue.copy(alpha = 0.30f),
-                // 右下极细色散高光边
-                GlowViolet.copy(alpha = 0.18f),
-                Color.White.copy(alpha = 0.28f)
+    return remember(dark) {
+        if (dark) {
+            Brush.linearGradient(
+                listOf(
+                    // 左上镜面漫反射高光
+                    Color.White.copy(alpha = 0.52f),
+                    Color.White.copy(alpha = 0.16f),
+                    // 中段内圈折射轮廓
+                    GlowTeal.copy(alpha = 0.32f),
+                    GlowBlue.copy(alpha = 0.30f),
+                    // 右下极细色散高光边
+                    GlowViolet.copy(alpha = 0.18f),
+                    Color.White.copy(alpha = 0.28f)
+                )
             )
-        )
-    } else {
-        Brush.linearGradient(
-            listOf(
-                // 左上镜面漫反射高光
-                Color.White.copy(alpha = 0.98f),
-                Color.White.copy(alpha = 0.52f),
-                // 中段内圈折射轮廓
-                GlowTeal.copy(alpha = 0.30f),
-                GlowViolet.copy(alpha = 0.28f),
-                // 右下极细色散高光边
-                GlowBlue.copy(alpha = 0.14f),
-                Color.White.copy(alpha = 0.80f)
+        } else {
+            Brush.linearGradient(
+                listOf(
+                    // 左上镜面漫反射高光
+                    Color.White.copy(alpha = 0.98f),
+                    Color.White.copy(alpha = 0.52f),
+                    // 中段内圈折射轮廓
+                    GlowTeal.copy(alpha = 0.30f),
+                    GlowViolet.copy(alpha = 0.28f),
+                    // 右下极细色散高光边
+                    GlowBlue.copy(alpha = 0.14f),
+                    Color.White.copy(alpha = 0.80f)
+                )
             )
-        )
+        }
     }
 }
 
@@ -110,17 +120,37 @@ fun glassBorderBrush(): Brush {
 @Composable
 fun GlassOverlay(modifier: Modifier = Modifier) {
     val dark = isGlassDark()
+    // 尺寸无关的渐变统一缓存，避免每帧 Draw 阶段重新分配 Brush。
+    val topSheen = remember(dark) {
+        Brush.verticalGradient(
+            0f to Color.White.copy(alpha = if (dark) 0.14f else 0.36f),
+            0.28f to Color.White.copy(alpha = if (dark) 0.04f else 0.10f),
+            0.55f to Color.Transparent,
+            1f to Color.Transparent
+        )
+    }
+    val innerRim = remember(dark) {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = if (dark) 0.22f else 0.68f),
+                Color.Transparent,
+                Color.White.copy(alpha = if (dark) 0.10f else 0.30f)
+            )
+        )
+    }
+    val dispersionRim = remember(dark) {
+        Brush.linearGradient(
+            colors = listOf(
+                GlowTeal.copy(alpha = if (dark) 0.16f else 0.24f),
+                Color.Transparent,
+                GlowViolet.copy(alpha = if (dark) 0.12f else 0.18f)
+            )
+        )
+    }
     Canvas(modifier = modifier) {
         val cornerPx = 25.dp.toPx()
         // 1. 顶部液态玻璃漫反射高光渐变
-        drawRect(
-            brush = Brush.verticalGradient(
-                0f to Color.White.copy(alpha = if (dark) 0.14f else 0.36f),
-                0.28f to Color.White.copy(alpha = if (dark) 0.04f else 0.10f),
-                0.55f to Color.Transparent,
-                1f to Color.Transparent
-            )
-        )
+        drawRect(brush = topSheen)
         // 2. 左上角柔和曲面光斑（模拟凸面玻璃折射）
         drawCircle(
             brush = Brush.radialGradient(
@@ -141,13 +171,7 @@ fun GlassOverlay(modifier: Modifier = Modifier) {
             (size.height - inset * 2f).coerceAtLeast(1f)
         )
         drawRoundRect(
-            brush = Brush.verticalGradient(
-                colors = listOf(
-                    Color.White.copy(alpha = if (dark) 0.22f else 0.68f),
-                    Color.Transparent,
-                    Color.White.copy(alpha = if (dark) 0.10f else 0.30f)
-                )
-            ),
+            brush = innerRim,
             topLeft = Offset(inset, inset),
             size = innerSize,
             cornerRadius = CornerRadius(cornerPx, cornerPx),
@@ -155,13 +179,7 @@ fun GlassOverlay(modifier: Modifier = Modifier) {
         )
         // 3b. 内圈更细的色散轮廓：青→紫的极淡过渡，模拟玻璃边缘的光谱分离
         drawRoundRect(
-            brush = Brush.linearGradient(
-                colors = listOf(
-                    GlowTeal.copy(alpha = if (dark) 0.16f else 0.24f),
-                    Color.Transparent,
-                    GlowViolet.copy(alpha = if (dark) 0.12f else 0.18f)
-                )
-            ),
+            brush = dispersionRim,
             topLeft = Offset(inset + 1.dp.toPx(), inset + 1.dp.toPx()),
             size = Size(
                 (innerSize.width - 2.dp.toPx()).coerceAtLeast(1f),
@@ -202,15 +220,17 @@ fun glassShadowColor(): Color = if (isGlassDark()) {
 fun glassPillBrush(selected: Boolean): Brush {
     val dark = isGlassDark()
     val primary = MaterialTheme.colorScheme.primary
-    return when {
-        selected -> Brush.horizontalGradient(
-            listOf(primary.copy(alpha = 0.90f), primary.copy(alpha = 0.74f))
-        )
-        dark -> Brush.horizontalGradient(
-            listOf(Color.White.copy(alpha = 0.10f), Color.White.copy(alpha = 0.04f))
-        )
-        else -> Brush.horizontalGradient(
-            listOf(Color.White.copy(alpha = 0.62f), Color.White.copy(alpha = 0.34f))
-        )
+    return remember(dark, selected, primary) {
+        when {
+            selected -> Brush.horizontalGradient(
+                listOf(primary.copy(alpha = 0.90f), primary.copy(alpha = 0.74f))
+            )
+            dark -> Brush.horizontalGradient(
+                listOf(Color.White.copy(alpha = 0.10f), Color.White.copy(alpha = 0.04f))
+            )
+            else -> Brush.horizontalGradient(
+                listOf(Color.White.copy(alpha = 0.62f), Color.White.copy(alpha = 0.34f))
+            )
+        }
     }
 }

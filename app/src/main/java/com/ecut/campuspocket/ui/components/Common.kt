@@ -1,6 +1,5 @@
 package com.ecut.campuspocket.ui.components
 
-import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -54,7 +53,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -70,12 +68,18 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ecut.campuspocket.ui.LocalHazeState
+import dev.chrisbanes.haze.hazeEffect
 
 /**
- * 全局液态玻璃卡片：半透明渐变底、高光描边、柔和投影。
+ * 全局液态玻璃卡片：真背景模糊 + 极薄光学着色 + 锐利菲涅耳描边 + 柔和环境投影。
  *
  * containerColor 传入默认 surface 时使用玻璃质感；
  * 业务传了自定义色（提醒卡 / 品牌卡）时保留该色调并叠加透明度。
+ *
+ * 背景模糊走 haze 真采样：读取根部 [LocalHazeState]，有 source 时用 `.hazeEffect` 模糊真实背景；
+ * 拿不到 HazeState（如弹窗 / 独立预览）时优雅回退到半透明渐变玻璃。
+ * 注意：绝不再对自身 `backgroundLayer` 套 `Modifier.blur` 的假模糊写法（会把前景文字一起抹糊）。
  */
 @Composable
 fun AppCard(
@@ -89,7 +93,7 @@ fun AppCard(
     val dark = isGlassDark()
     val usesDefault = containerColor == MaterialTheme.colorScheme.surface
     val tint = if (usesDefault) Color.Transparent else containerColor
-    val border = BorderStroke(1.dp, glassBorderBrush())
+    val border = BorderStroke(FresnelBorderWidth, glassBorderBrush())
     val colors = CardDefaults.cardColors(containerColor = Color.Transparent)
     val elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     val shadowed = modifier.shadow(
@@ -99,10 +103,10 @@ fun AppCard(
         ambientColor = glassShadowColor(),
         spotColor = glassShadowColor()
     )
+    val hazeState = LocalHazeState.current
     val inner: @Composable () -> Unit = {
         Box(Modifier.fillMaxWidth()) {
-            // 背景层：仅对色块 / 光晕层做毛玻璃处理，前景 content() 绝不套 blur。
-            // Android 12+ 使用真实高斯模糊增强通透感；11 及以下平滑回退至渐变毛玻璃。
+            // 背景层：真背景模糊由 haze 直接采样页面内容，前景 content() 绝不套 blur。
             val backgroundLayer: @Composable () -> Unit = {
                 Box(
                     Modifier
@@ -113,12 +117,15 @@ fun AppCard(
                     GlassOverlay(Modifier.matchParentSize())
                 }
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (hazeState != null) {
                 Box(
                     Modifier
                         .matchParentSize()
                         .clip(shape)
-                        .blur(16.dp)
+                        .hazeEffect(state = hazeState) {
+                            // 约 14dp 真背景模糊，直接采样页面真实内容。
+                            blurRadius = 14.dp
+                        }
                 ) {
                     backgroundLayer()
                 }
@@ -127,6 +134,7 @@ fun AppCard(
                     backgroundLayer()
                 }
             }
+            // 锐利菲涅耳描边由外层 Card 的 BorderStroke 提供（在模糊/着色层之外，不被模糊）。
             Box(Modifier.padding(contentPadding)) { content() }
         }
     }

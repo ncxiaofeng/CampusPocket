@@ -488,7 +488,16 @@ class NavTabItem {
   const NavTabItem(this.label, this.icon, this.activeIcon);
 }
 
-/// 悬浮液态玻璃四栏底栏（中央内嵌绿色加号按钮，与 Android v0.5.2+ 保持一致）。
+/// 分离式双玻璃岛底栏（左侧 4 Tab 液态玻璃主胶囊 + 右侧独立圆形玻璃 `+` 岛）。
+///
+/// 光学层级（自下而上）：
+/// 1. 同源 [BackdropFilter]（sigma 22）真背景模糊；
+/// 2. 极薄渐变着色（浅色 `White 0.24 → 0.14`，深色 `#101820 0.34 → 0.22`）；
+/// 3. 0.85px 锐利菲涅耳描边（画在模糊层之外，不被模糊）；
+/// 4. 选中项内置 [AnimatedPositioned] 液态透镜滑块。
+///
+/// 构造函数参数（`items` / `currentIndex` / `onTabSelected` / `onAddPressed`）
+/// 与静态常量 [barHeight] / [contentBottomInset] 保持向后兼容。
 class LiquidGlassBottomBar extends StatelessWidget {
   final List<NavTabItem> items;
   final int currentIndex;
@@ -503,89 +512,203 @@ class LiquidGlassBottomBar extends StatelessWidget {
     required this.onAddPressed,
   });
 
-  static const double barHeight = 70;
-  static const double contentBottomInset = 104;
+  /// 玻璃岛高度（左侧主胶囊与右侧圆球同高语境下取主胶囊高度）。
+  static const double barHeight = 60;
+
+  /// 页面滚动内容需要预留的底部空间。
+  static const double contentBottomInset = 96;
+
+  /// 右侧独立圆形 `+` 岛直径。
+  static const double addIslandSize = 58;
+
+  /// 两座玻璃岛之间的间距。
+  static const double islandGap = 10;
+
+  /// 主胶囊圆角（= barHeight / 2，标准液态玻璃胶囊）。
+  static const double barRadius = barHeight / 2;
+
+  /// 菲涅耳描边宽度。
+  static const double fresnelWidth = 0.85;
 
   @override
   Widget build(BuildContext context) {
     final isDark = GlassColors.isDark(context);
-    final radius = BorderRadius.circular(36);
+    final radius = BorderRadius.circular(barRadius);
 
     return SafeArea(
       top: false,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-        child: Container(
+        child: SizedBox(
           height: barHeight,
-          decoration: BoxDecoration(
-            borderRadius: radius,
-            boxShadow: [
-              BoxShadow(
-                color: (isDark ? Colors.black : GlassColors.blueGlow)
-                    .withValues(alpha: isDark ? 0.35 : 0.22),
-                blurRadius: 28,
-                spreadRadius: -8,
-                offset: const Offset(0, 14),
+          child: Row(
+            children: [
+              // ===== 左侧：4 Tab 液态玻璃主胶囊 =====
+              Expanded(
+                child: _GlassIsland(
+                  radius: radius,
+                  isDark: isDark,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final slotWidth =
+                            constraints.maxWidth / math.max(items.length, 1);
+                        return Stack(
+                          children: [
+                            // 内置液态透镜滑块：随选中项用 AnimatedPositioned 平移。
+                            AnimatedPositioned(
+                              duration: const Duration(milliseconds: 320),
+                              curve: Curves.easeOutCubic,
+                              left: slotWidth * currentIndex,
+                              top: 0,
+                              width: slotWidth,
+                              height: barHeight,
+                              child: _NavLensIndicator(isDark: isDark),
+                            ),
+                            Row(
+                              children: [
+                                for (var i = 0; i < items.length; i++)
+                                  SizedBox(
+                                    width: slotWidth,
+                                    height: barHeight,
+                                    child: _NavTabButton(
+                                      item: items[i],
+                                      selected: currentIndex == i,
+                                      onTap: () => onTabSelected(i),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                ),
               ),
-              BoxShadow(
-                color: (isDark ? Colors.black : GlassColors.purpleGlow)
-                    .withValues(alpha: isDark ? 0.24 : 0.18),
-                blurRadius: 22,
-                spreadRadius: -8,
-                offset: const Offset(0, 6),
-              ),
+              const SizedBox(width: islandGap),
+              // ===== 右侧：独立圆形液态玻璃 `+` 岛 =====
+              _GlassAddIsland(isDark: isDark, onTap: onAddPressed),
             ],
           ),
-          child: ClipRRect(
-            borderRadius: radius,
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 26, sigmaY: 26),
-              child: Container(
-                decoration: BoxDecoration(
-                  borderRadius: radius,
-                  border: Border.all(
-                    color: isDark
-                        ? Colors.white.withValues(alpha: 0.16)
-                        : Colors.white.withValues(alpha: 0.72),
-                    width: 1,
-                  ),
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: isDark
-                        ? [
-                            const Color(0xFF1E293B).withValues(alpha: 0.72),
-                            const Color(0xFF0F172A).withValues(alpha: 0.86),
-                          ]
-                        : [
-                            Colors.white.withValues(alpha: 0.56),
-                            Colors.white.withValues(alpha: 0.84),
-                          ],
-                  ),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  child: Row(
-                    children: [
-                      for (var i = 0; i < items.length; i++) ...[
-                        if (i == 2)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 6),
-                            child: _CenterAddButton(onTap: onAddPressed),
-                          ),
-                        Expanded(
-                          child: _NavTabButton(
-                            item: items[i],
-                            selected: currentIndex == i,
-                            onTap: () => onTabSelected(i),
-                          ),
-                        ),
-                      ],
-                    ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 单座液态玻璃岛：真背景模糊 + 极薄着色 + 锐利菲涅耳描边 + 柔和环境阴影。
+class _GlassIsland extends StatelessWidget {
+  final BorderRadius radius;
+  final bool isDark;
+  final Widget child;
+
+  const _GlassIsland({
+    required this.radius,
+    required this.isDark,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        // 柔和环境阴影（低 alpha），放弃厚重彩色投影。
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.12 : 0.10),
+            blurRadius: 18,
+            spreadRadius: -6,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: radius,
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+          child: Stack(
+            children: [
+              // 极薄光学着色：只做轻微调色，让真实采样透出来。
+              Positioned.fill(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: radius,
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: isDark
+                          ? [
+                              const Color(0xFF101820).withValues(alpha: 0.34),
+                              const Color(0xFF101820).withValues(alpha: 0.22),
+                            ]
+                          : [
+                              Colors.white.withValues(alpha: 0.24),
+                              Colors.white.withValues(alpha: 0.14),
+                            ],
+                    ),
                   ),
                 ),
               ),
-            ),
+              // 0.85px 锐利菲涅耳描边：叠在着色层之上，不被模糊。
+              Positioned.fill(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: radius,
+                    border: Border.all(
+                      color: isDark
+                          ? Colors.white.withValues(alpha: 0.26)
+                          : Colors.white.withValues(alpha: 0.78),
+                      width: LiquidGlassBottomBar.fresnelWidth,
+                    ),
+                  ),
+                ),
+              ),
+              child,
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 选中项内置的液态玻璃透镜滑块（顶部镜面高光 + 青紫色散描边）。
+class _NavLensIndicator extends StatelessWidget {
+  final bool isDark;
+
+  const _NavLensIndicator({required this.isDark});
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(LiquidGlassBottomBar.barRadius - 8);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 7),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: radius,
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: isDark
+                ? [
+                    Colors.white.withValues(alpha: 0.16),
+                    const Color(0xFF7BE8D2).withValues(alpha: 0.10),
+                    Colors.white.withValues(alpha: 0.06),
+                  ]
+                : [
+                    Colors.white.withValues(alpha: 0.74),
+                    const Color(0xFFE6FAFF).withValues(alpha: 0.46),
+                    Colors.white.withValues(alpha: 0.54),
+                  ],
+          ),
+          border: Border.all(
+            color: isDark
+                ? Colors.white.withValues(alpha: 0.24)
+                : Colors.white.withValues(alpha: 0.88),
+            width: 1,
           ),
         ),
       ),
@@ -606,7 +729,10 @@ class _NavTabButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = selected ? GlassColors.primary : GlassColors.muted(context);
+    final isDark = GlassColors.isDark(context);
+    final color = selected
+        ? (isDark ? GlassColors.primaryLight : GlassColors.primary)
+        : GlassColors.muted(context);
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(22),
@@ -629,38 +755,88 @@ class _NavTabButton extends StatelessWidget {
   }
 }
 
-class _CenterAddButton extends StatelessWidget {
+/// 右侧独立圆形液态玻璃 `+` 岛：同源背景模糊，图标用高对比品牌绿。
+class _GlassAddIsland extends StatelessWidget {
+  final bool isDark;
   final VoidCallback onTap;
 
-  const _CenterAddButton({required this.onTap});
+  const _GlassAddIsland({required this.isDark, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      shape: const CircleBorder(),
-      clipBehavior: Clip.antiAlias,
-      child: Ink(
-        width: 52,
-        height: 52,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          gradient: const LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [GlassColors.primaryLight, GlassColors.primary],
+    const size = LiquidGlassBottomBar.addIslandSize;
+    final iconColor = isDark ? GlassColors.primaryLight : GlassColors.primary;
+
+    return Container(
+      width: size,
+      height: size,
+      decoration: const BoxDecoration(
+        shape: BoxShape.circle,
+        boxShadow: [
+          BoxShadow(
+            color: Color(0x1A000000),
+            blurRadius: 18,
+            spreadRadius: -6,
+            offset: Offset(0, 8),
           ),
-          boxShadow: [
-            BoxShadow(
-              color: GlassColors.primary.withValues(alpha: 0.35),
-              blurRadius: 16,
-              offset: const Offset(0, 6),
-            ),
-          ],
-        ),
-        child: InkWell(
-          onTap: onTap,
-          child: const Icon(Icons.add_rounded, color: Colors.white, size: 28),
+        ],
+      ),
+      child: ClipOval(
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: isDark
+                          ? [
+                              const Color(0xFF101820).withValues(alpha: 0.34),
+                              const Color(0xFF101820).withValues(alpha: 0.22),
+                            ]
+                          : [
+                              Colors.white.withValues(alpha: 0.24),
+                              Colors.white.withValues(alpha: 0.14),
+                            ],
+                    ),
+                  ),
+                ),
+              ),
+              Positioned.fill(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: isDark
+                          ? Colors.white.withValues(alpha: 0.26)
+                          : Colors.white.withValues(alpha: 0.78),
+                      width: LiquidGlassBottomBar.fresnelWidth,
+                    ),
+                  ),
+                ),
+              ),
+              Positioned.fill(
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    customBorder: const CircleBorder(),
+                    onTap: onTap,
+                    child: Center(
+                      child: Icon(
+                        Icons.add_rounded,
+                        color: iconColor,
+                        size: 28,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

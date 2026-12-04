@@ -56,7 +56,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -137,9 +139,21 @@ import com.ecut.campuspocket.ui.screens.SyncScreen
 import com.ecut.campuspocket.ui.screens.TodayScreen
 import com.ecut.campuspocket.ui.screens.UjingLoginWebViewScreen
 import com.ecut.campuspocket.ui.screens.UjingScreen
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/**
+ * 全局 haze 背景采样源。
+ *
+ * [CampusPocketRoot] 会把它挂在页面内容层的 `hazeSource(rootHazeState)` 上，
+ * 再通过 `CompositionLocalProvider` 向下提供；[AppCard] 等子组件读取后
+ * 用 `.hazeEffect(state)` 实现真背景模糊。无 provider 时（预览 / 独立弹窗）为 null，
+ * 组件自动回退半透明渐变玻璃。
+ */
+val LocalHazeState = compositionLocalOf<HazeState?> { null }
 
 private data class TabItem(
     val route: String,
@@ -198,6 +212,8 @@ fun CampusPocketRoot(
     val backdropState = rememberLiquidGlassBackdropState()
     val layoutDirection = LocalLayoutDirection.current
     val showBottomBar = currentRoute != null && currentRoute in topLevelRoutes
+    // 真背景模糊采样源：hazeSource 挂在页面内容层，子组件通过 LocalHazeState 取用。
+    val rootHazeState = remember { HazeState() }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         scope.launch { CampusNetworkStatus.refresh() }
@@ -318,10 +334,19 @@ fun CampusPocketRoot(
                 .fillMaxSize()
                 .liquidGlassBackdropSource(backdropState)
         ) {
-            GlassBackdrop()
+            // hazeSource 只挂在背景层（GlassBackdrop）上；下面的页面内容是它的「兄弟节点」，
+            // 这样 AppCard 的 hazeEffect 才能采到真实背景（hazeEffect 不能嵌在自己的 hazeSource 内部）。
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .hazeSource(rootHazeState)
+            ) {
+                GlassBackdrop()
+            }
             val hasTopBanner = (networkState is CampusNetworkState.OffCampus &&
                 currentRoute != Routes.VPN_LOGIN &&
                 currentRoute != Routes.VPN_PORTAL) || sessionExpired
+            CompositionLocalProvider(LocalHazeState provides rootHazeState) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -783,6 +808,7 @@ fun CampusPocketRoot(
             }
             }
         }
+            }
         }
         }
         if (showQuickActions) {

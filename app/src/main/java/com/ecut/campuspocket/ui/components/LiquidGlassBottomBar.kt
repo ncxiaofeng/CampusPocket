@@ -1,6 +1,10 @@
 package com.ecut.campuspocket.ui.components
 
+import android.graphics.RenderEffect as AndroidRenderEffect
+import android.graphics.RuntimeShader
+import android.graphics.Shader
 import android.os.Build
+import androidx.annotation.RequiresApi
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -9,10 +13,14 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,8 +39,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,12 +59,14 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RenderEffect
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -103,14 +111,24 @@ data class LiquidGlassTabItem(
     val selectedIcon: ImageVector
 )
 
-// 底栏本身的高度。FAB 放在底栏内部，不再单独向外探出。
-private val BarHeight = 72.dp
-private val FabSize = 56.dp
-private val CenterGap = 68.dp
+// ===== 分离式双玻璃岛布局常量 =====
+// 左侧主 Tab 玻璃胶囊：60dp 高、30dp 圆角、占主宽度；
+// 右侧独立圆形玻璃 `+` 岛：58dp 正圆，与胶囊共处同一个 Row，间距 10dp。
+private val BarHeight = 60.dp
+private val BarCorner = 30.dp
+private val AddIslandSize = 58.dp
+private val IslandGap = 10.dp
 private val BarHorizontalMargin = 16.dp
 private val BarBottomGap = 10.dp
-private val BarCorner = 36.dp
 private val RowHorizontalPadding = 6.dp
+private val IslandShadowElevation = 16.dp
+
+/** 深色模式下 `+` 图标使用的高对比品牌浅绿。 */
+private val AddIconGreenDark = Color(0xFF5BE39B)
+
+/** API 33+ 轻量 AGSL 透镜的边缘弧面宽度（px）与折射强度。 */
+private const val LensEdgePx = 14f
+private const val LensRefractStrength = 7.0f
 
 /** 底栏布局占用的高度（不含系统导航栏安全区）。 */
 val LiquidGlassBottomBarHeight: Dp = BarHeight + BarBottomGap
@@ -131,7 +149,6 @@ class LiquidGlassBackdropState internal constructor(
     internal val layer: GraphicsLayer
 ) {
     internal var sourceOrigin by mutableStateOf(Offset.Zero)
-    internal var barOrigin by mutableStateOf(Offset.Zero)
 }
 
 @Composable
@@ -164,13 +181,20 @@ fun Modifier.liquidGlassBackdropSource(state: LiquidGlassBackdropState): Modifie
         }
 
 /**
- * 液态玻璃悬浮底栏（含自由滑动液态玻璃透镜滑块，移除默认深色点击阴影）。
+ * 液态玻璃悬浮底栏 —— 分离式双玻璃岛（左侧 4 Tab 主胶囊 + 右侧独立圆形 `+` 岛）。
+ *
+ * 光学管线（严格按 API 级别分级，防崩防重影）：
+ * - API 33+：背景采样层串联 `BlurEffect(16.dp)` 与轻量 AGSL `RuntimeShader`
+ *   （SDF 圆角矩形边缘弧面折射 + 微弱 RGB 色散 + 边缘菲涅耳提亮）；
+ * - API 31–32：只用 `BlurEffect(18.dp)`；
+ * - API 26–30：跳过未模糊的 `drawLayer`，回退半透明渐变玻璃，彻底消除文字重影。
  *
  * 交互：
  * - 无 Material 灰色 Ripple 阴影；
- * - 触摸按下时立刻浮起液态玻璃滑块，并可左右自由拖动（支持平滑跨越中央 `+` 按钮）；
+ * - 触摸按下时立刻浮起液态玻璃滑块，并可左右自由拖动；
  * - 滑块所到之处实时高亮下方 Tab 图标与文字并伴随细腻触觉反馈；
- * - 松手后弹簧吸附至目标 Tab 并切换页面。
+ * - 松手后弹簧吸附至目标 Tab 并切换页面；
+ * - 右侧 `+` 岛保留 0.92f 弹性缩放点击反馈。
  */
 @Composable
 fun LiquidGlassBottomBar(
@@ -181,13 +205,13 @@ fun LiquidGlassBottomBar(
     modifier: Modifier = Modifier,
     backdrop: LiquidGlassBackdropState? = null
 ) {
-    val shape = RoundedCornerShape(BarCorner)
     val dark = isGlassDark()
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val glassTint = remember(dark) { glassTintBrush(dark) }
-    val borderBrush = remember(dark) { glassEdgeBrush(dark) }
+    // 两座玻璃岛各持一个 RuntimeShader 实例：同一帧内两层的 uniform 互不覆盖。
+    val tabLensShader = rememberLiquidGlassLensShader()
+    val addLensShader = rememberLiquidGlassLensShader()
 
     // 避免 pointerInput 闭包长期捕获冷启动时的旧 selectedIndex（会导致切去别页后点不回首页）。
     val currentSelectedIndex by rememberUpdatedState(selectedIndex)
@@ -199,14 +223,12 @@ fun LiquidGlassBottomBar(
     var sliderInitialized by remember { mutableStateOf(false) }
 
     val padPx = with(density) { RowHorizontalPadding.toPx() }
-    val centerGapPx = with(density) { CenterGap.toPx() }
 
-    val layoutMetrics = remember(barWidthPx, tabs.size, padPx, centerGapPx) {
+    val layoutMetrics = remember(barWidthPx, tabs.size, padPx) {
         computeTabMetrics(
             totalWidth = barWidthPx,
             tabCount = tabs.size,
-            horizontalPadding = padPx,
-            centerGap = centerGapPx
+            horizontalPadding = padPx
         )
     }
 
@@ -257,7 +279,7 @@ fun LiquidGlassBottomBar(
 
     val activeIndex = if (isTouching) hoveredIndex else selectedIndex
 
-    Box(
+    Row(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
@@ -266,26 +288,21 @@ fun LiquidGlassBottomBar(
                 end = BarHorizontalMargin,
                 bottom = BarBottomGap
             )
-            .height(BarHeight)
+            .height(BarHeight),
+        horizontalArrangement = Arrangement.spacedBy(IslandGap),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
+        // ===== 左侧：4 Tab 液态玻璃主胶囊 =====
+        LiquidGlassIsland(
+            shape = RoundedCornerShape(BarCorner),
+            cornerRadius = BarCorner,
+            dark = dark,
+            backdrop = backdrop,
+            lensShader = tabLensShader,
             modifier = Modifier
-                .fillMaxSize()
-                .shadow(
-                    elevation = 22.dp,
-                    shape = shape,
-                    clip = false,
-                    ambientColor = Color(0xFF6FA8FF).copy(alpha = if (dark) 0.18f else 0.16f),
-                    spotColor = Color(0xFF9B7BE0).copy(alpha = if (dark) 0.22f else 0.20f)
-                )
-                .clip(shape)
-                .border(1.dp, borderBrush, shape)
-                .onGloballyPositioned { coordinates ->
-                    backdrop?.barOrigin = coordinates.positionInRoot()
-                }
-                .onSizeChanged { size ->
-                    barWidthPx = size.width.toFloat()
-                }
+                .weight(1f)
+                .fillMaxHeight()
+                .onSizeChanged { size -> barWidthPx = size.width.toFloat() }
                 .pointerInput(tabs.size, layoutMetrics) {
                     val metrics = layoutMetrics ?: return@pointerInput
                     val dragThresholdPx = with(density) { 4.dp.toPx() }
@@ -293,10 +310,6 @@ fun LiquidGlassBottomBar(
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val downX = down.position.x
-                        // 如果起点落在中央 `+` 按钮正中，交由 FAB 自己处理点击。
-                        if (metrics.isInCenterGap(downX)) {
-                            return@awaitEachGesture
-                        }
 
                         activeAnimJob?.cancel()
                         val clampedStart = metrics.clampSliderX(downX)
@@ -396,64 +409,11 @@ fun LiquidGlassBottomBar(
                     }
                 }
         ) {
-            // 1. 真实背景采样：把页面内容按坐标偏移绘制进来，再用 RenderEffect 模糊。
-            if (backdrop != null) {
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .graphicsLayer {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                renderEffect = BlurEffect(
-                                    radiusX = 22.dp.toPx(),
-                                    radiusY = 22.dp.toPx(),
-                                    edgeTreatment = TileMode.Clamp
-                                )
-                            }
-                        }
-                        .drawBehind {
-                            val dx = backdrop.sourceOrigin.x - backdrop.barOrigin.x
-                            val dy = backdrop.sourceOrigin.y - backdrop.barOrigin.y
-                            translate(left = dx, top = dy) {
-                                drawLayer(backdrop.layer)
-                            }
-                        }
-                )
-            }
-
-            // 2. 很薄的玻璃着色：只负责轻微提亮/调色，不能盖住真实采样。
-            Box(
-                Modifier
-                    .matchParentSize()
-                    .background(glassTint)
-            )
-
-            // 3. 顶部镜面高光 + 底部内阴影（深色模式下外层 borderBrush 已提供细腻边缘高光，避免额外直线形成灰白横线）。
-            Canvas(Modifier.matchParentSize()) {
-                val w = size.width
-                val h = size.height
-                if (!dark) {
-                    val topY = 1.4.dp.toPx()
-                    drawLine(
-                        color = Color.White.copy(alpha = 0.72f),
-                        start = Offset(w * 0.06f, topY),
-                        end = Offset(w * 0.94f, topY),
-                        strokeWidth = 1.2.dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-                }
-                drawLine(
-                    color = Color.Black.copy(alpha = if (dark) 0.22f else 0.045f),
-                    start = Offset(w * 0.12f, h - 1.dp.toPx()),
-                    end = Offset(w * 0.88f, h - 1.dp.toPx()),
-                    strokeWidth = 1.dp.toPx(),
-                    cap = StrokeCap.Round
-                )
-            }
-
-            // 4. 液态玻璃可滑动透镜滑块（GPU 图层平移，0 重组满帧跟手）。
+            // 液态玻璃可滑动透镜滑块（GPU 图层平移，0 重组满帧跟手）。
             if (layoutMetrics != null && sliderInitialized) {
+                val minPillWidthPx = with(density) { 52.dp.toPx() }
                 val pillWidthPx = (layoutMetrics.tabWidth - with(density) { 8.dp.toPx() })
-                    .coerceAtLeast(with(density) { 52.dp.toPx() })
+                    .coerceAtLeast(minPillWidthPx)
                 val pillHeightDp = BarHeight - 14.dp
                 val pillWidthDp = with(density) { pillWidthPx.toDp() }
 
@@ -484,7 +444,7 @@ fun LiquidGlassBottomBar(
                 )
             }
 
-            // 5. Tab：中间空出 FAB 的位置；无 Ripple 阴影，状态实时响应滑块位置。
+            // Tab：4 个 Tab 均分左侧主胶囊宽度；无 Ripple 阴影，状态实时响应滑块位置。
             Row(
                 modifier = Modifier
                     .fillMaxSize()
@@ -492,9 +452,6 @@ fun LiquidGlassBottomBar(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 tabs.forEachIndexed { index, tab ->
-                    if (index == 2) {
-                        Spacer(Modifier.width(CenterGap))
-                    }
                     LiquidGlassTab(
                         item = tab,
                         selected = index == activeIndex,
@@ -505,33 +462,167 @@ fun LiquidGlassBottomBar(
             }
         }
 
-        // 绿色加号：放在底栏内部居中，和底栏融为一体。
-        FloatingActionButton(
-            onClick = onCenterClick,
-            modifier = Modifier
-                .align(Alignment.Center)
-                .size(FabSize)
-                .shadow(
-                    elevation = 16.dp,
-                    shape = CircleShape,
-                    clip = false,
-                    ambientColor = ActionGreen.copy(alpha = 0.38f),
-                    spotColor = ActionGreen.copy(alpha = 0.48f)
-                )
-                .border(
-                    width = 1.5.dp,
-                    color = Color.White.copy(alpha = if (dark) 0.34f else 0.70f),
-                    shape = CircleShape
-                ),
-            shape = CircleShape,
-            containerColor = ActionGreen,
-            contentColor = Color.White,
-            elevation = FloatingActionButtonDefaults.elevation(0.dp)
+        // ===== 右侧：独立圆形液态玻璃 `+` 岛 =====
+        LiquidGlassAddIsland(
+            dark = dark,
+            backdrop = backdrop,
+            lensShader = addLensShader,
+            onClick = onCenterClick
+        )
+    }
+}
+
+/**
+ * 单座液态玻璃岛的光学渲染管线。
+ *
+ * 图层顺序（自下而上）：
+ * 1. 真实背景采样层：API 31+ 才绘制（未模糊的 `drawLayer` 在 API 26–30 会造成文字重影，直接跳过）；
+ * 2. 极薄光学着色：只做轻微调色 / 提亮，不盖住真实采样；
+ * 3. 0.75dp 锐利菲涅耳描边：画在模糊 / 着色层之外，永远保持锐利高光。
+ */
+@Composable
+private fun LiquidGlassIsland(
+    shape: Shape,
+    cornerRadius: Dp,
+    dark: Boolean,
+    backdrop: LiquidGlassBackdropState?,
+    lensShader: LiquidGlassLensShader?,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val density = LocalDensity.current
+    val tint = remember(dark) { islandTintBrush(dark) }
+    val fresnel = remember(dark) { islandFresnelBrush(dark) }
+    val cornerPx = remember(density, cornerRadius) { with(density) { cornerRadius.toPx() } }
+    // API 33+ 用 16dp（折射再补一点弧面）；API 31–32 用 18dp 补偿无折射。
+    val blurRadiusPx = remember(density) {
+        val radius = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) 16.dp else 18.dp
+        with(density) { radius.toPx() }
+    }
+
+    var islandOrigin by remember { mutableStateOf(Offset.Zero) }
+
+    Box(
+        modifier = modifier
+            // 极轻环境阴影（alpha <= 0.12f），彻底移除厚重彩色投影。
+            .shadow(
+                elevation = IslandShadowElevation,
+                shape = shape,
+                clip = false,
+                ambientColor = Color.Black.copy(alpha = 0.10f),
+                spotColor = Color.Black.copy(alpha = 0.12f)
+            )
+            .onGloballyPositioned { coordinates ->
+                islandOrigin = coordinates.positionInRoot()
+            }
+            .clip(shape)
+    ) {
+        // 1. 背景采样层：API 31+ 真模糊；API 33+ 再串联轻量 AGSL 透镜折射。
+        if (backdrop != null && isGlassBlurSupported()) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .graphicsLayer {
+                        val w = size.width
+                        val h = size.height
+                        if (w > 0f && h > 0f) {
+                            renderEffect = buildIslandRenderEffect(
+                                widthPx = w,
+                                heightPx = h,
+                                cornerPx = cornerPx,
+                                blurRadiusPx = blurRadiusPx,
+                                dark = dark,
+                                lensShader = lensShader
+                            )
+                        }
+                    }
+                    .drawBehind {
+                        translate(
+                            left = backdrop.sourceOrigin.x - islandOrigin.x,
+                            top = backdrop.sourceOrigin.y - islandOrigin.y
+                        ) {
+                            drawLayer(backdrop.layer)
+                        }
+                    }
+            )
+        }
+
+        // 2. 极薄光学着色（压薄），保证真实采样透出来。
+        Box(
+            Modifier
+                .matchParentSize()
+                .background(tint)
+        )
+
+        // 3. 锐利菲涅耳描边（不在模糊层内，0.75dp 保持锐利）。
+        Box(
+            Modifier
+                .matchParentSize()
+                .border(FresnelBorderWidth, fresnel, shape)
+        )
+
+        content()
+    }
+}
+
+/**
+ * 右侧独立圆形液态玻璃 `+` 岛：与左侧主胶囊同源背景采样，不使用不透明实心绿底，
+ * 图标改用高对比品牌绿，并保留 0.92f 弹性点击缩放反馈。
+ */
+@Composable
+private fun LiquidGlassAddIsland(
+    dark: Boolean,
+    backdrop: LiquidGlassBackdropState?,
+    lensShader: LiquidGlassLensShader?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.92f else 1f,
+        animationSpec = spring(
+            dampingRatio = 0.56f,
+            stiffness = 620f
+        ),
+        label = "liquidGlassAddScale"
+    )
+    val iconTint = if (dark) AddIconGreenDark else ActionGreen
+
+    LiquidGlassIsland(
+        shape = CircleShape,
+        cornerRadius = AddIslandSize / 2,
+        dark = dark,
+        backdrop = backdrop,
+        lensShader = lensShader,
+        modifier = modifier
+            .size(AddIslandSize)
+            // 先裁成圆形再挂点击：命中区与视觉圆球一致，避免四角误触。
+            .clip(CircleShape)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick
+            )
+            .semantics {
+                this.role = Role.Button
+                this.contentDescription = "快捷操作"
+            }
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = Icons.Rounded.Add,
-                contentDescription = "快捷操作",
-                modifier = Modifier.size(28.dp)
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(26.dp)
             )
         }
     }
@@ -547,13 +638,9 @@ private fun LiquidGlassLensPill(
     isTouching: Boolean,
     modifier: Modifier = Modifier
 ) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val radius = CornerRadius(h / 2f, h / 2f)
-
-        // 柔和底光晕（拖动/触摸时更通透明亮）
-        val bodyBrush = if (dark) {
+    // 高频 Brush 构造统一 remember 缓存，避免每帧重组期反复分配。
+    val bodyBrush = remember(dark, isTouching) {
+        if (dark) {
             Brush.verticalGradient(
                 colors = listOf(
                     Color.White.copy(alpha = if (isTouching) 0.22f else 0.14f),
@@ -570,28 +657,19 @@ private fun LiquidGlassLensPill(
                 )
             )
         }
-        drawRoundRect(brush = bodyBrush, cornerRadius = radius)
-
-        // 顶部镜面折射高光：仅在浅色亮玻璃上绘制，深色下避免顶部出现生硬的灰白色横线
-        if (!dark) {
-            val specularBrush = Brush.horizontalGradient(
-                colors = listOf(
-                    Color.Transparent,
-                    Color.White.copy(alpha = 0.96f),
-                    Color.Transparent
-                )
+    }
+    val specularBrush = remember {
+        Brush.horizontalGradient(
+            colors = listOf(
+                Color.Transparent,
+                Color.White.copy(alpha = 0.96f),
+                Color.Transparent
             )
-            drawLine(
-                brush = specularBrush,
-                start = Offset(w * 0.22f, 2.2.dp.toPx()),
-                end = Offset(w * 0.78f, 2.2.dp.toPx()),
-                strokeWidth = (if (isTouching) 2.dp else 1.4.dp).toPx(),
-                cap = StrokeCap.Round
-            )
-        }
-
-        // 液态玻璃色散描边（白 → 青 → 紫）
-        val strokeBrush = Brush.linearGradient(
+        )
+    }
+    // 液态玻璃色散描边（白 → 青 → 紫）
+    val strokeBrush = remember(dark, isTouching) {
+        Brush.linearGradient(
             colors = if (dark) {
                 listOf(
                     Color.White.copy(alpha = if (isTouching) 0.36f else 0.22f),
@@ -606,10 +684,28 @@ private fun LiquidGlassLensPill(
                     GlowViolet.copy(alpha = if (isTouching) 0.42f else 0.22f),
                     Color.White.copy(alpha = if (isTouching) 0.92f else 0.72f)
                 )
-            },
-            start = Offset.Zero,
-            end = Offset(w, h)
+            }
         )
+    }
+
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val radius = CornerRadius(h / 2f, h / 2f)
+
+        drawRoundRect(brush = bodyBrush, cornerRadius = radius)
+
+        // 顶部镜面折射高光：仅在浅色亮玻璃上绘制，深色下避免顶部出现生硬的灰白色横线。
+        if (!dark) {
+            drawLine(
+                brush = specularBrush,
+                start = Offset(w * 0.22f, 2.2.dp.toPx()),
+                end = Offset(w * 0.78f, 2.2.dp.toPx()),
+                strokeWidth = (if (isTouching) 2.dp else 1.4.dp).toPx(),
+                cap = StrokeCap.Round
+            )
+        }
+
         drawRoundRect(
             brush = strokeBrush,
             cornerRadius = radius,
@@ -678,32 +774,24 @@ private fun LiquidGlassTab(
 }
 
 /**
- * 底部 4 Tab + 中央 FAB 空隙的几何计算（纯函数，便于单测验证滑动落点）。
+ * 左侧主 Tab 玻璃胶囊内 4 个 Tab 的均分几何计算（纯函数，便于单测验证滑动落点）。
+ *
+ * 4 个 Tab 等分 `totalWidth - horizontalPadding * 2`，不再为中央 `+` 预留空洞。
  */
 internal data class TabBarMetrics(
     val totalWidth: Float,
     val horizontalPadding: Float,
-    val centerGap: Float,
     val tabWidth: Float,
     val tabCount: Int
 ) {
     fun centerOf(index: Int): Float {
         val clamped = index.coerceIn(0, (tabCount - 1).coerceAtLeast(0))
-        val base = horizontalPadding + clamped * tabWidth + tabWidth / 2f
-        return if (clamped >= 2) base + centerGap else base
-    }
-
-    fun isInCenterGap(x: Float): Boolean {
-        val gapLeft = horizontalPadding + 2 * tabWidth
-        val gapRight = gapLeft + centerGap
-        return x in gapLeft..gapRight
+        return horizontalPadding + clamped * tabWidth + tabWidth / 2f
     }
 
     fun clampSliderX(x: Float): Float {
         if (tabCount <= 0) return x
-        val minX = centerOf(0)
-        val maxX = centerOf(tabCount - 1)
-        return x.coerceIn(minX, maxX)
+        return x.coerceIn(centerOf(0), centerOf(tabCount - 1))
     }
 
     fun nearestTabIndex(x: Float): Int {
@@ -724,58 +812,207 @@ internal data class TabBarMetrics(
 internal fun computeTabMetrics(
     totalWidth: Float,
     tabCount: Int,
-    horizontalPadding: Float,
-    centerGap: Float
+    horizontalPadding: Float
 ): TabBarMetrics? {
     if (totalWidth <= 0f || tabCount <= 0) return null
-    val usable = totalWidth - horizontalPadding * 2f - if (tabCount > 2) centerGap else 0f
+    val usable = totalWidth - horizontalPadding * 2f
     if (usable <= 0f) return null
     return TabBarMetrics(
         totalWidth = totalWidth,
         horizontalPadding = horizontalPadding,
-        centerGap = if (tabCount > 2) centerGap else 0f,
         tabWidth = usable / tabCount,
         tabCount = tabCount
     )
 }
 
 /**
- * 底栏着色层：低透明度，让下面的真实模糊采样透出来。
+ * 底栏着色层：压薄到几乎只剩一层光学薄膜，让下面的真实模糊采样透出来。
+ *
+ * 浅色 `White(0.24f → 0.14f)`；深色 `Color(0xFF101820)(0.34f → 0.22f)`。
  */
-private fun glassTintBrush(dark: Boolean): Brush = if (dark) {
+private fun islandTintBrush(dark: Boolean): Brush = if (dark) {
     Brush.verticalGradient(
         listOf(
-            Color(0xFF0E1716).copy(alpha = 0.46f),
-            Color(0xFF152233).copy(alpha = 0.58f),
-            Color(0xFF0B1413).copy(alpha = 0.70f)
+            Color(0xFF101820).copy(alpha = 0.34f),
+            Color(0xFF101820).copy(alpha = 0.22f)
         )
     )
 } else {
     Brush.verticalGradient(
         listOf(
-            Color.White.copy(alpha = 0.52f),
-            Color(0xFFDCEFFF).copy(alpha = 0.78f),
-            Color.White.copy(alpha = 0.92f)
+            Color.White.copy(alpha = 0.24f),
+            Color.White.copy(alpha = 0.14f)
         )
     )
 }
 
-private fun glassEdgeBrush(dark: Boolean): Brush = if (dark) {
+/**
+ * 锐利菲涅耳描边：左上镜面高光 → 中段柔白 → 右下青/紫色散，0.75dp 画在模糊层之外。
+ */
+private fun islandFresnelBrush(dark: Boolean): Brush = if (dark) {
     Brush.linearGradient(
         listOf(
-            Color.White.copy(alpha = 0.30f),
-            Color.White.copy(alpha = 0.08f),
-            GlowTeal.copy(alpha = 0.18f),
-            GlowViolet.copy(alpha = 0.22f)
+            Color.White.copy(alpha = 0.34f),
+            Color.White.copy(alpha = 0.10f),
+            GlowTeal.copy(alpha = 0.22f),
+            GlowViolet.copy(alpha = 0.24f)
         )
     )
 } else {
     Brush.linearGradient(
         listOf(
-            Color.White.copy(alpha = 0.98f),
-            Color.White.copy(alpha = 0.42f),
-            GlowTeal.copy(alpha = 0.24f),
-            GlowViolet.copy(alpha = 0.26f)
+            Color.White.copy(alpha = 0.96f),
+            Color.White.copy(alpha = 0.46f),
+            GlowTeal.copy(alpha = 0.26f),
+            GlowViolet.copy(alpha = 0.24f)
         )
     )
 }
+
+/** API 31+ 才支持背景采样层的 RenderEffect 模糊；更低版本直接回退渐变玻璃。 */
+private fun isGlassBlurSupported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+/**
+ * 组装单座玻璃岛的背景采样 RenderEffect。
+ *
+ * - API 33+：[LiquidGlassLensShader] 折射（外层）串联平台高斯模糊（内层）；
+ * - API 31–32：仅高斯模糊。
+ *
+ * 尺寸为 0 时返回 null，避免 `setFloatUniform` 抛 `IllegalArgumentException`。
+ */
+@RequiresApi(Build.VERSION_CODES.S)
+private fun buildIslandRenderEffect(
+    widthPx: Float,
+    heightPx: Float,
+    cornerPx: Float,
+    blurRadiusPx: Float,
+    dark: Boolean,
+    lensShader: LiquidGlassLensShader?
+): RenderEffect? {
+    if (widthPx <= 0f || heightPx <= 0f) return null
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && lensShader != null) {
+        return runCatching {
+            val blurred = AndroidRenderEffect.createBlurEffect(
+                blurRadiusPx,
+                blurRadiusPx,
+                Shader.TileMode.CLAMP
+            )
+            val refract = lensShader.refractionEffect(
+                widthPx = widthPx,
+                heightPx = heightPx,
+                cornerPx = cornerPx,
+                dark = dark
+            ) ?: return@runCatching null
+            // createChainEffect(outer, inner)：先模糊，再做透镜折射。
+            AndroidRenderEffect.createChainEffect(refract, blurred).asComposeRenderEffect()
+        }.getOrNull()
+    }
+    return BlurEffect(blurRadiusPx, blurRadiusPx, TileMode.Clamp)
+}
+
+/**
+ * Android 13+ (API 33+) 轻量液态透镜 AGSL 渲染器。
+ *
+ * - 仅做边缘弧面折射（SDF 圆角矩形，边缘 [LensEdgePx] px 内）；
+ * - 折射强度 [LensRefractStrength] px，配 1.08 / 1.0 / 0.92 的微弱 RGB 色散；
+ * - 边缘菲涅耳提亮让玻璃厚度感更真实；
+ * - RuntimeShader 单例缓存，uniform 仅在 `size > 0` 时写入，零每帧分配。
+ */
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+internal class LiquidGlassLensShader private constructor(
+    private val shader: RuntimeShader
+) {
+    private val lensEffect: AndroidRenderEffect =
+        AndroidRenderEffect.createRuntimeShaderEffect(shader, "content")
+
+    /**
+     * 按当前图层尺寸刷新 uniform 并返回折射效果；尺寸无效时返回 null。
+     */
+    fun refractionEffect(
+        widthPx: Float,
+        heightPx: Float,
+        cornerPx: Float,
+        dark: Boolean
+    ): AndroidRenderEffect? {
+        if (widthPx <= 0f || heightPx <= 0f) return null
+        val safeCorner = cornerPx.coerceIn(0f, minOf(widthPx, heightPx) / 2f)
+        return runCatching {
+            shader.setFloatUniform("uSize", widthPx, heightPx)
+            shader.setFloatUniform("uCorner", safeCorner)
+            shader.setFloatUniform("uEdge", LensEdgePx)
+            shader.setFloatUniform("uRefract", LensRefractStrength)
+            shader.setFloatUniform("uDispersion", 1.08f, 1.0f, 0.92f)
+            shader.setFloatUniform("uRim", if (dark) 0.26f else 0.38f)
+            lensEffect
+        }.getOrNull()
+    }
+
+    companion object {
+        fun tryCreate(): LiquidGlassLensShader? = runCatching {
+            LiquidGlassLensShader(RuntimeShader(LIQUID_GLASS_LENS_AGSL))
+        }.getOrNull()
+    }
+}
+
+/**
+ * 按需缓存 AGSL 透镜渲染器；API 33 以下返回 null（渲染管线自动降级为纯模糊）。
+ *
+ * 注意：`remember` 必须无条件调用（Compose 槽位约束），是否受支持只影响内部取值。
+ */
+@Composable
+internal fun rememberLiquidGlassLensShader(): LiquidGlassLensShader? {
+    val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    return remember(supported) {
+        if (supported) LiquidGlassLensShader.tryCreate() else null
+    }
+}
+
+/**
+ * 极轻量 AGSL 透镜：SDF 圆角矩形边缘弧面折射 + 微弱 RGB 色散 + 菲涅耳边缘提亮。
+ * 无循环、无噪声采样，单次片元仅几次乘加，GPU 开销可忽略。
+ */
+private const val LIQUID_GLASS_LENS_AGSL = """
+uniform shader content;
+uniform float2 uSize;
+uniform float uCorner;
+uniform float uEdge;
+uniform float uRefract;
+uniform float3 uDispersion;
+uniform float uRim;
+
+float sdRoundRect(float2 p, float2 halfSize, float r) {
+    float2 q = abs(p) - halfSize + float2(r);
+    return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
+float2 clampCoord(float2 c) {
+    return clamp(c, float2(0.5), uSize - float2(0.5));
+}
+
+half4 main(float2 fragCoord) {
+    float2 halfSize = uSize * 0.5;
+    float2 p = fragCoord - halfSize;
+    float r = clamp(uCorner, 0.0, min(halfSize.x, halfSize.y));
+    float d = sdRoundRect(p, halfSize, r);
+
+    // 0 = 贴边，1 = 距边缘 >= uEdge 的内部
+    float t = clamp(-d / max(uEdge, 1.0), 0.0, 1.0);
+    float falloff = (1.0 - t) * (1.0 - t);
+
+    float2 dir = p / max(length(p), 0.001);
+    float bend = uRefract * falloff;
+
+    half4 sr = content.eval(clampCoord(fragCoord + dir * bend * uDispersion.x));
+    half4 sg = content.eval(clampCoord(fragCoord + dir * bend * uDispersion.y));
+    half4 sb = content.eval(clampCoord(fragCoord + dir * bend * uDispersion.z));
+
+    float3 col = float3(float(sr.r), float(sg.g), float(sb.b));
+
+    // 边缘菲涅耳提亮（越贴边越亮）
+    float rim = falloff * falloff * uRim;
+    col += float3(rim);
+
+    half alpha = max(max(sr.a, sg.a), sb.a);
+    return half4(half3(clamp(col, float3(0.0), float3(1.0))), alpha);
+}
+"""

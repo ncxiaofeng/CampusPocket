@@ -1,36 +1,106 @@
 package com.ecut.campuspocket.ui.components
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Test
 
+/**
+ * 分离式双玻璃岛底栏的几何度量测试。
+ *
+ * 布局变更：`+` 按钮已移出左侧主胶囊、独立成右侧圆形玻璃岛，
+ * 因此左侧主胶囊里 4 个 Tab 均分宽度，不再为中央空隙预留 `centerGap`。
+ */
 class LiquidGlassBottomBarMetricsTest {
 
     @Test
-    fun `maps slide positions across center fab gap to nearest tab`() {
+    fun `splits the main tab island evenly between four tabs`() {
         val metrics = computeTabMetrics(
             totalWidth = 1000f,
             tabCount = 4,
-            horizontalPadding = 20f,
-            centerGap = 200f
+            horizontalPadding = 20f
         )
         assertNotNull(metrics)
         metrics!!
-        // 可用宽度 = 1000 - 40 - 200 = 760，每 Tab 宽 190
-        // 中心：0 -> 115, 1 -> 305, gap [400..600], 2 -> 695, 3 -> 885
-        assertEquals(115f, metrics.centerOf(0), 0.1f)
-        assertEquals(305f, metrics.centerOf(1), 0.1f)
-        assertEquals(695f, metrics.centerOf(2), 0.1f)
-        assertEquals(885f, metrics.centerOf(3), 0.1f)
+        // 可用宽度 = 1000 - 40 = 960，每 Tab 宽 240（4 个 Tab 严格均分）
+        assertEquals(240f, metrics.tabWidth, 0.1f)
+        assertEquals(960f, metrics.tabWidth * metrics.tabCount, 0.1f)
 
-        assertTrue(metrics.isInCenterGap(500f))
-        assertFalse(metrics.isInCenterGap(305f))
+        // 中心：0 -> 140, 1 -> 380, 2 -> 620, 3 -> 860
+        assertEquals(140f, metrics.centerOf(0), 0.1f)
+        assertEquals(380f, metrics.centerOf(1), 0.1f)
+        assertEquals(620f, metrics.centerOf(2), 0.1f)
+        assertEquals(860f, metrics.centerOf(3), 0.1f)
 
+        // 相邻 Tab 中心间距恒等于单 Tab 宽度，说明没有为 `+` 预留任何空洞。
+        assertEquals(
+            metrics.tabWidth,
+            metrics.centerOf(1) - metrics.centerOf(0),
+            0.1f
+        )
+        assertEquals(
+            metrics.tabWidth,
+            metrics.centerOf(3) - metrics.centerOf(2),
+            0.1f
+        )
+    }
+
+    @Test
+    fun `maps slide positions to the nearest tab inside the pill`() {
+        val metrics = computeTabMetrics(
+            totalWidth = 1000f,
+            tabCount = 4,
+            horizontalPadding = 20f
+        )!!
         assertEquals(0, metrics.nearestTabIndex(100f))
-        assertEquals(1, metrics.nearestTabIndex(440f))
-        assertEquals(2, metrics.nearestTabIndex(560f))
+        assertEquals(1, metrics.nearestTabIndex(400f))
+        assertEquals(2, metrics.nearestTabIndex(600f))
         assertEquals(3, metrics.nearestTabIndex(920f))
+        // 恰好在两 Tab 中点附近时偏向距离更近的一侧。
+        assertEquals(1, metrics.nearestTabIndex(379f))
+        assertEquals(2, metrics.nearestTabIndex(621f))
+    }
+
+    @Test
+    fun `clamps slider travel to the first and last tab centers`() {
+        val metrics = computeTabMetrics(
+            totalWidth = 1000f,
+            tabCount = 4,
+            horizontalPadding = 20f
+        )!!
+        // 滑块不允许越过首尾 Tab 的中心（否则会滑出玻璃胶囊边缘）。
+        assertEquals(metrics.centerOf(0), metrics.clampSliderX(-200f), 0.1f)
+        assertEquals(metrics.centerOf(3), metrics.clampSliderX(2000f), 0.1f)
+        assertEquals(metrics.centerOf(1), metrics.clampSliderX(metrics.centerOf(1)), 0.1f)
+        // 越界拖拽仍会命中最近的有效 Tab。
+        assertEquals(0, metrics.nearestTabIndex(-200f))
+        assertEquals(3, metrics.nearestTabIndex(2000f))
+    }
+
+    @Test
+    fun `real phone width keeps every tab wide enough for the lens pill`() {
+        // 以 411dp 宽屏幕、16dp 左右外边距、6dp 胶囊内边距估算左侧主胶囊宽度。
+        val islandWidth = 411f - 16f * 2f - 58f - 10f
+        val pad = 6f
+        val metrics = computeTabMetrics(
+            totalWidth = islandWidth,
+            tabCount = 4,
+            horizontalPadding = pad
+        )!!
+        val pillWidth = (metrics.tabWidth - 8f).coerceAtLeast(52f)
+        assertEquals(4, metrics.tabCount)
+        // 滑块宽度不得超过单 Tab 槽位，避免相邻 Tab 高亮时视觉重叠。
+        assertEquals(true, pillWidth <= metrics.tabWidth)
+        // 首尾滑块完整落在胶囊内。
+        assertEquals(true, metrics.centerOf(0) - pillWidth / 2f >= 0f)
+        assertEquals(true, metrics.centerOf(3) + pillWidth / 2f <= islandWidth)
+    }
+
+    @Test
+    fun `returns null when the pill has no usable width`() {
+        assertNull(computeTabMetrics(totalWidth = 0f, tabCount = 4, horizontalPadding = 6f))
+        assertNull(computeTabMetrics(totalWidth = 100f, tabCount = 0, horizontalPadding = 6f))
+        // 内边距吃掉全部宽度时不能返回负的 Tab 宽度。
+        assertNull(computeTabMetrics(totalWidth = 10f, tabCount = 4, horizontalPadding = 6f))
     }
 }
