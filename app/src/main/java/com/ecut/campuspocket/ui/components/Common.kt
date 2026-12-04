@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -51,9 +50,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -63,23 +63,30 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.ecut.campuspocket.ui.LocalHazeState
-import dev.chrisbanes.haze.hazeEffect
 
 /**
- * 全局液态玻璃卡片：真背景模糊 + 极薄光学着色 + 锐利菲涅耳描边 + 柔和环境投影。
+ * 全局液态玻璃卡片：纯 Canvas 零模糊 Pass 的液态玻璃板渲染。
  *
  * containerColor 传入默认 surface 时使用玻璃质感；
  * 业务传了自定义色（提醒卡 / 品牌卡）时保留该色调并叠加透明度。
  *
- * 背景模糊走 haze 真采样：读取根部 [LocalHazeState]，有 source 时用 `.hazeEffect` 模糊真实背景；
- * 拿不到 HazeState（如弹窗 / 独立预览）时优雅回退到半透明渐变玻璃。
- * 注意：绝不再对自身 `backgroundLayer` 套 `Modifier.blur` 的假模糊写法（会把前景文字一起抹糊）。
+ * 性能（120Hz 止血）：这里**刻意不再使用 `hazeEffect`**。每张卡片各挂一层真背景模糊，
+ * 滚动时每个高刷帧都要重新采样整屏内容做高斯模糊，真机上直接表现为掉帧。
+ * 改用纯解析的液态玻璃板：
+ * - 极薄光学着色 [glassBodyBrush]（深色去灰闷，更清澈通透）；
+ * - 双层立体光学描边：外圈 0.9dp 锐利对角菲涅耳亮边 [glassCardRimBrush]
+ *   + 内圈柔和折光暗影 [GlassCardOptics]，营造玻璃板厚度；
+ * - 迎光边缘随天气光源与陀螺仪倾角流动的镜面扫光。
+ *
+ * 同时通过 [LocalWeatherCardRegistry] 上报自身位置（普通 `ConcurrentHashMap`，
+ * 不参与组合快照），供 [WeatherForegroundOverlay] 做雨雪落点/积雪/光束等物理交互。
  */
 @Composable
 fun AppCard(
@@ -89,13 +96,22 @@ fun AppCard(
     contentPadding: Dp = 18.dp,
     content: @Composable () -> Unit
 ) {
-    val shape = RoundedCornerShape(26.dp)
+    val shape = RoundedCornerShape(AppCardShapeRadius)
     val dark = isGlassDark()
     val usesDefault = containerColor == MaterialTheme.colorScheme.surface
-    val tint = if (usesDefault) Color.Transparent else containerColor
-    val border = BorderStroke(FresnelBorderWidth, glassBorderBrush())
+    val tint = if (usesDefault) Color.Transparent else containerColor.copy(alpha = 0.72f)
+    val rimBrush = glassCardRimBrush()
+    val border = remember(rimBrush) { BorderStroke(CardFresnelWidth, rimBrush) }
     val colors = CardDefaults.cardColors(containerColor = Color.Transparent)
     val elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+
+    // 卡片碰撞注册表：稳定整数 ID + 位置上报，滚动期间不触发任何重组。
+    val registry = LocalWeatherCardRegistry.current
+    val cardId = remember(registry) { WeatherCardBoundsRegistry.nextCardId() }
+    DisposableEffect(registry, cardId) {
+        onDispose { registry?.remove(cardId) }
+    }
+
     val shadowed = modifier.shadow(
         elevation = if (dark) 8.dp else 14.dp,
         shape = shape,
@@ -103,38 +119,27 @@ fun AppCard(
         ambientColor = glassShadowColor(),
         spotColor = glassShadowColor()
     )
-    val hazeState = LocalHazeState.current
+    val tracked = if (registry != null) {
+        shadowed.onGloballyPositioned { coords ->
+            registry.update(cardId, coords.boundsInRoot())
+        }
+    } else {
+        shadowed
+    }
+
     val inner: @Composable () -> Unit = {
         Box(Modifier.fillMaxWidth()) {
-            // 背景层：真背景模糊由 haze 直接采样页面内容，前景 content() 绝不套 blur。
-            val backgroundLayer: @Composable () -> Unit = {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(glassBodyBrush())
-                        .background(tint)
-                ) {
-                    GlassOverlay(Modifier.matchParentSize())
-                }
+            // 背景层：纯解析玻璃板着色 + 立体光学层，全程无模糊 Pass。
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .background(glassBodyBrush())
+                    .background(tint)
+            ) {
+                GlassOverlay(Modifier.matchParentSize())
+                GlassCardOptics(Modifier.matchParentSize())
             }
-            if (hazeState != null) {
-                Box(
-                    Modifier
-                        .matchParentSize()
-                        .clip(shape)
-                        .hazeEffect(state = hazeState) {
-                            // 约 14dp 真背景模糊，直接采样页面真实内容。
-                            blurRadius = 14.dp
-                        }
-                ) {
-                    backgroundLayer()
-                }
-            } else {
-                Box(Modifier.matchParentSize()) {
-                    backgroundLayer()
-                }
-            }
-            // 锐利菲涅耳描边由外层 Card 的 BorderStroke 提供（在模糊/着色层之外，不被模糊）。
+            // 锐利菲涅耳描边由外层 Card 的 BorderStroke 提供（在着色层之外，保持锐利）。
             Box(Modifier.padding(contentPadding)) { content() }
         }
     }
@@ -142,7 +147,7 @@ fun AppCard(
     if (onClick != null) {
         Card(
             onClick = onClick,
-            modifier = shadowed,
+            modifier = tracked,
             shape = shape,
             colors = colors,
             elevation = elevation,
@@ -152,7 +157,7 @@ fun AppCard(
         }
     } else {
         Card(
-            modifier = shadowed,
+            modifier = tracked,
             shape = shape,
             colors = colors,
             elevation = elevation,

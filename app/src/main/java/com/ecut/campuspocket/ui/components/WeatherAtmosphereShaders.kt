@@ -137,22 +137,28 @@ half4 main(float2 fragCoord) {
     sky = mix(sky, uGlow2, b2 * glowAlpha * 0.90);
     sky = mix(sky, uGlow3, b3 * glowAlpha * 0.78);
 
-    // 3. 晴天（1）：暖阳大气散射 / 夜间月晕
+    // 3. 晴天（1）：暖阳大气散射 / 夜间月晕——加强太阳体积光晕（Volumetric Sun Glow）
     if (uScene > 0.5 && uScene < 1.5) {
         float pulse = 1.0 - 0.08 * sin(t * 0.65);
         if (uNight < 0.5) {
             float2 sunPos = float2(0.84, 0.10) + uTilt * 0.038;
             float halo = softBlob(uv, sunPos, aspect, 2.2 * pulse);
+            float mid = softBlob(uv, sunPos, aspect, 7.5 * pulse);
             float core = softBlob(uv, sunPos, aspect, 24.0 * pulse);
             float3 sunCol = uDark > 0.5 ? float3(1.0, 0.78, 0.45) : float3(1.0, 0.90, 0.66);
-            sky += sunCol * halo * (uDark > 0.5 ? 0.22 : 0.34);
-            sky += float3(1.0, 0.99, 0.95) * core * (uDark > 0.5 ? 0.16 : 0.42);
+            // 三层体积光晕：外晕 + 中层暖散射 + 高亮日芯，深/浅色均明显增强。
+            sky += sunCol * halo * (uDark > 0.5 ? 0.32 : 0.48);
+            sky += sunCol * mid * (uDark > 0.5 ? 0.20 : 0.30);
+            sky += float3(1.0, 0.99, 0.95) * core * (uDark > 0.5 ? 0.22 : 0.46);
         } else {
             float2 moonPos = float2(0.82, 0.12) + uTilt * 0.032;
             float mHalo = softBlob(uv, moonPos, aspect, 4.8 * pulse);
+            float mMid = softBlob(uv, moonPos, aspect, 16.0);
             float mCore = softBlob(uv, moonPos, aspect, 95.0);
-            sky += float3(0.62, 0.78, 1.0) * mHalo * (uDark > 0.5 ? 0.22 : 0.24);
-            sky += float3(0.95, 0.98, 1.0) * mCore * (uDark > 0.5 ? 0.24 : 0.28);
+            // 夜间星月层次：月晕更宽、月芯更实，外加一圈冷银大气散射。
+            sky += float3(0.62, 0.78, 1.0) * mHalo * (uDark > 0.5 ? 0.26 : 0.28);
+            sky += float3(0.72, 0.85, 1.0) * mMid * (uDark > 0.5 ? 0.18 : 0.22);
+            sky += float3(0.95, 0.98, 1.0) * mCore * (uDark > 0.5 ? 0.30 : 0.34);
         }
     }
 
@@ -164,24 +170,42 @@ half4 main(float2 fragCoord) {
         float cloud = smoothstep(0.32, 0.88, c1 * 0.6 + c2 * 0.4) * smoothstep(0.68, 0.02, uv.y);
 
         float3 cloudCol = uDark > 0.5 ? float3(0.58, 0.70, 0.80) : float3(0.98, 0.99, 1.0);
-        float cloudStrength = uDark > 0.5 ? 0.16 : 0.38;
+        // 深色多云不再是「几乎看不见」的 0.16，提至 0.34 让云层真正立起来。
+        float cloudStrength = uDark > 0.5 ? 0.34 : 0.40;
         if (uScene > 3.5 && uScene < 5.5) {
             cloudCol = uDark > 0.5 ? float3(0.32, 0.44, 0.58) : float3(0.66, 0.78, 0.90);
             float rainDensity = 0.72 + 0.52 * uIntensity;
-            cloudStrength = (uDark > 0.5 ? 0.24 : 0.34) * rainDensity;
+            cloudStrength = (uDark > 0.5 ? 0.34 : 0.40) * rainDensity;
         }
         sky = mix(sky, cloudCol, cloud * cloudStrength);
+
+        // 4b. 夜间月光云缘银边（Cloud Rim Light）：云带顶部被月光勾出一道银边。
+        if (uNight > 0.5) {
+            float rimMask = smoothstep(0.06, 0.30, uv.y) * (1.0 - smoothstep(0.34, 0.60, uv.y));
+            float rimEdge = smoothstep(0.34, 0.86, c1 * 0.6 + c2 * 0.4);
+            float rim = rimEdge * rimMask * smoothstep(0.02, 0.22, uv.y);
+            sky += float3(0.78, 0.87, 1.0) * rim * (uDark > 0.5 ? 0.26 : 0.14);
+        }
     }
 
-    // 5. 雷阵雨（5）：顶部克制云间电光
-    if (uScene > 4.5 && uScene < 5.5 && uv.y < 0.55) {
+    // 5. 雷阵雨（5）：云间电光 + 偶尔的远空电光
+    if (uScene > 4.5 && uScene < 5.5 && uv.y < 0.72) {
         float cycle = fract(t / 7.5) * 7.5;
         float f1 = max(0.0, 1.0 - abs(cycle - 2.25) / 0.06);
         float f2 = max(0.0, 1.0 - abs(cycle - 2.42) / 0.05) * 0.65;
         float flash = max(f1, f2);
         if (flash > 0.01) {
             float fMask = softBlob(uv, float2(0.66, 0.14) + uTilt * 0.03, aspect, 1.3);
-            sky += float3(0.88, 0.94, 1.0) * fMask * flash * (uDark > 0.5 ? 0.22 : 0.28);
+            // 加强雨云明暗对比：电光中心更亮，同时压暗周边云体。
+            sky = mix(sky, sky * 0.72, flash * 0.35);
+            sky += float3(0.88, 0.94, 1.0) * fMask * flash * (uDark > 0.5 ? 0.34 : 0.40);
+        }
+        // 偶发远空电光（周期错开，避免与主闪同帧）
+        float farCycle = fract((t + 4.1) / 11.5) * 11.5;
+        float farFlash = max(0.0, 1.0 - abs(farCycle - 1.15) / 0.09);
+        if (farFlash > 0.01 && uv.y > 0.34) {
+            float farMask = softBlob(uv, float2(0.24, 0.52) + uTilt * 0.02, aspect, 3.4);
+            sky += float3(0.80, 0.90, 1.0) * farMask * farFlash * (uDark > 0.5 ? 0.16 : 0.20);
         }
     }
 

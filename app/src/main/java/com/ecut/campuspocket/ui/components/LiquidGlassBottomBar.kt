@@ -126,9 +126,26 @@ private val IslandShadowElevation = 16.dp
 /** 深色模式下 `+` 图标使用的高对比品牌浅绿。 */
 private val AddIconGreenDark = Color(0xFF5BE39B)
 
-/** API 33+ 轻量 AGSL 透镜的边缘弧面宽度（px）与折射强度。 */
-private const val LensEdgePx = 14f
-private const val LensRefractStrength = 7.0f
+/** 边缘弧面宽度（dp）：按 `LocalDensity` 换算成 px，保证不同 dpi 下折射带视觉宽度一致。 */
+private val LensEdgeWidth = 14.dp
+
+/** 折射强度（dp）：同步按密度换算，高 dpi 屏上边缘拉弯幅度与低 dpi 屏相当。 */
+private val LensRefractStrength = 12.dp
+
+/** API 33+ 背景采样层的模糊半径：从 16dp 降到 8dp，保留清晰轮廓供边缘折射拉弯。 */
+private val LensBlurRadius = 8.dp
+
+/** API 31–32 无折射补偿，模糊半径略大一些。 */
+private val FallbackBlurRadius = 18.dp
+
+/** RGB 色散系数：拉大到 1.18 / 1.0 / 0.82，边缘色散更明显、更像真玻璃。 */
+private const val LensDispersionR = 1.18f
+private const val LensDispersionG = 1.0f
+private const val LensDispersionB = 0.82f
+
+/** 边缘菲涅耳镜面亮边强度：左上迎光更强，右下背光稍弱。 */
+private const val LensRimLightDark = 0.34f
+private const val LensRimLightBright = 0.14f
 
 /** 底栏布局占用的高度（不含系统导航栏安全区）。 */
 val LiquidGlassBottomBarHeight: Dp = BarHeight + BarBottomGap
@@ -494,11 +511,18 @@ private fun LiquidGlassIsland(
     val tint = remember(dark) { islandTintBrush(dark) }
     val fresnel = remember(dark) { islandFresnelBrush(dark) }
     val cornerPx = remember(density, cornerRadius) { with(density) { cornerRadius.toPx() } }
-    // API 33+ 用 16dp（折射再补一点弧面）；API 31–32 用 18dp 补偿无折射。
+    // API 33+ 用 8dp（保留清晰轮廓给 AGSL 边缘折射拉弯）；API 31–32 用 18dp 补偿无折射。
     val blurRadiusPx = remember(density) {
-        val radius = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) 16.dp else 18.dp
+        val radius = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            LensBlurRadius
+        } else {
+            FallbackBlurRadius
+        }
         with(density) { radius.toPx() }
     }
+    // 折射弧面宽度与强度一律按 LocalDensity 从 dp 换算，不再写死 px。
+    val edgeWidth = remember(density) { with(density) { LensEdgeWidth.toPx() } }
+    val refractStrength = remember(density) { with(density) { LensRefractStrength.toPx() } }
 
     var islandOrigin by remember { mutableStateOf(Offset.Zero) }
 
@@ -531,6 +555,8 @@ private fun LiquidGlassIsland(
                                 heightPx = h,
                                 cornerPx = cornerPx,
                                 blurRadiusPx = blurRadiusPx,
+                                edgeWidth = edgeWidth,
+                                refractStrength = refractStrength,
                                 dark = dark,
                                 lensShader = lensShader
                             )
@@ -886,6 +912,8 @@ private fun buildIslandRenderEffect(
     heightPx: Float,
     cornerPx: Float,
     blurRadiusPx: Float,
+    edgeWidth: Float,
+    refractStrength: Float,
     dark: Boolean,
     lensShader: LiquidGlassLensShader?
 ): RenderEffect? {
@@ -901,6 +929,8 @@ private fun buildIslandRenderEffect(
                 widthPx = widthPx,
                 heightPx = heightPx,
                 cornerPx = cornerPx,
+                edgeWidth = edgeWidth,
+                refractStrength = refractStrength,
                 dark = dark
             ) ?: return@runCatching null
             // createChainEffect(outer, inner)：先模糊，再做透镜折射。
@@ -913,9 +943,9 @@ private fun buildIslandRenderEffect(
 /**
  * Android 13+ (API 33+) 轻量液态透镜 AGSL 渲染器。
  *
- * - 仅做边缘弧面折射（SDF 圆角矩形，边缘 [LensEdgePx] px 内）；
- * - 折射强度 [LensRefractStrength] px，配 1.08 / 1.0 / 0.92 的微弱 RGB 色散；
- * - 边缘菲涅耳提亮让玻璃厚度感更真实；
+ * - 仅做边缘弧面折射（SDF 圆角矩形，边缘 [edgeWidthPx] 内，按密度从 14dp 换算）；
+ * - 折射强度 [refractPx]（12dp 换算），配 1.18 / 1.0 / 0.82 的明显 RGB 色散；
+ * - 左上 0.34 / 右下 0.14 双侧菲涅耳镜面亮边，玻璃厚度与边缘通透感更强；
  * - RuntimeShader 单例缓存，uniform 仅在 `size > 0` 时写入，零每帧分配。
  */
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
@@ -932,6 +962,8 @@ internal class LiquidGlassLensShader private constructor(
         widthPx: Float,
         heightPx: Float,
         cornerPx: Float,
+        edgeWidth: Float,
+        refractStrength: Float,
         dark: Boolean
     ): AndroidRenderEffect? {
         if (widthPx <= 0f || heightPx <= 0f) return null
@@ -939,10 +971,20 @@ internal class LiquidGlassLensShader private constructor(
         return runCatching {
             shader.setFloatUniform("uSize", widthPx, heightPx)
             shader.setFloatUniform("uCorner", safeCorner)
-            shader.setFloatUniform("uEdge", LensEdgePx)
-            shader.setFloatUniform("uRefract", LensRefractStrength)
-            shader.setFloatUniform("uDispersion", 1.08f, 1.0f, 0.92f)
-            shader.setFloatUniform("uRim", if (dark) 0.26f else 0.38f)
+            shader.setFloatUniform("edgeWidth", edgeWidth.coerceAtLeast(1f))
+            shader.setFloatUniform("refractStrength", refractStrength.coerceAtLeast(1f))
+            shader.setFloatUniform(
+                "uDispersion",
+                LensDispersionR,
+                LensDispersionG,
+                LensDispersionB
+            )
+            // 左上迎光更强，深色模式略压一档避免过曝。
+            shader.setFloatUniform(
+                "uRim",
+                if (dark) LensRimLightDark else LensRimLightDark + 0.06f
+            )
+            shader.setFloatUniform("uRimShadow", LensRimLightBright)
             lensEffect
         }.getOrNull()
     }
@@ -968,17 +1010,21 @@ internal fun rememberLiquidGlassLensShader(): LiquidGlassLensShader? {
 }
 
 /**
- * 极轻量 AGSL 透镜：SDF 圆角矩形边缘弧面折射 + 微弱 RGB 色散 + 菲涅耳边缘提亮。
+ * 强折射 AGSL 液态透镜：SDF 圆角矩形边缘弧面折射 + 明显 RGB 色散 + 双侧菲涅耳镜面亮边。
  * 无循环、无噪声采样，单次片元仅几次乘加，GPU 开销可忽略。
+ *
+ * 折射带宽 [uEdgeWidth] 与强度 [uRefractStrength] 都由 Compose 侧按 `LocalDensity`
+ * 从 14dp / 12dp 换算成像素后写入，因此不同 dpi 屏幕上的视觉宽度保持一致。
  */
 private const val LIQUID_GLASS_LENS_AGSL = """
 uniform shader content;
 uniform float2 uSize;
 uniform float uCorner;
-uniform float uEdge;
-uniform float uRefract;
+uniform float edgeWidth;
+uniform float refractStrength;
 uniform float3 uDispersion;
 uniform float uRim;
+uniform float uRimShadow;
 
 float sdRoundRect(float2 p, float2 halfSize, float r) {
     float2 q = abs(p) - halfSize + float2(r);
@@ -995,12 +1041,14 @@ half4 main(float2 fragCoord) {
     float r = clamp(uCorner, 0.0, min(halfSize.x, halfSize.y));
     float d = sdRoundRect(p, halfSize, r);
 
-    // 0 = 贴边，1 = 距边缘 >= uEdge 的内部
-    float t = clamp(-d / max(uEdge, 1.0), 0.0, 1.0);
-    float falloff = (1.0 - t) * (1.0 - t);
+    // 0 = 贴边，1 = 距边缘 >= edgeWidth 的内部
+    float t = clamp(-d / max(edgeWidth, 1.0), 0.0, 1.0);
+    // 二次曲线：折射集中在最外侧弧面上，往里迅速衰减，弧面感更"圆"。
+    float edgeBand = 1.0 - t;
+    float curve = edgeBand * edgeBand;
 
     float2 dir = p / max(length(p), 0.001);
-    float bend = uRefract * falloff;
+    float bend = refractStrength * curve;
 
     half4 sr = content.eval(clampCoord(fragCoord + dir * bend * uDispersion.x));
     half4 sg = content.eval(clampCoord(fragCoord + dir * bend * uDispersion.y));
@@ -1008,8 +1056,11 @@ half4 main(float2 fragCoord) {
 
     float3 col = float3(float(sr.r), float(sg.g), float(sb.b));
 
-    // 边缘菲涅耳提亮（越贴边越亮）
-    float rim = falloff * falloff * uRim;
+    // 双侧菲涅耳镜面亮边：左上迎光更强（uRim），右下补一层更弱的背光折射边（uRimShadow）。
+    // dot(dir, float2(-0.7071, -0.7071)) 在左上为正、右下为负，据此分出两侧。
+    float upLeft = clamp(dot(dir, float2(-0.7071, -0.7071)), 0.0, 1.0);
+    float downRight = clamp(dot(dir, float2(0.7071, 0.7071)), 0.0, 1.0);
+    float rim = curve * (upLeft * uRim + downRight * uRimShadow);
     col += float3(rim);
 
     half alpha = max(max(sr.a, sg.a), sb.a);

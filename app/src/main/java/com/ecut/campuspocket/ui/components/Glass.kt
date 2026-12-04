@@ -1,9 +1,15 @@
 package com.ecut.campuspocket.ui.components
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -14,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.ecut.campuspocket.ui.theme.GlowBlue
 import com.ecut.campuspocket.ui.theme.GlowTeal
@@ -37,7 +44,12 @@ fun GlassBackdrop(modifier: Modifier = Modifier) {
     WeatherAtmosphereBackdrop(modifier = modifier)
 }
 
-/** 玻璃卡片的底色渐变：更通透的对角折射层，自然透出背后的动态天气氛围。 */
+/**
+ * 玻璃卡片的底色渐变：更通透的对角折射层，自然透出背后的动态天气氛围。
+ *
+ * 深色不再用带灰绿的中性色叠三层（会发闷、发灰），改为「极薄白高光 → 深海蓝玻璃体」的两段式：
+ * 玻璃板自身几乎不着色，颜色与亮度全部交给背后的天气氛围，卡片因此更清澈通透。
+ */
 @Composable
 fun glassBodyBrush(tinted: Boolean = false): Brush {
     val dark = isGlassDark()
@@ -47,9 +59,8 @@ fun glassBodyBrush(tinted: Boolean = false): Brush {
         if (dark) {
             Brush.linearGradient(
                 listOf(
-                    Color(0xFF21373C).copy(alpha = 0.46f),
-                    Color(0xFF132227).copy(alpha = 0.28f),
-                    Color(0xFF192B33).copy(alpha = 0.36f)
+                    Color.White.copy(alpha = 0.10f),
+                    Color(0xFF142430).copy(alpha = 0.26f)
                 )
             )
         } else if (tinted) {
@@ -205,6 +216,158 @@ fun GlassOverlay(modifier: Modifier = Modifier) {
             cap = StrokeCap.Round
         )
     }
+}
+
+/** 卡片圆角：`AppCard` 与前景天气交互层共用同一半径，保证边缘高光贴合。 */
+internal val AppCardShapeRadius = 26.dp
+
+/** 卡片外圈锐利菲涅耳亮边宽度：0.9dp，画在着色层之外，任何缩放下都保持锐利。 */
+internal val CardFresnelWidth = 0.9.dp
+
+/**
+ * 卡片玻璃板的外圈「对角菲涅耳亮边」：左上纯白镜面高光 → 右下青紫色散折射边。
+ *
+ * 与全屏底栏的描边同源但更收敛：卡片面积小，亮边太散会糊成白框。
+ */
+@Composable
+fun glassCardRimBrush(): Brush = remember {
+    Brush.linearGradient(
+        colors = listOf(
+            // 左上迎光面：纯白镜面高光
+            Color.White.copy(alpha = 0.68f),
+            Color.White.copy(alpha = 0.18f),
+            // 中段极淡色散
+            GlowTeal.copy(alpha = 0.16f),
+            // 右下背光面：青紫折射边
+            GlowViolet.copy(alpha = 0.26f)
+        )
+    )
+}
+
+/** 卡片内圈柔和折光暗影：底部更沉，模拟玻璃板的厚度与折射吸收。 */
+@Composable
+private fun cardInnerShadowBrush(): Brush = remember {
+    Brush.verticalGradient(
+        colors = listOf(
+            Color.Black.copy(alpha = 0.06f),
+            Color.Transparent,
+            Color.Black.copy(alpha = 0.16f)
+        )
+    )
+}
+
+/**
+ * 卡片玻璃板的立体光学层（纯 Canvas，零模糊 Pass）。
+ *
+ * 之所以不再走 `hazeEffect`：每张卡片各挂一层真背景模糊，滚动时 120Hz 上会
+ * 反复重采整屏内容做高斯模糊，是真实设备掉帧的主因。这里改为纯解析绘制：
+ * 1. 内圈柔和折光暗影——营造玻璃板厚度，替代模糊带来的「雾感」；
+ * 2. 迎光边缘的动态镜面扫光——光源方向取自当前天气氛围（晴/雨/雪/夜），
+ *    倾角复用背景层已有的重力传感器状态（[WeatherTiltProbe]），拿不到则平滑降级为 0。
+ *
+ * 扫光动画值只保留为 `State<Float>` 并在 Draw 阶段读取，**滚动期间 0 次重组**。
+ * 天气色同样在 Draw 阶段读取（无限动画本身每帧都会重绘，因此无需再订阅 StateFlow）。
+ */
+@Composable
+fun GlassCardOptics(
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = AppCardShapeRadius
+) {
+    val innerShadow = cardInnerShadowBrush()
+    val sweep = rememberCardSpecularSweep()
+
+    Canvas(modifier = modifier) {
+        val cornerPx = cornerRadius.toPx()
+        // 1. 内圈柔和折光暗影（玻璃板厚度感）
+        val inset = 1.4.dp.toPx()
+        val innerW = (size.width - inset * 2f).coerceAtLeast(1f)
+        val innerH = (size.height - inset * 2f).coerceAtLeast(1f)
+        drawRoundRect(
+            brush = innerShadow,
+            topLeft = Offset(inset, inset),
+            size = Size(innerW, innerH),
+            cornerRadius = CornerRadius(cornerPx, cornerPx),
+            style = Stroke(width = 2.2.dp.toPx())
+        )
+
+        // 2. 迎光边缘的动态镜面扫光：沿卡片顶边流动，光色跟随天气氛围。
+        //    全部使用原始 float / 内联 Color，Draw 阶段零对象分配。
+        val atmosphere = WeatherAtmosphereState.state.value
+        val tiltX = WeatherTiltProbe.x
+        val lightDirX: Float
+        val lightColor: Color
+        val lightAlpha: Float
+        when (atmosphere.scene) {
+            WeatherScene.CLEAR -> if (atmosphere.isNight) {
+                // 夜间：冷银色月光自左上斜掠
+                lightDirX = -0.86f - tiltX * 0.12f
+                lightColor = Color(0xFFD9E8FF)
+                lightAlpha = 0.34f
+            } else {
+                // 白天：暖金日光自右上斜射
+                lightDirX = 0.86f + tiltX * 0.12f
+                lightColor = Color(0xFFFFE2B0)
+                lightAlpha = 0.46f
+            }
+            WeatherScene.RAIN, WeatherScene.THUNDER -> {
+                lightDirX = 0.62f + tiltX * 0.16f
+                lightColor = Color(0xFFCDE9FF)
+                lightAlpha = 0.26f
+            }
+            WeatherScene.SNOW -> {
+                lightDirX = 0.70f + tiltX * 0.14f
+                lightColor = Color(0xFFF2FAFF)
+                lightAlpha = 0.40f
+            }
+            WeatherScene.CLOUDY, WeatherScene.FOG, WeatherScene.DEFAULT -> {
+                lightDirX = 0.80f + tiltX * 0.10f
+                lightColor = Color(0xFFEAF1FA)
+                lightAlpha = 0.20f
+            }
+        }
+
+        val progress = sweep.value
+        val bandWidth = (size.width * 0.34f).coerceAtLeast(1f)
+        val travel = size.width + bandWidth * 2f
+        // 光源在右侧时扫光右行；光源在左侧（夜间月光）时反向。
+        val headX = if (lightDirX >= 0f) {
+            -bandWidth + travel * progress
+        } else {
+            size.width + bandWidth - travel * progress
+        }
+        val sweepBrush = Brush.horizontalGradient(
+            colors = listOf(
+                Color.Transparent,
+                lightColor.copy(alpha = lightAlpha),
+                Color.Transparent
+            ),
+            startX = headX,
+            endX = headX + bandWidth
+        )
+        val edgeY = 1.2.dp.toPx()
+        drawLine(
+            brush = sweepBrush,
+            start = Offset(headX, edgeY),
+            end = Offset(headX + bandWidth, edgeY),
+            strokeWidth = 1.1.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+/** 卡片镜面扫光的慢速循环钟：只在 Draw 阶段读取，滚动期间 0 次重组。 */
+@Composable
+private fun rememberCardSpecularSweep(): State<Float> {
+    val transition = rememberInfiniteTransition(label = "cardSpecularSweep")
+    return transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 7_200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "cardSpecularSweepProgress"
+    )
 }
 
 /** 深色模式下的玻璃阴影颜色。 */

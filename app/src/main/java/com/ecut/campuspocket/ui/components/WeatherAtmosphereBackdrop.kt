@@ -89,6 +89,15 @@ object WeatherAtmosphereState {
         )
     }
 
+    /**
+     * 重置为「实况」默认氛围，等待真实天气回填。
+     *
+     * 供 Debug 预览开关从「晴 / 云 / 雨 / 雪」切回实况使用；Release 路径不会调用。
+     */
+    fun reset() {
+        _state.value = WeatherAtmosphere()
+    }
+
     internal fun sceneForWmoCode(code: Int): WeatherScene = when (code) {
         0, 1 -> WeatherScene.CLEAR
         2, 3 -> WeatherScene.CLOUDY
@@ -282,7 +291,34 @@ private class ParallaxHolder {
     @Volatile var y: Float = 0f
 }
 
-private fun isWeatherMotionEnabled(context: Context): Boolean {
+/**
+ * 全局重力倾角探针：把背景层已经平滑过的传感器倾角暴露给卡片材质与前景天气交互层，
+ * 让卡片镜面扫光、雨滴斜角、光束方向都与设备姿态一致。
+ *
+ * - 只做**读取**，不额外注册任何传感器（背景层已注册，退后台随之归零）；
+ * - 写入的是普通 `@Volatile` 字段，**不经过 Compose 快照**，因此姿态变化 0 次重组；
+ * - 拿不到传感器（无 provider / 预览 / 传感器缺失）时恒为 0，材质自动平滑降级为固定光源。
+ */
+object WeatherTiltProbe {
+    @Volatile var x: Float = 0f
+        internal set
+    @Volatile var y: Float = 0f
+        internal set
+
+    /** 背景层每次收到传感器数据后写入（普通字段赋值，零重组）。 */
+    internal fun update(tiltX: Float, tiltY: Float) {
+        x = tiltX
+        y = tiltY
+    }
+
+    /** 动效关闭 / 传感器解绑时归零，让材质回到固定光源的平滑降级状态。 */
+    internal fun reset() {
+        x = 0f
+        y = 0f
+    }
+}
+
+internal fun isWeatherMotionEnabled(context: Context): Boolean {
     val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
     if (powerManager?.isPowerSaveMode == true) return false
     val animScale = runCatching {
@@ -305,6 +341,7 @@ private fun rememberWeatherParallaxHolder(enabled: Boolean): ParallaxHolder {
         if (!enabled) {
             holder.x = 0f
             holder.y = 0f
+            WeatherTiltProbe.reset()
             return@DisposableEffect onDispose {}
         }
         val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
@@ -320,6 +357,8 @@ private fun rememberWeatherParallaxHolder(enabled: Boolean): ParallaxHolder {
                 val ny = ((event.values[1] - 6.0f) / 5.5f).coerceIn(-1f, 1f)
                 holder.x += (nx - holder.x) * 0.08f
                 holder.y += (ny - holder.y) * 0.08f
+                // 同步给卡片材质与前景交互层：普通字段写入，0 次重组。
+                WeatherTiltProbe.update(holder.x, holder.y)
             }
 
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -354,6 +393,7 @@ private fun rememberWeatherParallaxHolder(enabled: Boolean): ParallaxHolder {
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             unregister()
+            WeatherTiltProbe.reset()
         }
     }
 

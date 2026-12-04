@@ -58,7 +58,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,9 +82,11 @@ import com.ecut.campuspocket.ui.components.GlassOverlay
 import com.ecut.campuspocket.ui.components.IconBadge
 import com.ecut.campuspocket.ui.components.LiquidGlassBottomBar
 import com.ecut.campuspocket.ui.components.LiquidGlassTabItem
+import com.ecut.campuspocket.ui.components.LocalWeatherCardRegistry
+import com.ecut.campuspocket.ui.components.WeatherCardBoundsRegistry
+import com.ecut.campuspocket.ui.components.WeatherForegroundOverlay
 import com.ecut.campuspocket.ui.components.liquidGlassBackdropSource
 import com.ecut.campuspocket.ui.components.rememberLiquidGlassBackdropState
-import com.ecut.campuspocket.ui.components.glassBodyBrush
 import com.ecut.campuspocket.ui.components.glassBorderBrush
 import com.ecut.campuspocket.ui.components.isGlassDark
 import com.ecut.campuspocket.ui.screens.HyperWeatherScreen
@@ -139,21 +140,9 @@ import com.ecut.campuspocket.ui.screens.SyncScreen
 import com.ecut.campuspocket.ui.screens.TodayScreen
 import com.ecut.campuspocket.ui.screens.UjingLoginWebViewScreen
 import com.ecut.campuspocket.ui.screens.UjingScreen
-import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-/**
- * 全局 haze 背景采样源。
- *
- * [CampusPocketRoot] 会把它挂在页面内容层的 `hazeSource(rootHazeState)` 上，
- * 再通过 `CompositionLocalProvider` 向下提供；[AppCard] 等子组件读取后
- * 用 `.hazeEffect(state)` 实现真背景模糊。无 provider 时（预览 / 独立弹窗）为 null，
- * 组件自动回退半透明渐变玻璃。
- */
-val LocalHazeState = compositionLocalOf<HazeState?> { null }
 
 private data class TabItem(
     val route: String,
@@ -212,8 +201,9 @@ fun CampusPocketRoot(
     val backdropState = rememberLiquidGlassBackdropState()
     val layoutDirection = LocalLayoutDirection.current
     val showBottomBar = currentRoute != null && currentRoute in topLevelRoutes
-    // 真背景模糊采样源：hazeSource 挂在页面内容层，子组件通过 LocalHazeState 取用。
-    val rootHazeState = remember { HazeState() }
+    // 卡片碰撞注册表（普通 ConcurrentHashMap）：供前景天气交互层做落点/积雪/光束定位。
+    // 全应用只此一份，向下通过 staticCompositionLocalOf 下发，滚动期间 0 次重组。
+    val weatherCardRegistry = remember { WeatherCardBoundsRegistry() }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         scope.launch { CampusNetworkStatus.refresh() }
@@ -329,24 +319,20 @@ fun CampusPocketRoot(
         }
     ) { innerPadding ->
         // 背景和页面内容放在同一个 Box 内，并记录到 GraphicsLayer 供底栏真实采样。
+        // 性能（120Hz 止血）：全应用只保留这一处 `.liquidGlassBackdropSource(backdropState)`
+        // 单次背景采样；卡片不再各自挂 hazeSource/hazeEffect，滚动期间无重复整屏模糊采样。
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .liquidGlassBackdropSource(backdropState)
         ) {
-            // hazeSource 只挂在背景层（GlassBackdrop）上；下面的页面内容是它的「兄弟节点」，
-            // 这样 AppCard 的 hazeEffect 才能采到真实背景（hazeEffect 不能嵌在自己的 hazeSource 内部）。
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .hazeSource(rootHazeState)
-            ) {
+            Box(Modifier.fillMaxSize()) {
                 GlassBackdrop()
             }
             val hasTopBanner = (networkState is CampusNetworkState.OffCampus &&
                 currentRoute != Routes.VPN_LOGIN &&
                 currentRoute != Routes.VPN_PORTAL) || sessionExpired
-            CompositionLocalProvider(LocalHazeState provides rootHazeState) {
+            CompositionLocalProvider(LocalWeatherCardRegistry provides weatherCardRegistry) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -807,8 +793,14 @@ fun CampusPocketRoot(
                 )
             }
             }
-        }
-            }
+            }  // ===== composable / NavHost / Column 依次闭合 =====
+            // 前景「天气 × 卡片」物理交互层：
+            // 与 Column 同为内容 Box 的子节点，因此叠在页面内容（NavHost）之上、
+            // Scaffold 的 bottomBar（LiquidGlassBottomBar）之下；纯 Canvas 绘制，
+            // 不挂 pointerInput / clickable，因此完全不拦截触摸，列表照常滑动、卡片照常点击。
+            // 注意：必须在 CompositionLocalProvider 内部，否则读不到卡片注册表。
+            WeatherForegroundOverlay(Modifier.fillMaxSize())
+            }  // ===== CompositionLocalProvider 闭合 =====
         }
         }
         if (showQuickActions) {

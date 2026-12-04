@@ -70,6 +70,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ecut.campuspocket.AppContainer
+import com.ecut.campuspocket.BuildConfig
 import com.ecut.campuspocket.data.ClassTimes
 import com.ecut.campuspocket.data.local.CourseEntity
 import com.ecut.campuspocket.data.notifications.LiveUpdateManager
@@ -102,6 +103,7 @@ import com.ecut.campuspocket.ui.components.liquidGlassBottomBarContentInset
 import com.ecut.campuspocket.ui.components.SectionHeader
 import com.ecut.campuspocket.ui.components.StatusDot
 import com.ecut.campuspocket.ui.components.ThinDivider
+import com.ecut.campuspocket.ui.components.WeatherAtmosphereState
 import com.ecut.campuspocket.ui.components.glassBodyBrush
 import com.ecut.campuspocket.ui.components.glassBorderBrush
 import com.ecut.campuspocket.ui.theme.CourseAmber
@@ -995,12 +997,53 @@ private fun TodayScheduleWeatherCard(
                         onSelectLocation(WeatherClient.FUZHOU)
                         showLocationDialog = false
                     }
+                    // 仅 Debug 包展示：真机一键验收四种天气与「天气 × 卡片」物理交互。
+                    // Release 包通过 BuildConfig.DEBUG 编译期常量裁剪，不展示也不占体积。
+                    if (BuildConfig.DEBUG) {
+                        Spacer(Modifier.height(10.dp))
+                        ThinDivider()
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "预览：实况 / 晴 / 云 / 雨 / 雪",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            WeatherPreviewChip("晴", 0)
+                            WeatherPreviewChip("云", 3)
+                            WeatherPreviewChip("雨", 63)
+                            WeatherPreviewChip("雪", 73)
+                            WeatherPreviewChip("实况", null)
+                        }
+                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = { showLocationDialog = false }) { Text("关闭") }
             }
         )
+    }
+}
+
+/**
+ * Debug 专用天气预览小按钮：直接调用 [WeatherAtmosphereState] 的更新/重置接口。
+ *
+ * @param weatherCode 传 null 表示「实况」——重置为默认氛围，等待真实天气回填。
+ */
+@Composable
+private fun WeatherPreviewChip(label: String, weatherCode: Int?) {
+    TextButton(
+        onClick = {
+            if (weatherCode == null) {
+                WeatherAtmosphereState.reset()
+            } else {
+                WeatherAtmosphereState.update(weatherCode)
+            }
+        },
+        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+    ) {
+        Text(text = label, style = MaterialTheme.typography.labelMedium)
     }
 }
 

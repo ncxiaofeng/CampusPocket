@@ -30,9 +30,15 @@ android {
         vectorDrawables { useSupportLibrary = true }
 
         // 分发只保留手机常见架构，去掉 x86 模拟器库（ML Kit/SQLCipher 各占数 MB）。
+        // 0.7.6 起只保留 arm64-v8a：armeabi-v7a 的 SQLCipher / ML Kit 原生库再省约 20 MB，
+        // 不改分包文件名结构，兼容现有单 APK 发布流水线。
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            abiFilters += listOf("arm64-v8a")
         }
+
+        // 裁剪多余小语种资源：只保留中文（含简体区域）与英文。
+        // 依赖库自带的几十种 locale 字符串/图片不再打进 APK。
+        resourceConfigurations += listOf("zh", "zh-rCN", "en")
     }
 
     signingConfigs {
