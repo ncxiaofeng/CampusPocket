@@ -488,10 +488,204 @@ class NavTabItem {
   const NavTabItem(this.label, this.icon, this.activeIcon);
 }
 
+/// 液态玻璃 3D 物理折射透镜的程序缓存与降级开关。
+///
+/// 与 Android `LiquidGlassBottomBar.kt` 的 `LIQUID_GLASS_LENS_AGSL` 同源光学模型：
+/// 解析 SDF 圆角矩形 + 四分之一圆弧凸面法线 → 斯涅尔定律三通道 RGB 色散
+/// → Schlick 菲涅耳轮廓反射 → Blinn-Phong 镜面高光。
+///
+/// 降级策略（绝不崩溃）：
+/// - 程序未加载完成 / 加载失败（旧版 Flutter、Skia 后端、资源缺失、编译期不识别）：
+///   回退到既有的 `ImageFilter.blur(sigmaX: 22, sigmaY: 22)`；
+/// - 运行时不支持 `ImageFilter.shader`：同样回退；
+/// - 所有着色器构造都包在 `try-catch` 内，任何异常都只影响视觉，不影响功能。
+class LiquidGlassLens {
+  LiquidGlassLens._();
+
+  /// 与 `pubspec.yaml` 里 `flutter: shaders:` 声明保持一致的资源路径。
+  static const String assetPath = 'shaders/liquid_glass_lens.frag';
+
+  /// 凸面弧带宽度（逻辑像素，对应 Android 的 `15.dp`）。
+  static const double bevelWidth = 15.0;
+
+  /// 玻璃厚度（逻辑像素，对应 Android 的 `18.dp`）。
+  static const double thickness = 18.0;
+
+  /// 前置轻模糊 sigma（对应 Android 的 `6.dp` 模糊）。
+  static const double preBlurSigma = 8.0;
+
+  /// 降级时使用的原有模糊 sigma，保持与升级前完全一致的观感。
+  static const double fallbackBlurSigma = 22.0;
+
+  static FragmentProgram? _program;
+  static Future<void>? _loading;
+  static bool _failed = false;
+
+  /// 缓存世代：加载成功或永久失败时 +1，供上层缓存失效（程序是异步就绪的）。
+  static int _generation = 0;
+  static int get generation => _generation;
+
+  /// 程序是否已经可用（同步读取，供 build 阶段判定；不做任何 await）。
+  static bool get isReady => _program != null;
+
+  /// 预加载 GLSL 程序。重复调用安全，失败只记录一次并永久回退。
+  static Future<void> warmUp() {
+    if (_program != null || _failed) return Future<void>.value();
+    return _loading ??= _load();
+  }
+
+  static Future<void> _load() async {
+    try {
+      _program = await FragmentProgram.fromAsset(assetPath);
+    } catch (_) {
+      // 旧版 Flutter / Skia 后端 / 资源未打包：永久回退到纯模糊，不重试、不崩溃。
+      _failed = true;
+      _program = null;
+    } finally {
+      _generation++;
+    }
+  }
+
+  /// 构造单座玻璃岛的背景滤镜。
+  ///
+  /// [sizePx] / [radiusPx] 必须是设备像素（FragCoord 坐标系），
+  /// [dpr] 用于把 dp 常量换算成设备像素。
+  /// 返回 `null` 表示应当降级到纯模糊。
+  static ImageFilter? buildFilter({
+    required Size sizePx,
+    required double radiusPx,
+    required double dpr,
+    required bool isDark,
+  }) {
+    final program = _program;
+    if (program == null) return null;
+    if (sizePx.width <= 0 || sizePx.height <= 0) return null;
+    final scale = dpr <= 0 ? 1.0 : dpr;
+    try {
+      final shader = program.fragmentShader();
+      // uniform 顺序必须与 .frag 声明完全一致：
+      // uSize(2) → uCornerRadius(1) → uBevelWidth(1) → uThickness(1)
+      // → uTilt(2) → uDark(1)。采样器 uTexture 在 `ImageFilter.shader` 管线中
+      // 由背景截图隐式提供，不参与 float uniform 索引。
+      shader.setFloat(0, sizePx.width);
+      shader.setFloat(1, sizePx.height);
+      shader.setFloat(
+        2,
+        radiusPx.clamp(0.0, sizePx.shortestSide / 2).toDouble(),
+      );
+      shader.setFloat(3, bevelWidth * scale);
+      shader.setFloat(4, thickness * scale);
+      // 无传感器数据时固定为平滑的 (0, 0)，高光回到固定光源。
+      shader.setFloat(5, 0.0);
+      shader.setFloat(6, 0.0);
+      shader.setFloat(7, isDark ? 1.0 : 0.0);
+
+      return ImageFilter.compose(
+        outer: ImageFilter.shader(shader),
+        inner: ImageFilter.blur(sigmaX: preBlurSigma, sigmaY: preBlurSigma),
+      );
+    } catch (_) {
+      // 任何构造期异常（含运行时不支持 ImageFilter.shader）都回退，绝不上抛。
+      return null;
+    }
+  }
+
+  /// 降级滤镜：与升级前的 `BackdropFilter` 观感完全一致。
+  static ImageFilter fallbackFilter() =>
+      ImageFilter.blur(sigmaX: fallbackBlurSigma, sigmaY: fallbackBlurSigma);
+}
+
+/// 单座玻璃岛的背景滤镜层：优先 3D 折射，任何情况下都能安全降级。
+///
+/// - 在布局阶段拿到精确的设备像素尺寸后才构造 `FragmentShader`，
+///   避免 `uSize = 0` 让 GLSL 端除零；
+/// - 已按 `(尺寸, 圆角, 深浅色)` 缓存滤镜实例，稳态下 0 次重复分配。
+class _LiquidGlassBackdrop extends StatefulWidget {
+  final bool isDark;
+  final double radius;
+  final Widget child;
+
+  const _LiquidGlassBackdrop({
+    required this.isDark,
+    required this.radius,
+    required this.child,
+  });
+
+  @override
+  State<_LiquidGlassBackdrop> createState() => _LiquidGlassBackdropState();
+}
+
+class _LiquidGlassBackdropState extends State<_LiquidGlassBackdrop> {
+  ImageFilter? _cached;
+  double _cachedW = -1;
+  double _cachedH = -1;
+  double _cachedRadius = -1;
+  bool? _cachedDark;
+
+  /// 缓存世代：程序异步就绪（或永久失败）后必须让缓存失效，
+  /// 否则首帧构造的降级滤镜会被尺寸相同的缓存键永久复用。
+  int _cachedGeneration = -1;
+
+  @override
+  void initState() {
+    super.initState();
+    // 预加载完成后重建一次，让折射无缝接管（加载失败则永久停在模糊降级）。
+    if (!LiquidGlassLens.isReady) {
+      LiquidGlassLens.warmUp().then((_) {
+        if (mounted) setState(() {});
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // 无界约束下拿不到真实尺寸：直接降级，避免把 uSize = 0 传给 GLSL。
+        if (!constraints.hasBoundedWidth || !constraints.hasBoundedHeight) {
+          return BackdropFilter(
+            filter: LiquidGlassLens.fallbackFilter(),
+            child: widget.child,
+          );
+        }
+        final sizePx = Size(
+          constraints.maxWidth * dpr,
+          constraints.maxHeight * dpr,
+        );
+        final radiusPx = widget.radius * dpr;
+        final generation = LiquidGlassLens.generation;
+        if (_cached == null ||
+            _cachedW != sizePx.width ||
+            _cachedH != sizePx.height ||
+            _cachedRadius != radiusPx ||
+            _cachedDark != widget.isDark ||
+            _cachedGeneration != generation) {
+          _cachedW = sizePx.width;
+          _cachedH = sizePx.height;
+          _cachedRadius = radiusPx;
+          _cachedDark = widget.isDark;
+          _cachedGeneration = generation;
+          _cached = LiquidGlassLens.buildFilter(
+                sizePx: sizePx,
+                radiusPx: radiusPx,
+                dpr: dpr,
+                isDark: widget.isDark,
+              ) ??
+              LiquidGlassLens.fallbackFilter();
+        }
+        return BackdropFilter(filter: _cached!, child: widget.child);
+      },
+    );
+  }
+}
+
 /// 分离式双玻璃岛底栏（左侧 4 Tab 液态玻璃主胶囊 + 右侧独立圆形玻璃 `+` 岛）。
 ///
 /// 光学层级（自下而上）：
-/// 1. 同源 [BackdropFilter]（sigma 22）真背景模糊；
+/// 1. 同源 [BackdropFilter]：优先 3D 物理折射（`shaders/liquid_glass_lens.frag`
+///    解析 SDF + 斯涅尔 RGB 色散 + 菲涅耳 + Blinn-Phong），
+///    环境不支持时无缝降级为原有的 `sigma 22` 真背景模糊（详见 [LiquidGlassLens]）；
 /// 2. 极薄渐变着色（浅色 `White 0.24 → 0.14`，深色 `#101820 0.34 → 0.22`）；
 /// 3. 0.85px 锐利菲涅耳描边（画在模糊层之外，不被模糊）；
 /// 4. 选中项内置 [AnimatedPositioned] 液态透镜滑块。
@@ -627,8 +821,10 @@ class _GlassIsland extends StatelessWidget {
       ),
       child: ClipRRect(
         borderRadius: radius,
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+        // 3D 物理折射优先；不支持时内部自动降级为 sigma 22 的纯模糊。
+        child: _LiquidGlassBackdrop(
+          isDark: isDark,
+          radius: radius.topLeft.x,
           child: Stack(
             children: [
               // 极薄光学着色：只做轻微调色，让真实采样透出来。
@@ -782,8 +978,10 @@ class _GlassAddIsland extends StatelessWidget {
         ],
       ),
       child: ClipOval(
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+        // 右侧圆球同样走 3D 折射（圆角半径 = 直径 / 2），降级时回到 sigma 22 模糊。
+        child: _LiquidGlassBackdrop(
+          isDark: isDark,
+          radius: size / 2,
           child: Stack(
             children: [
               Positioned.fill(

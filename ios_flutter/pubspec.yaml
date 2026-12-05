@@ -23,3 +23,6 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  # 液态玻璃 3D 物理折射透镜（Impeller 原生 GLSL，与 Android AGSL 同源光学模型）。
+  shaders:
+    - shaders/liquid_glass_lens.frag

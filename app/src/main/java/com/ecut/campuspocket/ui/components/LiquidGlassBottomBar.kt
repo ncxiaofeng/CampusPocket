@@ -126,26 +126,23 @@ private val IslandShadowElevation = 16.dp
 /** 深色模式下 `+` 图标使用的高对比品牌浅绿。 */
 private val AddIconGreenDark = Color(0xFF5BE39B)
 
-/** 边缘弧面宽度（dp）：按 `LocalDensity` 换算成 px，保证不同 dpi 下折射带视觉宽度一致。 */
-private val LensEdgeWidth = 14.dp
+/**
+ * 边缘弧面宽度（dp）：按 `LocalDensity` 换算成 px 后作为 `uBevelWidth` 传入 Shader，
+ * 保证不同 dpi 下四分之一圆弧凸面的视觉宽度一致。
+ */
+private val LensBevelWidth = 15.dp
 
-/** 折射强度（dp）：同步按密度换算，高 dpi 屏上边缘拉弯幅度与低 dpi 屏相当。 */
-private val LensRefractStrength = 12.dp
+/**
+ * 玻璃厚度（dp）：`uThickness`，直接决定斯涅尔折射的横向位移量——
+ * 越厚越"凸"，边缘拉弯越明显；同样按密度换算成 px。
+ */
+private val LensThickness = 18.dp
 
-/** API 33+ 背景采样层的模糊半径：从 16dp 降到 8dp，保留清晰轮廓供边缘折射拉弯。 */
-private val LensBlurRadius = 8.dp
+/** API 33+ 背景采样层的前置轻模糊：只做 6dp，保留清晰轮廓供边缘折射拉弯。 */
+private val LensBlurRadius = 6.dp
 
-/** API 31–32 无折射补偿，模糊半径略大一些。 */
-private val FallbackBlurRadius = 18.dp
-
-/** RGB 色散系数：拉大到 1.18 / 1.0 / 0.82，边缘色散更明显、更像真玻璃。 */
-private const val LensDispersionR = 1.18f
-private const val LensDispersionG = 1.0f
-private const val LensDispersionB = 0.82f
-
-/** 边缘菲涅耳镜面亮边强度：左上迎光更强，右下背光稍弱（整体压低，收敛刺眼白边）。 */
-private const val LensRimLightDark = 0.26f
-private const val LensRimLightBright = 0.10f
+/** API 31–32 无折射补偿，模糊半径略大一些（16dp）。 */
+private val FallbackBlurRadius = 16.dp
 
 /** 底栏布局占用的高度（不含系统导航栏安全区）。 */
 val LiquidGlassBottomBarHeight: Dp = BarHeight + BarBottomGap
@@ -201,9 +198,10 @@ fun Modifier.liquidGlassBackdropSource(state: LiquidGlassBackdropState): Modifie
  * 液态玻璃悬浮底栏 —— 分离式双玻璃岛（左侧 4 Tab 主胶囊 + 右侧独立圆形 `+` 岛）。
  *
  * 光学管线（严格按 API 级别分级，防崩防重影）：
- * - API 33+：背景采样层串联 `BlurEffect(16.dp)` 与轻量 AGSL `RuntimeShader`
- *   （SDF 圆角矩形边缘弧面折射 + 微弱 RGB 色散 + 边缘菲涅耳提亮）；
- * - API 31–32：只用 `BlurEffect(18.dp)`；
+ * - API 33+：先 `BlurEffect(6.dp)` 轻模糊，再由 3D 凸面 AGSL `RuntimeShader` 做物理折射
+ *   （`sdRoundRect` + 解析梯度构建四分之一圆弧凸面法线 → 斯涅尔定律三通道 RGB 色散
+ *   → Schlick 菲涅耳轮廓反射 + 随重力倾角滑动的 Blinn-Phong 镜面高光）；
+ * - API 31–32：只用 `BlurEffect(16.dp)`；
  * - API 26–30：跳过未模糊的 `drawLayer`，回退半透明渐变玻璃，彻底消除文字重影。
  *
  * 交互：
@@ -494,7 +492,9 @@ fun LiquidGlassBottomBar(
  *
  * 图层顺序（自下而上）：
  * 1. 真实背景采样层：API 31+ 才绘制（未模糊的 `drawLayer` 在 API 26–30 会造成文字重影，直接跳过）；
- * 2. 极薄光学着色：只做轻微调色 / 提亮，不盖住真实采样；
+ *    API 33+ 在这层上串联「6dp 轻模糊 → 3D 凸面折射」；
+ * 2. 极薄光学着色：只做轻微调色 / 提亮，不盖住真实采样。
+ *    折射生效时再压薄一档——底色与内部透光基底已由 Shader 负责，避免双重着色把折射洗掉；
  * 3. 0.65dp 锐利菲涅耳描边：画在模糊 / 着色层之外，永远保持锐利高光（透明度已压低）。
  */
 @Composable
@@ -508,10 +508,12 @@ private fun LiquidGlassIsland(
     content: @Composable BoxScope.() -> Unit
 ) {
     val density = LocalDensity.current
-    val tint = remember(dark) { islandTintBrush(dark) }
+    // 折射链路真正生效（API 33+ 且 RuntimeShader 创建成功）时才压薄外层着色。
+    val refractionActive = lensShader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    val tint = remember(dark, refractionActive) { islandTintBrush(dark, refractionActive) }
     val fresnel = remember(dark) { islandFresnelBrush(dark) }
     val cornerPx = remember(density, cornerRadius) { with(density) { cornerRadius.toPx() } }
-    // API 33+ 用 8dp（保留清晰轮廓给 AGSL 边缘折射拉弯）；API 31–32 用 18dp 补偿无折射。
+    // API 33+ 用 6dp 轻模糊（保留清晰轮廓给 AGSL 凸面折射拉弯）；API 31–32 用 16dp 补偿无折射。
     val blurRadiusPx = remember(density) {
         val radius = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             LensBlurRadius
@@ -520,9 +522,9 @@ private fun LiquidGlassIsland(
         }
         with(density) { radius.toPx() }
     }
-    // 折射弧面宽度与强度一律按 LocalDensity 从 dp 换算，不再写死 px。
-    val edgeWidth = remember(density) { with(density) { LensEdgeWidth.toPx() } }
-    val refractStrength = remember(density) { with(density) { LensRefractStrength.toPx() } }
+    // 弧面宽度与玻璃厚度一律按 LocalDensity 从 dp 换算，不再写死 px。
+    val bevelWidthPx = remember(density) { with(density) { LensBevelWidth.toPx() } }
+    val thicknessPx = remember(density) { with(density) { LensThickness.toPx() } }
 
     var islandOrigin by remember { mutableStateOf(Offset.Zero) }
 
@@ -555,8 +557,8 @@ private fun LiquidGlassIsland(
                                 heightPx = h,
                                 cornerPx = cornerPx,
                                 blurRadiusPx = blurRadiusPx,
-                                edgeWidth = edgeWidth,
-                                refractStrength = refractStrength,
+                                bevelWidthPx = bevelWidthPx,
+                                thicknessPx = thicknessPx,
                                 dark = dark,
                                 lensShader = lensShader
                             )
@@ -854,22 +856,28 @@ internal fun computeTabMetrics(
 /**
  * 底栏着色层：压薄到几乎只剩一层光学薄膜，让下面的真实模糊采样透出来。
  *
- * 浅色 `White(0.24f → 0.14f)`；深色 `Color(0xFF101820)(0.34f → 0.22f)`。
+ * - 非折射链路（API 26–32）保持原不透明度，保证低端机上仍有一定玻璃质感：
+ *   浅色 `White(0.24f → 0.14f)`；深色 `Color(0xFF101820)(0.34f → 0.22f)`；
+ * - 折射链路（API 33+）再把 alpha 压到约 55%，因为内部透光基底、菲涅耳与镜面高光
+ *   已经全部由 AGSL 负责，叠加过重会把凸面折射洗成一片灰雾。
  */
-private fun islandTintBrush(dark: Boolean): Brush = if (dark) {
-    Brush.verticalGradient(
-        listOf(
-            Color(0xFF101820).copy(alpha = 0.34f),
-            Color(0xFF101820).copy(alpha = 0.22f)
+private fun islandTintBrush(dark: Boolean, refractionActive: Boolean = false): Brush {
+    val scale = if (refractionActive) 0.55f else 1f
+    return if (dark) {
+        Brush.verticalGradient(
+            listOf(
+                Color(0xFF101820).copy(alpha = 0.34f * scale),
+                Color(0xFF101820).copy(alpha = 0.22f * scale)
+            )
         )
-    )
-} else {
-    Brush.verticalGradient(
-        listOf(
-            Color.White.copy(alpha = 0.24f),
-            Color.White.copy(alpha = 0.14f)
+    } else {
+        Brush.verticalGradient(
+            listOf(
+                Color.White.copy(alpha = 0.24f * scale),
+                Color.White.copy(alpha = 0.14f * scale)
+            )
         )
-    )
+    }
 }
 
 /**
@@ -904,8 +912,10 @@ private fun isGlassBlurSupported(): Boolean = Build.VERSION.SDK_INT >= Build.VER
 /**
  * 组装单座玻璃岛的背景采样 RenderEffect。
  *
- * - API 33+：[LiquidGlassLensShader] 折射（外层）串联平台高斯模糊（内层）；
- * - API 31–32：仅高斯模糊。
+ * - API 33+：[LiquidGlassLensShader] 3D 凸面折射（外层）串联平台轻模糊（内层）：
+ *   `createChainEffect(runtimeEffect, blurEffect)` 先做 6dp 模糊，再让凸面法线去折射模糊后的内容；
+ * - API 31–32：仅 `BlurEffect(16dp)`；
+ * - API 26–30：调用方直接跳过该图层（未模糊的 `drawLayer` 会造成文字重影）。
  *
  * 尺寸为 0 时返回 null，避免 `setFloatUniform` 抛 `IllegalArgumentException`。
  */
@@ -915,8 +925,8 @@ private fun buildIslandRenderEffect(
     heightPx: Float,
     cornerPx: Float,
     blurRadiusPx: Float,
-    edgeWidth: Float,
-    refractStrength: Float,
+    bevelWidthPx: Float,
+    thicknessPx: Float,
     dark: Boolean,
     lensShader: LiquidGlassLensShader?
 ): RenderEffect? {
@@ -932,11 +942,13 @@ private fun buildIslandRenderEffect(
                 widthPx = widthPx,
                 heightPx = heightPx,
                 cornerPx = cornerPx,
-                edgeWidth = edgeWidth,
-                refractStrength = refractStrength,
-                dark = dark
+                bevelWidthPx = bevelWidthPx,
+                thicknessPx = thicknessPx,
+                dark = dark,
+                tiltX = WeatherTiltProbe.x,
+                tiltY = WeatherTiltProbe.y
             ) ?: return@runCatching null
-            // createChainEffect(outer, inner)：先模糊，再做透镜折射。
+            // createChainEffect(outer, inner)：先模糊，再做凸面折射。
             AndroidRenderEffect.createChainEffect(refract, blurred).asComposeRenderEffect()
         }.getOrNull()
     }
@@ -944,12 +956,18 @@ private fun buildIslandRenderEffect(
 }
 
 /**
- * Android 13+ (API 33+) 轻量液态透镜 AGSL 渲染器。
+ * Android 13+ (API 33+) 3D 物理折射 AGSL 液态透镜。
  *
- * - 仅做边缘弧面折射（SDF 圆角矩形，边缘 [edgeWidthPx] 内，按密度从 14dp 换算）；
- * - 折射强度 [refractPx]（12dp 换算），配 1.18 / 1.0 / 0.82 的明显 RGB 色散；
- * - 左上 0.34 / 右下 0.14 双侧菲涅耳镜面亮边，玻璃厚度与边缘通透感更强；
- * - RuntimeShader 单例缓存，uniform 仅在 `size > 0` 时写入，零每帧分配。
+ * uniform 契约（与 [LIQUID_GLASS_LENS_AGSL] 一一对应）：
+ * - `uSize` 图层像素尺寸；`uCornerRadius` 圆角半径；
+ * - `uBevelWidth` = `15.dp` 换算 px，四分之一圆弧凸面起的带宽；
+ * - `uThickness` = `18.dp` 换算 px，斯涅尔折射的玻璃厚度；
+ * - `uTilt` = [WeatherTiltProbe] 的 `(x, y)`，驱动 Blinn-Phong 镜面高光移动，
+ *   无传感器时探针恒为 `(0, 0)`，高光平滑回到固定光源；
+ * - `uDark` 深色 `1.0` / 浅色 `0.0`。
+ *
+ * RuntimeShader 单例缓存（左右两岛各一份，互不覆盖 uniform），
+ * uniform 仅在 `size > 0` 时写入，0 每帧分配。
  */
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 internal class LiquidGlassLensShader private constructor(
@@ -959,35 +977,32 @@ internal class LiquidGlassLensShader private constructor(
         AndroidRenderEffect.createRuntimeShaderEffect(shader, "content")
 
     /**
-     * 按当前图层尺寸刷新 uniform 并返回折射效果；尺寸无效时返回 null。
+     * 按当前图层尺寸 / 姿态刷新 uniform 并返回凸面折射效果；尺寸无效时返回 null。
      */
     fun refractionEffect(
         widthPx: Float,
         heightPx: Float,
         cornerPx: Float,
-        edgeWidth: Float,
-        refractStrength: Float,
-        dark: Boolean
+        bevelWidthPx: Float,
+        thicknessPx: Float,
+        dark: Boolean,
+        tiltX: Float = 0f,
+        tiltY: Float = 0f
     ): AndroidRenderEffect? {
+        // uSize > 0 防护：0 尺寸写入 uniform 会让 AGSL 端除零，直接跳过。
         if (widthPx <= 0f || heightPx <= 0f) return null
         val safeCorner = cornerPx.coerceIn(0f, minOf(widthPx, heightPx) / 2f)
         return runCatching {
             shader.setFloatUniform("uSize", widthPx, heightPx)
-            shader.setFloatUniform("uCorner", safeCorner)
-            shader.setFloatUniform("edgeWidth", edgeWidth.coerceAtLeast(1f))
-            shader.setFloatUniform("refractStrength", refractStrength.coerceAtLeast(1f))
+            shader.setFloatUniform("uCornerRadius", safeCorner)
+            shader.setFloatUniform("uBevelWidth", bevelWidthPx.coerceAtLeast(1f))
+            shader.setFloatUniform("uThickness", thicknessPx.coerceAtLeast(1f))
             shader.setFloatUniform(
-                "uDispersion",
-                LensDispersionR,
-                LensDispersionG,
-                LensDispersionB
+                "uTilt",
+                tiltX.coerceIn(-1f, 1f),
+                tiltY.coerceIn(-1f, 1f)
             )
-            // 左上迎光更强，深色模式略压一档避免过曝。
-            shader.setFloatUniform(
-                "uRim",
-                if (dark) LensRimLightDark else LensRimLightDark + 0.06f
-            )
-            shader.setFloatUniform("uRimShadow", LensRimLightBright)
+            shader.setFloatUniform("uDark", if (dark) 1f else 0f)
             lensEffect
         }.getOrNull()
     }
@@ -1013,58 +1028,121 @@ internal fun rememberLiquidGlassLensShader(): LiquidGlassLensShader? {
 }
 
 /**
- * 强折射 AGSL 液态透镜：SDF 圆角矩形边缘弧面折射 + 明显 RGB 色散 + 双侧菲涅耳镜面亮边。
- * 无循环、无噪声采样，单次片元仅几次乘加，GPU 开销可忽略。
+ * 3D 物理折射 AGSL 液态透镜（API 33+）。
  *
- * 折射带宽 [uEdgeWidth] 与强度 [uRefractStrength] 都由 Compose 侧按 `LocalDensity`
- * 从 14dp / 12dp 换算成像素后写入，因此不同 dpi 屏幕上的视觉宽度保持一致。
+ * 光学模型（纯解析，无 `dFdx`/`dFdy`、无循环、无噪声采样）：
+ * 1. `sdRoundRect` 精确解析 SDF + `sdRoundRectGrad` 解析梯度（角区对角法线 / 直边单轴法线）；
+ * 2. 在 `uBevelWidth` 内用 `sqrt(1 - t^2)` 构建四分之一圆弧凸面，
+ *    单位法线 `normalize(float3(grad * sinTheta, cosTheta))`，`sinTheta = smoothEdge * 0.88`；
+ * 3. 斯涅尔定律按三通道折射率 `IOR_R / G / B = 1.44 / 1.48 / 1.53` 分别求折射位移，
+ *    以 `uThickness` 作为玻璃厚度把位移换算成屏幕空间采样偏移，形成真实的 RGB 色散；
+ * 4. Schlick 菲涅耳轮廓反射 + 随 `uTilt` 滑动的 Blinn-Phong 镜面高光；
+ * 5. 极轻内部透光基底（深色深蓝 / 浅色近白），只留薄薄一层玻璃雾。
+ *
+ * 所有几何参数都由 Compose 侧按 `LocalDensity` 从 dp 换算成 px 后写入，
+ * 因此不同 dpi 屏幕上的弧面宽度与折射强度视觉一致。
  */
 private const val LIQUID_GLASS_LENS_AGSL = """
 uniform shader content;
 uniform float2 uSize;
-uniform float uCorner;
-uniform float edgeWidth;
-uniform float refractStrength;
-uniform float3 uDispersion;
-uniform float uRim;
-uniform float uRimShadow;
+uniform float uCornerRadius;
+uniform float uBevelWidth;
+uniform float uThickness;
+uniform float2 uTilt;
+uniform float uDark;
 
+// 符号函数（避免三元运算符，RuntimeShader 各版本编译器都稳定支持）：
+// v < 0 → -1，v >= 0 → +1。
+float sgn(float v) {
+    return step(0.0, v) * 2.0 - 1.0;
+}
+
+// 精确解析圆角矩形 SDF：p 为相对图层中心的坐标。
 float sdRoundRect(float2 p, float2 halfSize, float r) {
     float2 q = abs(p) - halfSize + float2(r);
     return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
 }
 
-float2 clampCoord(float2 c) {
-    return clamp(c, float2(0.5), uSize - float2(0.5));
+// 解析梯度（不依赖屏幕导数 dFdx/dFdy）：角区取对角法线，直边区退化为单轴法线。
+float2 sdRoundRectGrad(float2 p, float2 halfSize, float r) {
+    float2 q = abs(p) - halfSize + float2(r);
+    float2 sg = float2(sgn(p.x), sgn(p.y));
+    float2 g = max(q, float2(0.0)) * sg;
+    float len = length(g);
+    // 深内部 g 退化为 0：换成安全的对角方向，避免 0/0 → NaN
+    //（该处 sinTheta 已趋近 0，方向不影响最终采样结果）。
+    return mix(float2(0.7071068, 0.7071068) * sg, g / max(len, 0.0001), step(0.0001, len));
+}
+
+// 单通道斯涅尔折射：eta = 1/ior，出射切向分量 = eta * sinI，
+// 出射法向分量 = cosT = sqrt(1 - eta^2 * sinI^2)。
+// 把切向分量按「穿到厚度 uThickness 处」投影回屏幕空间，
+// 即 offset = n.xy * (eta / cosT) * thickness —— 这就是凸面玻璃边缘把背景拉弯的量。
+float2 snellOffset(float3 n, float ior, float thickness) {
+    float eta = 1.0 / max(ior, 1.001);
+    float cosI = clamp(n.z, 0.0, 1.0);
+    float sinI2 = max(1.0 - cosI * cosI, 0.0);
+    float cosT = sqrt(max(1.0 - eta * eta * sinI2, 0.0));
+    float ratio = eta / max(cosT, 0.15);
+    return n.xy * (ratio * thickness);
 }
 
 half4 main(float2 fragCoord) {
-    float2 halfSize = uSize * 0.5;
+    float iorR = 1.44;
+    float iorG = 1.48;
+    float iorB = 1.53;
+    float vibrancy = 1.16;
+    float specularPower = 26.0;
+
+    float2 halfSize = max(uSize * 0.5, float2(1.0));
     float2 p = fragCoord - halfSize;
-    float r = clamp(uCorner, 0.0, min(halfSize.x, halfSize.y));
+    float r = clamp(uCornerRadius, 0.0, min(halfSize.x, halfSize.y));
+
     float d = sdRoundRect(p, halfSize, r);
+    float2 grad = sdRoundRectGrad(p, halfSize, r);
 
-    // 0 = 贴边，1 = 距边缘 >= edgeWidth 的内部
-    float t = clamp(-d / max(edgeWidth, 1.0), 0.0, 1.0);
-    // 二次曲线：折射集中在最外侧弧面上，往里迅速衰减，弧面感更"圆"。
-    float edgeBand = 1.0 - t;
-    float curve = edgeBand * edgeBand;
+    // t：0 = 贴边，1 = 距边缘 >= uBevelWidth 的平坦内部。
+    float t = clamp(-d / max(uBevelWidth, 1.0), 0.0, 1.0);
+    // 四分之一圆弧凸面剖面：圆角半径 = uBevelWidth，从侧壁绕到顶面。
+    // 贴边处（t = 0）法线最"横"、把背景拉弯最多；到内边界（t = 1）平滑收敛为垂直视线。
+    float smoothEdge = sqrt(max(1.0 - t * t, 0.0));
 
-    float2 dir = p / max(length(p), 0.001);
-    float bend = refractStrength * curve;
+    float sinTheta = smoothEdge * 0.88;
+    float cosTheta = sqrt(max(1.0 - sinTheta * sinTheta, 0.0));
+    float3 normal = normalize(float3(grad * sinTheta, cosTheta));
 
-    half4 sr = content.eval(clampCoord(fragCoord + dir * bend * uDispersion.x));
-    half4 sg = content.eval(clampCoord(fragCoord + dir * bend * uDispersion.y));
-    half4 sb = content.eval(clampCoord(fragCoord + dir * bend * uDispersion.z));
+    float2 maxCoord = max(uSize - float2(1.0), float2(0.0));
+    float2 base = clamp(fragCoord, float2(0.0), maxCoord);
+
+    // 三通道分别按自己的折射率求位移 → 真实的 RGB 色散，而不是整体平移。
+    float2 offR = snellOffset(normal, iorR, uThickness);
+    float2 offG = snellOffset(normal, iorG, uThickness);
+    float2 offB = snellOffset(normal, iorB, uThickness);
+
+    half4 sr = content.eval(clamp(base + offR, float2(0.0), maxCoord));
+    half4 sg = content.eval(clamp(base + offG, float2(0.0), maxCoord));
+    half4 sb = content.eval(clamp(base + offB, float2(0.0), maxCoord));
 
     float3 col = float3(float(sr.r), float(sg.g), float(sb.b));
 
-    // 双侧菲涅耳镜面亮边：左上迎光更强（uRim），右下补一层更弱的背光折射边（uRimShadow）。
-    // dot(dir, float2(-0.7071, -0.7071)) 在左上为正、右下为负，据此分出两侧。
-    float upLeft = clamp(dot(dir, float2(-0.7071, -0.7071)), 0.0, 1.0);
-    float downRight = clamp(dot(dir, float2(0.7071, 0.7071)), 0.0, 1.0);
-    float rim = curve * (upLeft * uRim + downRight * uRimShadow);
-    col += float3(rim);
+    // 轻微色彩通透度：围绕亮度做 1.16 的饱和度提升，玻璃后的颜色更通透。
+    float luma = dot(col, float3(0.2126, 0.7152, 0.0722));
+    col = mix(float3(luma), col, vibrancy);
+
+    // 极轻内部透光基底：深色深蓝 / 浅色近白，只做 0.14~0.16 的薄雾。
+    float3 tint = mix(float3(0.10, 0.15, 0.22), float3(0.96, 0.98, 1.0), 1.0 - uDark);
+    col = mix(col, tint, mix(0.16, 0.14, 1.0 - uDark));
+
+    // Schlick 菲涅耳轮廓反射：视线越贴弧面反射越强（深色 0.36 / 浅色 0.48）。
+    float fres = 0.04 + 0.96 * pow(1.0 - clamp(normal.z, 0.0, 1.0), 3.6);
+    col += float3(fres * mix(0.36, 0.48, 1.0 - uDark));
+
+    // Blinn-Phong 镜面高光：光源随 uTilt（重力探针）在玻璃表面滑动。
+    float3 lightDir = normalize(float3(-0.45 + uTilt.x * 0.42, -0.72 + uTilt.y * 0.30, 0.68));
+    float3 viewDir = float3(0.0, 0.0, 1.0);
+    float3 halfDir = normalize(lightDir + viewDir);
+    float spec = pow(max(dot(normal, halfDir), 0.0), specularPower);
+    col += float3(spec * mix(0.38, 0.52, 1.0 - uDark));
 
     half alpha = max(max(sr.a, sg.a), sb.a);
     return half4(half3(clamp(col, float3(0.0), float3(1.0))), alpha);
