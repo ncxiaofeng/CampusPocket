@@ -94,4 +94,54 @@ class WeatherCardBoundsRegistryTest {
         assertEquals(ids.size, ids.toSet().size)
         assertEquals(ids, ids.sorted())
     }
+
+    // -----------------------------------------------------------------------
+    // 26dp 圆角弧面高度：雨丝截断 / 水珠起跳点 / 撞击微闪的统一几何来源
+    // -----------------------------------------------------------------------
+
+    @Test
+    fun `cardTopSurfaceY is flat across the straight middle edge`() {
+        val card = rect(0f, 100f, 400f, 300f)
+        val r = 26f * 3f // 26dp @ 3x 密度
+        // 中段（含两端圆弧切点）必须严格等于 card.top，不能有任何偏差。
+        assertEquals(100f, cardTopSurfaceY(card, 0f + r, r), 0.001f)
+        assertEquals(100f, cardTopSurfaceY(card, 200f, r), 0.001f)
+        assertEquals(100f, cardTopSurfaceY(card, 400f - r, r), 0.001f)
+    }
+
+    @Test
+    fun `cardTopSurfaceY follows the left and right corner arcs`() {
+        val card = rect(0f, 100f, 400f, 300f)
+        val r = 78f
+        // 左圆弧最左端点：正好是圆心的水平位置 → 高度 top + r。
+        assertEquals(100f + r, cardTopSurfaceY(card, 0f, r), 0.001f)
+        // 右圆弧最右端点同理。
+        assertEquals(100f + r, cardTopSurfaceY(card, 400f, r), 0.001f)
+
+        // 弧上任意一点必须落在 [top, top + r] 内，且左右对称。
+        for (step in 0..10) {
+            val inset = r * step / 10f
+            val leftY = cardTopSurfaceY(card, inset, r)
+            val rightY = cardTopSurfaceY(card, 400f - inset, r)
+            assertTrue("left y=$leftY out of arc", leftY >= 100f && leftY <= 100f + r)
+            assertEquals(leftY, rightY, 0.001f)
+        }
+
+        // 45° 处：dx = r * cos45 → y = top + r - r * sin45。
+        val dx45 = r * 0.70710678f
+        val expected = 100f + r - r * 0.70710678f
+        assertEquals(expected, cardTopSurfaceY(card, r - dx45, r), 0.01f)
+    }
+
+    @Test
+    fun `cardTopSurfaceY degrades safely on tiny cards`() {
+        // 圆角半径收敛到不超过宽高一半：1x1 卡片不会产生 NaN / 越界。
+        val tiny = rect(10f, 20f, 11f, 21f)
+        val y = cardTopSurfaceY(tiny, 10.5f, 78f)
+        assertTrue("y=$y must be finite", y.isFinite())
+        assertTrue("y=$y must not exceed top + halfHeight", y <= 20.5f + 0.001f)
+        // 半径为 0（或负）时退化为平直顶边。
+        assertEquals(20f, cardTopSurfaceY(tiny, 10.5f, 0f), 0.001f)
+        assertEquals(20f, cardTopSurfaceY(tiny, 10.5f, -5f), 0.001f)
+    }
 }

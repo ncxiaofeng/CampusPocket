@@ -172,7 +172,10 @@ private fun isCourseEnded(course: TodayCourse, now: LocalTime): Boolean =
  * - 自持 `MutableInteractionSource`：只订阅按压态，不参与父级指示器分发；
  * - `0.985f` 弹性微缩：用极轻的物理反馈替代水波纹，保持玻璃的轻盈通透。
  *
- * 调用方请确保先 `clip` 成与视觉一致的圆角，命中区不会溢出到卡片直角。
+ * 因为**完全没有**矩形 Ripple，这里不再需要调用方先 `clip` 成圆角：
+ * 额外的 `Modifier.clip(RoundedCornerShape(16.dp))` 会真的裁掉绘制内容，
+ * 把贴边的 [IconBadge] 圆角、标题与「后续预告」文字边角切掉（真机可见缺陷），
+ * 因此调用方直接 `fillMaxWidth().glassPressable { }` 即可。
  */
 @Composable
 private fun Modifier.glassPressable(
@@ -739,11 +742,11 @@ private fun TodayScheduleWeatherCard(
     AppCard {
         Column {
             // ── 顶部：极简实时天气栏（点击可展开今明详情与体感/湿度） ──
-            // 先裁圆角再挂无指示器点击：深色下不再出现直角白框/白水波。
+            // 不再 `.clip(RoundedCornerShape(16.dp))`：`glassPressable` 已设 `indication = null`
+            //（无矩形 ripple），额外 clip 只会把贴边 IconBadge 的圆角与文字边角切掉。
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
                     .glassPressable(enabled = weatherSnapshot != null) {
                         weatherExpanded = !weatherExpanded
                     },
@@ -868,8 +871,12 @@ private fun TodayScheduleWeatherCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
+                        // 圆角交给 background / border 的 shape 参数，不再用 `clip` 图层：
+                        // clip 会把这里的文字与倒计时数字边缘切掉（真机可见的裁切缺陷）。
+                        .background(
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                            RoundedCornerShape(16.dp)
+                        )
                         .border(1.dp, glassBorderBrush(), RoundedCornerShape(16.dp))
                         .glassPressable(onClick = onOpenSchedule)
                         .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -914,10 +921,10 @@ private fun TodayScheduleWeatherCard(
             }
 
             // ── 主区域：今日课程 / 后续课程预告（点击进课表） ──
+            // 不再 clip：这块区域包含「后续预告」标题与最后一行正文，clip 会把贴边文字切掉。
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
                     .glassPressable(onClick = onOpenSchedule)
             ) {
                 val sectionTitle = when {
@@ -1453,7 +1460,7 @@ private fun EduPlatformsHomeCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    // 去掉多余 clip：无矩形 ripple 时它会切掉贴边 IconBadge 与文字边角。
                     .glassPressable(onClick = onOpenChaoxing),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1566,7 +1573,7 @@ private fun EduPlatformsHomeCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    // 同上：去掉多余 clip，避免切掉贴边 IconBadge 与文字边角。
                     .glassPressable(onClick = onOpenZhihuishu),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1649,7 +1656,7 @@ private fun DormDevicesHomeCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    // 去掉多余 clip：上半区含贴边 IconBadge 与余额文字，clip 会切边角。
                     .glassPressable(onClick = onOpenHuiLife)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1784,7 +1791,7 @@ private fun DormDevicesHomeCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    // 去掉多余 clip：下半区同样含贴边 IconBadge 与文字。
                     .glassPressable(onClick = onOpenUjing)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

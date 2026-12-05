@@ -12,12 +12,15 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -33,6 +36,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * 卡片几何注册表：记录每张 [AppCard] 在 root 坐标系里的矩形，供前景天气交互层使用。
@@ -137,14 +141,18 @@ private const val MAX_INTERACTIVE_CARDS = 6
  *
  * 按天气类型渲染真实物理反馈：
  * - [WeatherScene.RAIN] / [WeatherScene.THUNDER]：细密景深分层雨丝（40~55 根，线宽 0.7~1.3dp，
- *   近亮远暗微斜）落到任一已注册卡片顶边即截断，并在落点抛出 2~3 颗微小抛物线弹跳水珠
- *   （半径 1.0~1.8dp、0.25~0.4s 生命、重力回落消散）+ 顶边水光微闪；
- *   卡片顶边另随机点缀 2~3 颗挂边水珠；雨丝进入卡片正文区（`top + 8dp` 以下）时 alpha 降到 0.15 倍，
- *   不遮挡卡片内文字；滚动列表时随新顶边卡片实时跟随（注册表仍为 `ConcurrentHashMap`，零重组）；
+ *   近亮远暗微斜）落到任一已注册卡片顶边即截断，落点高度由 [cardTopSurfaceY] 沿卡片
+ *   **26dp 圆角弧面**逐 x 求解（贴着弧边真实碰撞），并在落点抛出 2~3 颗微小抛物线弹跳水珠
+ *   （半径 1.0~1.8dp、0.25~0.4s 生命、重力回落消散）+ 贴合弧面切线的撞击微闪；
+ *   卡片顶边**不再绘制任何常驻圆形水珠**；雨丝进入卡片正文区（弧面 + 8dp 以下）时
+ *   alpha 降到 0.15 倍，不遮挡卡片内文字；滚动列表时随新顶边卡片实时跟随
+ *   （注册表仍为 `ConcurrentHashMap`，零重组）；
  * - [WeatherScene.SNOW]：雪花落至卡片顶边消融（留一下柔和消融光晕），
  *   同时在可见卡片顶部圆角弧线上绘制半透明薄积雪高光边（随滚动实时贴合）；
- * - [WeatherScene.CLEAR]：白天从右上角投射 3 道柔和丁达尔光束越过卡片上方，
- *   并在每张卡片迎光面叠加暖金镜面高光；夜间改为冷银色月光扫光；
+ * - [WeatherScene.CLEAR]：白天从右上角太阳投射 3 道柔和丁达尔光束越过卡片上方，
+ *   并在每张 26dp 圆角卡片内部（严格 `clipPath`）叠加**液态玻璃折射光晕**
+ *   + 迎光弧面微光（越靠上的卡片越亮、下方自然衰减，随陀螺仪倾角轻微流动）；
+ *   夜间改为冷银色月光扫光。**晴夜不再绘制任何闪烁星点**；
  * - [WeatherScene.CLOUDY] / [WeatherScene.FOG]：顶部标题区 1~2 层极柔和缓慢流动的体积薄雾，
  *   外加 1~2 缕极淡（alpha ≤ 0.08）薄雾慢速轻掠卡片缝隙。
  *
@@ -289,6 +297,40 @@ private const val CARD_BODY_INSET_DP = 8f
 private const val CARD_BOUNCE_LIFE_MAX = 0.40f
 
 /**
+ * 卡片顶边在横坐标 [x] 处的真实高度（已含 26dp 圆角弧面），root 坐标系。
+ *
+ * 卡片是 `RoundedCornerShape(26.dp)` 的圆角矩形，顶边并不是一条水平直线：
+ * 左右各有一段 90° 圆弧。雨丝截断、弹跳水珠起跳点、撞击微闪如果统一使用
+ * `card.top`，在卡片左右两侧就会「悬空」在圆角外侧的空气里（真机可见缺陷）。
+ *
+ * [radiusPx] 为卡片圆角半径（[AppCardShapeRadius] 的像素值），这里会先收敛到
+ * 不超过宽高一半，避免退化矩形上出现负的弧长：
+ * - 中段 `x ∈ (left + r)..(right - r)`：即顶边直线段，直接返回 `card.top`；
+ * - 左圆角弧段 `x < left + r`：以圆心 `(left + r, top + r)` 的圆方程求解，
+ *   `dx = (left + r) - x`，`y = top + r - sqrt(r² - dx²)`；
+ * - 右圆角弧段 `x > right - r`：同理 `dx = x - (right - r)`。
+ *
+ * 纯函数、无分配，可在 JVM 单测中直接覆盖（见 `WeatherCardBoundsRegistryTest`）。
+ */
+internal fun cardTopSurfaceY(card: Rect, x: Float, radiusPx: Float): Float {
+    val r = radiusPx
+        .coerceAtMost(card.width / 2f)
+        .coerceAtMost(card.height / 2f)
+    if (r <= 0f) return card.top
+    return when {
+        x < card.left + r -> {
+            val dx = (card.left + r) - x
+            card.top + r - sqrt((r * r - dx * dx).coerceAtLeast(0f))
+        }
+        x > card.right - r -> {
+            val dx = x - (card.right - r)
+            card.top + r - sqrt((r * r - dx * dx).coerceAtLeast(0f))
+        }
+        else -> card.top
+    }
+}
+
+/**
  * 细密景深雨丝 + 卡片顶边弹跳水珠 + 正文避让。
  *
  * 分层（`depth` ∈ 0.35..1.0，共 40~55 根）：
@@ -296,10 +338,17 @@ private const val CARD_BOUNCE_LIFE_MAX = 0.40f
  * - 远景（depth 低）：线宽 ~0.7dp、更暗更短，形成真正的景深层次。
  *
  * 碰撞（`ConcurrentHashMap` 快照，零重组、零每帧分配）：
- * - 雨滴头部越过可见卡片顶边（`rect.top` ± 10dp 圆角过渡区）时截断；
- * - 在撞击点抛出 2~3 颗微小抛物线水珠（半径 1.0~1.8dp，0.25~0.4s 生命，重力下落消散）；
- * - 雨丝一旦进入 `rect.top + 8dp` 以下的正文区，立即截断在卡片顶边并把 alpha 降到 0.15 倍，
+ * - 落点一律取 [cardTopSurfaceY]：卡片 26dp 圆角弧面沿真实几何逐 x 求解，
+ *   雨丝在弧面上「贴着玻璃」截断，不会悬空在圆角外侧；
+ * - 撞击点的瞬时微闪改为**贴合弧面的极短切线光**（按该点斜率取切线方向），
+ *   不再画一条平直横线（那条横线在弧段上会明显穿出卡片轮廓）；
+ * - 在撞击点抛出 2~3 颗微小抛物线水珠（半径 1.0~1.8dp，0.25~0.4s 生命，重力下落消散），
+ *   每颗水珠的起跳高度同样取自身横坐标处的弧面高度；
+ * - 雨丝一旦进入 `surfaceY + 8dp` 以下的正文区，立即截断并把 alpha 降到 0.15 倍，
  *   只在卡片边缘留下几乎看不见的极淡残影，不遮挡、不干扰卡片内文字阅读。
+ *
+ * 卡片顶边不再绘制任何常驻圆形水珠（旧的 `drawHangingDroplets` 已删除）：
+ * 那批「挂边水珠」不跟随弧面、不随雨势变化，看起来像粘在卡片上的脏点。
  */
 private fun DrawScope.drawRainCardInteraction(
     t: Float,
@@ -322,6 +371,8 @@ private fun DrawScope.drawRainCardInteraction(
     val speedMul = 0.85f + 0.55f * level
     val bodyInset = CARD_BODY_INSET_DP * density
     val edgeBand = CARD_TOP_TRANSITION_DP * density
+    // 与 `AppCard` 的 26dp 圆角保持一致，弧面高度才与真实卡片边缘重合。
+    val cardCornerRadiusPx = AppCardShapeRadius.toPx()
 
     for (i in 0 until count) {
         val seed = seeds[i]
@@ -343,25 +394,30 @@ private fun DrawScope.drawRainCardInteraction(
 
         var stopY = headY
         var drawAlpha = alpha
-        var hitCardTop = -1f
+        var hitCard: Rect? = null
+        var hitSurfaceY = -1f
         for (card in cards) {
             if (x < card.left + 4f * density || x > card.right - 4f * density) continue
-            val top = card.top
-            if (headY > top + bodyInset) {
-                // 深入卡片内部（rect.top + 8dp 以下）：截断在顶边，alpha 降到 0.15 倍残影，
+            // 该横坐标处卡片顶边的真实高度（26dp 圆角弧面）。
+            val surfaceY = cardTopSurfaceY(card, x, cardCornerRadiusPx)
+            if (headY > surfaceY + bodyInset) {
+                // 深入卡片内部（弧面顶 + 8dp 以下）：截断在弧面，alpha 降到 0.15 倍残影，
                 // 雨丝绝不压到卡片正文，阅读不受任何干扰。
-                stopY = top
+                stopY = surfaceY
                 drawAlpha = alpha * RAIN_CARD_BODY_ALPHA
-            } else if (headY > top - edgeBand) {
-                // 顶边 ± 圆角过渡区：雨丝停在该卡片的可见顶边上（完整亮度）。
-                stopY = top
+            } else if (headY > surfaceY - edgeBand) {
+                // 顶边 ± 圆角过渡区：雨丝停在弧面上（完整亮度）。
+                stopY = surfaceY
             }
-            if (headY > top) {
+            if (headY > surfaceY) {
                 // 独立反推「距头部越过顶边过去了多久」：让弹跳水珠在越过顶边后的
                 // 0.25~0.4s 内自然出现（无论雨滴此刻已落到多深），无需保存粒子状态。
-                val topPhase = ((top / h - tiltShift) + 0.10f) / RAIN_Y_RANGE
+                val topPhase = ((surfaceY / h - tiltShift) + 0.10f) / RAIN_Y_RANGE
                 val sinceImpact = wrappedFraction(phase - topPhase) * cycleSeconds
-                if (sinceImpact <= CARD_BOUNCE_LIFE_MAX) hitCardTop = top
+                if (sinceImpact <= CARD_BOUNCE_LIFE_MAX) {
+                    hitCard = card
+                    hitSurfaceY = surfaceY
+                }
             }
             break
         }
@@ -374,24 +430,26 @@ private fun DrawScope.drawRainCardInteraction(
             cap = StrokeCap.Round
         )
 
-        if (hitCardTop >= 0f) {
-            val topPhase = ((hitCardTop / h - tiltShift) + 0.10f) / RAIN_Y_RANGE
+        val landedCard = hitCard
+        if (landedCard != null && hitSurfaceY >= 0f) {
+            val topPhase = ((hitSurfaceY / h - tiltShift) + 0.10f) / RAIN_Y_RANGE
             val sinceImpact = wrappedFraction(phase - topPhase) * cycleSeconds
-            // 顶边水光微闪：撞击后 0.18s 内快速衰减。
+            // 撞击瞬时微闪：0.18s 内快速衰减。
             val flash = (1f - sinceImpact / 0.18f).coerceIn(0f, 1f)
             if (flash > 0f) {
-                drawLine(
-                    color = Color.White.copy(alpha = 0.34f * flash),
-                    start = Offset(x - 7f * density, hitCardTop),
-                    end = Offset(x + 7f * density, hitCardTop),
-                    strokeWidth = 1.1f * density,
-                    cap = StrokeCap.Round
+                drawArcSurfaceFlash(
+                    card = landedCard,
+                    x = x,
+                    surfaceY = hitSurfaceY,
+                    radiusPx = cardCornerRadiusPx,
+                    flash = flash
                 )
             }
             // 2~3 颗微小抛物线弹跳水珠（0.25~0.4s 生命，重力回落消散）。
             drawTopEdgeBounceDrops(
                 cx = x,
-                topY = hitCardTop,
+                card = landedCard,
+                radiusPx = cardCornerRadiusPx,
                 seed = seed,
                 sinceImpact = sinceImpact,
                 color = splashColor,
@@ -399,11 +457,42 @@ private fun DrawScope.drawRainCardInteraction(
             )
         }
     }
+}
 
-    // 卡片顶边的挂边水珠（带白色高光点）
-    for (card in cards) {
-        drawHangingDroplets(card = card, dark = dark, t = t, cardSeed = card.left.toInt())
-    }
+/**
+ * 撞击点的瞬时微闪：贴着 26dp 圆角弧面的**极短切线光**，而不是平直横线。
+ *
+ * 弧面在 [x] 处的斜率由 [cardTopSurfaceY] 采样相邻两点求得（中段斜率为 0，
+ * 自动退化为水平短线；进入左右圆角后切线逐渐竖起，正好沿玻璃边缘流动）。
+ * 另叠一枚极小的柔和点光，强调「水珠真的砸在玻璃面上」。
+ */
+private fun DrawScope.drawArcSurfaceFlash(
+    card: Rect,
+    x: Float,
+    surfaceY: Float,
+    radiusPx: Float,
+    flash: Float
+) {
+    val sample = 1.5f * density
+    val slope = (cardTopSurfaceY(card, x + sample, radiusPx) -
+        cardTopSurfaceY(card, x - sample, radiusPx)) / (sample * 2f)
+    // 归一化切线方向 (1, slope)。
+    val norm = sqrt(1f + slope * slope)
+    val halfLen = 5.5f * density
+    val dx = halfLen / norm
+    val dy = slope * dx
+    drawLine(
+        color = Color.White.copy(alpha = 0.34f * flash),
+        start = Offset(x - dx, surfaceY - dy),
+        end = Offset(x + dx, surfaceY + dy),
+        strokeWidth = 1.1f * density,
+        cap = StrokeCap.Round
+    )
+    drawCircle(
+        color = Color.White.copy(alpha = 0.20f * flash),
+        radius = 2.2f * density * (0.6f + 0.4f * flash),
+        center = Offset(x, surfaceY)
+    )
 }
 
 /** 雨丝纵向循环跨度：`yProgress = fract(...) * RAIN_Y_RANGE - 0.10`。 */
@@ -421,11 +510,14 @@ private fun wrappedFraction(value: Float): Float {
  *
  * [sinceImpact] 是距最近一次撞顶的秒数：只有撞顶后 0.25~0.4s 内才可见，
  * 因此水珠是**真正撞击时才出现**，随后被重力拉回、迅速消散。
+ * 每颗水珠的起跳高度由自身横坐标处的 26dp 圆角弧面高度决定
+ * （[cardTopSurfaceY]），所以贴着圆角溅起的水珠不会悬空在卡片外。
  * 整个过程零对象分配，滚动中也保持零 GC、零重组。
  */
 private fun DrawScope.drawTopEdgeBounceDrops(
     cx: Float,
-    topY: Float,
+    card: Rect,
+    radiusPx: Float,
     seed: ForegroundSeed,
     sinceImpact: Float,
     color: Color,
@@ -443,8 +535,9 @@ private fun DrawScope.drawTopEdgeBounceDrops(
         val spread = 7f * density * (0.7f + seed.depth * 0.6f)
         // 水平抛物位移 + 垂直抛物线（先上后下，重力主导回落）。
         val px = cx + dir * spread * staggered * 1.8f
+        val launchY = cardTopSurfaceY(card, px, radiusPx)
         val rise = 13f * density * (0.7f + abs(dir) * 0.5f)
-        val py = topY - (rise * staggered - rise * 1.9f * staggered * staggered)
+        val py = launchY - (rise * staggered - rise * 1.9f * staggered * staggered)
         val dropFade = 1f - staggered
         // 半径 1.0dp（远/小）~ 1.8dp（近/大）。
         val radius = (1.0f + 0.8f * seed.depth) * density * (0.72f + 0.28f * dropFade)
@@ -461,33 +554,6 @@ private fun DrawScope.drawTopEdgeBounceDrops(
                 center = Offset(px - radius * 0.3f, py - radius * 0.32f)
             )
         }
-    }
-}
-
-/** 卡片顶边 2~3 颗透明挂边水珠，带白色高光点；位置由卡片自身几何确定性推导。 */
-private fun DrawScope.drawHangingDroplets(
-    card: Rect,
-    dark: Boolean,
-    t: Float,
-    cardSeed: Int
-) {
-    val usableWidth = card.width - 24f * density
-    if (usableWidth <= 0f) return
-    val bodyColor = if (dark) Color(0xFFCFE6F7) else Color(0xFFB9D8EC)
-    val count = if (usableWidth > 180f * density) 3 else 2
-    for (k in 0 until count) {
-        val h = abs(sin((cardSeed + k * 37) * 12.9898f))
-        val h2 = abs(sin((cardSeed + k * 53) * 78.233f))
-        val cx = card.left + 12f * density + usableWidth * h
-        val wobble = sin(t * (0.6f + h2 * 0.5f) + k) * 0.6f * density
-        val cy = card.top + 2.2f * density + wobble
-        val r = (1.9f + h2 * 1.5f) * density
-        drawCircle(color = bodyColor.copy(alpha = 0.42f), radius = r, center = Offset(cx, cy))
-        drawCircle(
-            color = Color.White.copy(alpha = 0.86f),
-            radius = (r * 0.34f).coerceAtLeast(0.5f),
-            center = Offset(cx - r * 0.32f, cy - r * 0.34f)
-        )
     }
 }
 
@@ -591,6 +657,9 @@ private fun DrawScope.drawSnowRim(card: Rect, dark: Boolean) {
 // 晴
 // ---------------------------------------------------------------------------
 
+/** 圆角弧上 45° 位置的三角函数常数（迎光角取点用，避免每帧重复计算）。 */
+private const val COS45 = 0.70710678f
+
 private fun DrawScope.drawClearCardInteraction(
     t: Float,
     dark: Boolean,
@@ -604,7 +673,7 @@ private fun DrawScope.drawClearCardInteraction(
     if (w <= 0f || h <= 0f) return
 
     if (!night) {
-        // 1. 右上角射出的 3 道柔和丁达尔光束，越过卡片上方
+        // 1. 右上角射出的 3 道柔和丁达尔光束，越过卡片上方。
         val beamColor = if (dark) Color(0xFFFFE3B5) else Color(0xFFFFF1CE)
         val baseAlpha = if (dark) 0.075f else 0.11f
         for (k in 0 until 3) {
@@ -630,9 +699,16 @@ private fun DrawScope.drawClearCardInteraction(
                 )
             }
         }
-        // 2. 每张卡片迎光面（右上）的暖金镜面高光
-        for (card in cards) {
-            drawCardWarmSpecular(card = card, t = t, tiltX = tiltX)
+        // 2. 太阳射向卡片的液态玻璃折射光晕（严格裁剪在 26dp 圆角卡片内部）。
+        if (cards.isNotEmpty()) {
+            drawSunLiquidGlassRefraction(
+                w = w,
+                dark = dark,
+                t = t,
+                tiltX = tiltX,
+                tiltY = tiltY,
+                cards = cards
+            )
         }
     } else {
         // 夜间：冷银色月光扫光，缓慢横扫过卡片上方与卡片迎光面
@@ -675,40 +751,117 @@ private fun DrawScope.drawClearCardInteraction(
     }
 }
 
-/** 卡片迎光面（右上）的暖金镜面高光：一条亮边 + 一枚柔和暖光斑。 */
-private fun DrawScope.drawCardWarmSpecular(card: Rect, t: Float, tiltX: Float) {
-    val warm = Color(0xFFFFDCA6)
-    val breathe = 0.82f + 0.18f * sin(t * 0.55f)
-    val rimEnd = card.left + card.width * (0.82f + tiltX * 0.04f)
-    drawLine(
-        brush = Brush.horizontalGradient(
-            colors = listOf(
-                Color.Transparent,
-                warm.copy(alpha = 0.36f * breathe),
-                warm.copy(alpha = 0.14f * breathe)
-            ),
-            startX = card.left + card.width * 0.35f,
-            endX = rimEnd
+/**
+ * 太阳 → 卡片的**液态玻璃折射光晕**（替代旧的「顶部一条暖金横线 + 光斑」）。
+ *
+ * 光心固定在右上角太阳处（随陀螺仪倾角轻微流动）：
+ * `lightOrigin = (w * 0.84 + tiltX * w * 0.04, h * 0.10 + tiltY * h * 0.03)`。
+ *
+ * 每张可见卡片：
+ * 1. 取卡片右上 26dp 圆弧上的 45° 点作为「迎光角」，算出由光源指向它的方位向量
+ *    与距离衰减——离太阳越近（越靠上）越亮，向下按平方自然衰减到 0；
+ * 2. 用 `clipPath(addRoundRect(card, 26dp))` 把绘制**严格裁剪在圆角卡片内部**，
+ *    因此光晕永远不会溢出到卡片外的直角区域，也不会画出任何一条平直横线；
+ * 3. 光晕本身复用同一个「以光源为圆心」的径向渐变 Brush（每帧只创建一次），
+ *    靠 `drawRect(alpha = …)` 逐卡调衰减系数——上下卡片共享同一份光场，
+ *    视觉上是同一束阳光透过不同位置的玻璃；
+ * 4. 迎光圆弧再叠一层贴合弧面的微光（暖金 + 内侧一圈冷青色散），
+ *    起始角随方位向量与倾角轻微偏移，晃动手机时光沿弧面流动。
+ *
+ * GC 友好：Path 每帧只分配一次，循环内 `reset()` 后重新 `addRoundRect`；
+ * 弧面微光用纯 Color 绘制、不建 Brush，整个循环零 Brush 分配。
+ */
+private fun DrawScope.drawSunLiquidGlassRefraction(
+    w: Float,
+    dark: Boolean,
+    t: Float,
+    tiltX: Float,
+    tiltY: Float,
+    cards: List<Rect>
+) {
+    // 光心：右上角太阳（与背景层 [WeatherAtmosphereBackdrop] 的日芯位置一致）。
+    val lightX = w * 0.84f + tiltX * w * 0.04f
+    val lightY = size.height * 0.10f + tiltY * size.height * 0.03f
+
+    val warm = if (dark) Color(0xFFFFD9A0) else Color(0xFFFFEBC4)
+    // 唯一一份径向光场：以光源为圆心，半径覆盖全屏；卡片只取自己所在位置的亮度。
+    val glowBrush = Brush.radialGradient(
+        colors = listOf(
+            warm.copy(alpha = 0.34f),
+            warm.copy(alpha = 0.15f),
+            Color.Transparent
         ),
-        start = Offset(card.left + card.width * 0.35f, card.top + 1.3f * density),
-        end = Offset(rimEnd, card.top + 1.3f * density),
-        strokeWidth = 1.3f * density,
-        cap = StrokeCap.Round
+        center = Offset(lightX, lightY),
+        radius = w * 1.35f
     )
-    val glowCenter = Offset(card.right - card.width * 0.16f, card.top + card.height * 0.10f)
-    val glowRadius = (card.width * 0.34f).coerceAtLeast(12f * density)
-    drawCircle(
-        brush = Brush.radialGradient(
-            colors = listOf(
-                warm.copy(alpha = 0.16f * breathe),
-                Color.Transparent
-            ),
-            center = glowCenter,
-            radius = glowRadius
-        ),
-        radius = glowRadius,
-        center = glowCenter
-    )
+
+    val baseRadius = AppCardShapeRadius.toPx()
+    val breathe = 0.86f + 0.14f * sin(t * 0.52f)
+    // 复用 Path：每帧一次分配，逐卡 reset，避免 6 张卡片 × 60fps 的对象抖动。
+    val cardPath = Path()
+    val haloAlphaScale = if (dark) 1f else 0.82f
+
+    for (card in cards) {
+        val r = baseRadius
+            .coerceAtMost(card.width / 2f)
+            .coerceAtMost(card.height / 2f)
+        if (r <= 0f) continue
+        // 迎光角：右上圆角圆弧上的 45° 点（光源正对的那一小段弧）。
+        val cornerX = card.right - r * (1f - COS45)
+        val cornerY = card.top + r * (1f - COS45)
+        val dx = cornerX - lightX
+        val dy = cornerY - lightY
+        val dist = sqrt(dx * dx + dy * dy).coerceAtLeast(1f)
+        // 距离衰减：上方卡片离光心近、反射更强，下方自然减淡到不可见。
+        val attenuation = (1f - dist / (w * 1.45f)).coerceIn(0f, 1f)
+        if (attenuation <= 0.02f) continue
+        // 平方衰减让「越靠上越亮」更接近真实的光照梯度。
+        val falloff = attenuation * attenuation * breathe
+        // 方位向量：光源 → 迎光角（决定弧面微光的起始角与流向）。
+        val dirX = dx / dist
+        val dirY = dy / dist
+
+        cardPath.reset()
+        // 四角统一 26dp 圆角（radiusX/radiusY 构造器），与 `AppCard` 的 shape 完全一致。
+        cardPath.addRoundRect(RoundRect(rect = card, radiusX = r, radiusY = r))
+        // 严格裁剪在 26dp 圆角卡片内部：光晕不出卡、不画任何平直横线。
+        clipPath(cardPath) {
+            // ① 液态玻璃折射光晕：整块卡片按其在光场中的位置取亮度。
+            drawRect(brush = glowBrush, alpha = haloAlphaScale * falloff)
+            // ② 迎光弧面微光：贴合右上 26dp 圆弧的柔和切线光，起点随方位/倾角流动。
+            //    弧段角度由方位向量偏移（朝向太阳的那段弧更亮）。
+            val startAngle = 268f + dirX * 14f + tiltX * 4f
+            val sweepAngle = 34f + 10f * (1f - dirY.coerceIn(-1f, 1f)) * 0.5f
+            drawArc(
+                color = Color.White.copy(alpha = 0.30f * falloff),
+                startAngle = startAngle,
+                sweepAngle = sweepAngle,
+                useCenter = false,
+                topLeft = Offset(card.right - r * 2f, card.top),
+                size = Size(r * 2f, r * 2f),
+                style = Stroke(width = 1.5f * density)
+            )
+            drawArc(
+                color = warm.copy(alpha = 0.26f * falloff),
+                startAngle = startAngle - 4f,
+                sweepAngle = sweepAngle + 10f,
+                useCenter = false,
+                topLeft = Offset(card.right - (r - 2.4f * density) * 2f, card.top + 2.4f * density),
+                size = Size((r - 2.4f * density) * 2f, (r - 2.4f * density) * 2f),
+                style = Stroke(width = 2.2f * density)
+            )
+            // ③ 弧面的冷青色散（液态玻璃的边缘色散），紧贴弧的内侧、极淡。
+            drawArc(
+                color = Color(0xFFBFEBFF).copy(alpha = 0.14f * falloff),
+                startAngle = startAngle - 2f,
+                sweepAngle = sweepAngle + 6f,
+                useCenter = false,
+                topLeft = Offset(card.right - (r - 5.2f * density) * 2f, card.top + 5.2f * density),
+                size = Size((r - 5.2f * density) * 2f, (r - 5.2f * density) * 2f),
+                style = Stroke(width = 3f * density)
+            )
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

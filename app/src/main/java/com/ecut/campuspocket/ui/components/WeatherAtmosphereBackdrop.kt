@@ -248,10 +248,9 @@ fun WeatherAtmosphereBackdrop(modifier: Modifier = Modifier) {
                 glow3 = glow3
             )
             // 2. 稀疏前景粒子（只覆盖 <1.5% 屏幕像素，硬件 Canvas 极速绘制）
+            //    晴天（无论昼夜）不再绘制任何星点：散乱闪烁的小圆点在液态玻璃上像脏点，
+            //    白天的光源质感由前景 [WeatherForegroundOverlay] 的卡片折射光晕承担。
             when (atmosphere.scene) {
-                WeatherScene.CLEAR -> if (atmosphere.isNight) {
-                    drawNightStars(t, dark, seeds, tiltX, tiltY)
-                }
                 WeatherScene.RAIN -> drawRainStreaks(t, dark, seeds, atmosphere.intensity, tiltX, tiltY)
                 WeatherScene.THUNDER -> drawRainStreaks(t, dark, seeds, PrecipitationIntensity.HEAVY, tiltX, tiltY)
                 WeatherScene.SNOW -> drawSnowAtmosphere(t, dark, seeds, atmosphere.intensity, tiltX, tiltY)
@@ -274,7 +273,7 @@ fun WeatherAtmosphereBackdrop(modifier: Modifier = Modifier) {
                 return@Canvas
             }
             when (atmosphere.scene) {
-                WeatherScene.CLEAR -> drawClearAtmosphere(t, atmosphere.isNight, dark, seeds, tiltX, tiltY)
+                WeatherScene.CLEAR -> drawClearAtmosphere(t, atmosphere.isNight, dark, tiltX, tiltY)
                 WeatherScene.CLOUDY -> drawCloudyAtmosphere(t, dark)
                 WeatherScene.FOG -> drawFogAtmosphere(t, dark)
                 WeatherScene.RAIN -> drawRainAtmosphere(t, dark, seeds, atmosphere.intensity, thunder = false, tiltX, tiltY)
@@ -413,12 +412,11 @@ private fun DrawScope.drawGlow(color: Color, cx: Float, cy: Float, radius: Float
     )
 }
 
-/** 晴天：白天暖阳呼吸光晕 + 柔和丁达尔折射环；夜间静谧月晕 + 闪烁微星。 */
+/** 晴天：白天暖阳呼吸光晕 + 柔和丁达尔折射环；夜间静谧月晕（不再绘制闪烁星点）。 */
 private fun DrawScope.drawClearAtmosphere(
     t: Float,
     isNight: Boolean,
     dark: Boolean,
-    seeds: List<ParticleSeed>,
     tiltX: Float = 0f,
     tiltY: Float = 0f
 ) {
@@ -447,39 +445,13 @@ private fun DrawScope.drawClearAtmosphere(
         drawGlow(Color(0xFFFFF4D6), w * 0.62f, h * 0.23f, w * 0.10f, if (dark) 0.08f else 0.20f)
         drawGlow(Color(0xFFD6F3FF), w * 0.44f, h * 0.34f, w * 0.065f, if (dark) 0.07f else 0.18f)
     } else {
-        // 夜间微光月晕与缓慢呼吸的星点
+        // 夜间只保留静谧月晕：星点（drawNightStars）已彻底移除。
         drawGlow(
             color = Color(0xFF9EC5FF),
             cx = w * (0.82f + tiltX * 0.025f),
             cy = h * (0.12f + tiltY * 0.02f),
             radius = w * 0.42f * pulse,
             alpha = if (dark) 0.20f else 0.26f
-        )
-        drawNightStars(t, dark, seeds, tiltX, tiltY)
-    }
-}
-
-/** 晴夜微星（仅上半屏，硬件 Canvas 零 GC 绘制）。 */
-private fun DrawScope.drawNightStars(
-    t: Float,
-    dark: Boolean,
-    seeds: List<ParticleSeed>,
-    tiltX: Float = 0f,
-    tiltY: Float = 0f
-) {
-    val w = size.width
-    val h = size.height
-    val starColor = if (dark) Color(0xFFEAF4FF) else Color(0xFF5A7FB8)
-    val count = minOf(24, seeds.size)
-    for (i in 0 until count) {
-        val s = seeds[i]
-        val twinkle = 0.25f + 0.75f * (0.5f + 0.5f * sin(t * (0.8f + s.speed) + s.phase))
-        val px = w * (s.x + tiltX * 0.018f * s.depth)
-        val py = h * (s.y * 0.52f + tiltY * 0.014f * s.depth)
-        drawCircle(
-            color = starColor.copy(alpha = (if (dark) 0.55f else 0.28f) * twinkle * s.depth),
-            radius = (1.1f + 1.4f * s.depth) * density,
-            center = Offset(px, py)
         )
     }
 }
