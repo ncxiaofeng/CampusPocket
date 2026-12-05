@@ -74,7 +74,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -98,7 +97,6 @@ import com.ecut.campuspocket.ui.components.liquidGlassBackdropSource
 import com.ecut.campuspocket.ui.components.rememberLiquidGlassBackdropState
 import com.ecut.campuspocket.ui.components.glassBodyBrush
 import com.ecut.campuspocket.ui.components.glassBorderBrush
-import com.ecut.campuspocket.ui.components.glassShadowColor
 import com.ecut.campuspocket.ui.components.isGlassDark
 import com.ecut.campuspocket.ui.screens.HyperWeatherScreen
 import com.ecut.campuspocket.ui.screens.ZhihuishuScreen
@@ -1107,6 +1105,10 @@ private fun QuickActionTile(
  * - `RoundedCornerShape(20.dp)` 悬浮圆角胶囊条 + 16dp 左右内缩（外边距由调用方给）；
  * - `glassBodyBrush()` + `0.8dp` 菲涅耳描边，与卡片同一套玻璃语言，透出背后的天气氛围；
  * - 极淡语义色 tint（错误 / 主色）只做提示识别，不改变玻璃质感。
+ *
+ * 关键（阴影错位假影止血）：这里**不再挂 `Modifier.shadow`**。半透明玻璃下方的
+ * elevation 阴影不会被胶囊自身裁掉，透出来就是一块「略小于边框的浅色错位矩形」，
+ * 在顶部提示条位置尤其明显；立体感只由玻璃体色阶与菲涅耳描边表达（与 `AppCard` 一致）。
  */
 @Composable
 private fun GlassNotice(
@@ -1114,17 +1116,9 @@ private fun GlassNotice(
     content: @Composable RowScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(20.dp)
-    val shadow = glassShadowColor()
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .shadow(
-                elevation = 12.dp,
-                shape = shape,
-                clip = false,
-                ambientColor = shadow,
-                spotColor = shadow
-            )
             .clip(shape)
             .background(glassBodyBrush())
             .background(tint)

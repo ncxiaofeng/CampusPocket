@@ -212,19 +212,20 @@ half4 main(float2 fragCoord) {
     }
 
     // 5. 状态栏安全区亮度限幅（深色模式过曝止血的关键一道闸门）。
-    //    屏幕最顶部 uv.y < 0.08 这一条细带正是系统状态栏（右上角时钟 / 信号 / 电量图标）所在处，
+    //    屏幕顶部这一条带正是系统状态栏（右上角时钟 / 信号 / 电量图标）所在处，
     //    白色系统图标必须在那条带上始终清晰可读。太阳光晕、云间电光等叠加都是加性高光，一旦把
-    //    这条带推到接近纯白，白色系统图标就彻底看不见了。这里按「越靠屏幕顶端越紧」的柔和上限，
-    //    只等比压掉超出上限的亮度（不改色相、不产生硬边），深色模式压得更狠一档。
-    if (uv.y < 0.08) {
-        float band = 1.0 - smoothstep(0.0, 0.08, uv.y);
-        float capLuma = uDark > 0.5
-            ? mix(0.46, 0.34, band)
-            : mix(0.80, 0.64, band);
-        float luma = dot(sky, float3(0.2126, 0.7152, 0.0722));
-        if (luma > capLuma) {
-            sky *= capLuma / luma;
-        }
+    //    这条带推到接近纯白，白色系统图标就彻底看不见了。
+    //    这里用**连续平滑**的顶带权重 `topBand`（在 uv.y = 0.14 处正好归零）代替旧的
+    //    `if (uv.y < 0.08)` 硬切判断：硬切会在 uv.y = 0.08 处留下一道横向亮度台阶，
+    //    整屏顶部看起来像被刀切出的一条水平分割线。改为 `mix(sky, capped, topBand)` 后，
+    //    限幅强度随高度连续衰减，天空彻底无分割线，同时仍然只等比压掉超出上限的亮度
+    //    （不改色相、不产生硬边），深色模式压得更狠一档。
+    float topBand = 1.0 - smoothstep(0.0, 0.14, uv.y);
+    float capLuma = uDark > 0.5 ? 0.36 : 0.68;
+    float luma = dot(sky, float3(0.2126, 0.7152, 0.0722));
+    if (luma > capLuma && topBand > 0.0) {
+        float3 capped = sky * (capLuma / luma);
+        sky = mix(sky, capped, topBand);
     }
 
     return half4(clamp(sky, 0.0, 1.0), 1.0);

@@ -17,6 +17,14 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "0.7.6",
+          "date": "2026-12-05",
+          "localizedDescription": "3D 物理折射分离式双玻璃岛底栏（斯涅尔定律 RGB 色散 + 菲涅耳 + 陀螺仪高光）、实景透明通道云层与「天气 × 卡片」物理交互、灵动岛全生命周期闭环与智慧树 WebView 加固、120Hz 性能止血与包体瘦身。",
+          "downloadURL": "https://github.com/ncxiaofeng/CampusPocket/releases/download/ios-v0.7.6/CampusPocket-iOS-0.7.6-unsigned.ipa",
+          "size": 0,
+          "minOSVersion": "15.0"
+        },
+        {
           "version": "0.6.5",
           "date": "2026-11-28",
           "localizedDescription": "修复校内已登录误报零信任门户与新设备验证码页秒退；补全宿舍电费、U净免配置登录与坐标纠偏、慧生活798 扫码启停、超星学习通、可选自动登录与一次性安全配置码。",
