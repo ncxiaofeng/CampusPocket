@@ -75,9 +75,14 @@ class WeatherCardBoundsRegistry {
     fun size(): Int = bounds.size
 
     /**
-     * 过滤出与 [viewport] 有交集、且面积有效的卡片矩形，最多返回 [limit] 个。
+     * 过滤出与 [viewport] 有交集、且面积有效的卡片矩形，按 `top` 升序（屏幕自上而下）
+     * 返回最多 [limit] 个。
      *
-     * 纯函数、无副作用（不改内部状态），便于 JVM 单测覆盖「可见过滤」逻辑。
+     * 返回顺序是物理契约的一部分：雨丝 / 雪花的碰撞检测按列表顺序取**第一个**命中的卡片，
+     * 因此必须严格保持「最顶部的卡片排在最前」，否则雨滴会穿到下方卡片背后。
+     * 排序发生在截断之前，保证 [limit] 截掉的是屏幕更下方的卡片。
+     *
+     * 纯函数、无副作用（不改内部状态），便于 JVM 单测覆盖「可见过滤 + 排序」逻辑。
      */
     fun visibleCards(viewport: Rect, limit: Int = 8): List<Rect> {
         if (limit <= 0) return emptyList()
@@ -88,7 +93,15 @@ class WeatherCardBoundsRegistry {
             if (rect.bottom <= viewport.top || rect.top >= viewport.bottom) continue
             if (rect.right <= viewport.left || rect.left >= viewport.right) continue
             result.add(rect)
-            if (result.size >= limit) break
+        }
+        // 严格按屏幕「从上到下」排序：`ConcurrentHashMap` 的遍历顺序既不保证注册顺序、
+        // 也不保证按 top 排序，不排序时雨滴可能先命中下方卡片、从下方卡片背后穿过。
+        // 排序后碰撞检测永远优先砸在最顶部可见卡片的 26dp 圆角弧边上；
+        // 列表滚动时 top 实时变化，命中会自然切换到新的最顶部卡片。
+        result.sortBy { it.top }
+        // 截断必须发生在排序之后：先截断再排序可能丢掉真正最顶部的卡片。
+        while (result.size > limit) {
+            result.removeAt(result.size - 1)
         }
         return result
     }
@@ -147,8 +160,10 @@ private const val MAX_INTERACTIVE_CARDS = 6
  *   卡片顶边**不再绘制任何常驻圆形水珠**；雨丝进入卡片正文区（弧面 + 8dp 以下）时
  *   alpha 降到 0.15 倍，不遮挡卡片内文字；滚动列表时随新顶边卡片实时跟随
  *   （注册表仍为 `ConcurrentHashMap`，零重组）；
- * - [WeatherScene.SNOW]：雪花落至卡片顶边消融（留一下柔和消融光晕），
- *   同时在可见卡片顶部圆角弧线上绘制半透明薄积雪高光边（随滚动实时贴合）；
+ * - [WeatherScene.SNOW]：**径向羽化的柔焦雪花**（`White 0.85 → IceBlue 0.45 → Transparent`，
+ *   远景 1.4dp 微粒 ~ 近景 4.2dp 失焦柔光，每颗独立摇摆相位）落至卡片顶边消融
+ *   （留一圈柔和消融光晕），同时在可见卡片顶部圆角弧线上绘制半透明薄积雪高光边
+ *   （随滚动实时贴合）。降雪**只在这一层绘制一次**，背景层 AGSL 分支不再叠加雪花；
  * - [WeatherScene.CLEAR]：白天从右上角太阳投射 3 道柔和丁达尔光束越过卡片上方，
  *   并在每张 26dp 圆角卡片内部（严格 `clipPath`）叠加**液态玻璃折射光晕**
  *   + 迎光弧面微光（越靠上的卡片越亮、下方自然衰减，随陀螺仪倾角轻微流动）；
@@ -561,6 +576,55 @@ private fun DrawScope.drawTopEdgeBounceDrops(
 // 雪
 // ---------------------------------------------------------------------------
 
+/**
+ * 雪花径向羽化的冰蓝中间色：`White 0.85 → IceBlue 0.45 → Transparent` 的三段柔焦，
+ * 替代旧的实心 `drawCircle`（实心圆在液态玻璃上就是一颗硬边白点）。
+ */
+private val SnowIceBlue = Color(0xFFCCE6FF)
+
+/**
+ * 雪花柔焦 Brush 缓存。
+ *
+ * 径向渐变的圆心固定在**本地原点**，绘制时用 [translate] 把画笔搬到雪花位置，
+ * 于是 Brush 只与半径有关、与位置无关：按「像素半径」缓存一份即可在每帧复用，
+ * 不需要每帧为每颗雪花新建 Brush（零 GC）。
+ */
+private class SnowFlakeBrushCache {
+    private val cache = HashMap<Int, Brush>(24)
+
+    /** 归还一份半径被量化到整像素的羽化雪花 Brush。 */
+    fun brush(radiusPx: Float): Brush {
+        val key = radiusPx.toInt().coerceIn(1, 64)
+        cache[key]?.let { return it }
+        val brush = Brush.radialGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.85f),
+                SnowIceBlue.copy(alpha = 0.45f),
+                Color.Transparent
+            ),
+            center = Offset.Zero,
+            radius = key.toFloat()
+        )
+        cache[key] = brush
+        return brush
+    }
+}
+
+private val snowFlakeBrushCache = SnowFlakeBrushCache()
+
+/**
+ * 自然柔焦降雪 + 卡片顶边消融。
+ *
+ * 三处彻底重做（消除旧版的硬边白点与「双份雪花」）：
+ * - **径向羽化**：每颗雪花都是 `White 0.85 → IceBlue 0.45 → Transparent` 的径向渐变，
+ *   边缘完全羽化（失焦景深），不存在任何硬边实心圆；
+ * - **景深分尺寸**：远景 1.4dp 微粒 → 近景 4.2dp 失焦柔光，远小近大、远淡近亮；
+ * - **摇摆相位**：`sin(t * 频率 + 相位)` + 一层更快的反向次级微摆，频率随景深变化，
+ *   每颗雪花的下落轨迹都是独立缓摆曲线，不会整批同步平移。
+ *
+ * 背景层（[WeatherAtmosphereBackdrop]）的 API 33+ AGSL 分支**不再**绘制雪花，
+ * 降雪只由本前景层负责一次，杜绝两层各画一遍的「双份叠加」。
+ */
 private fun DrawScope.drawSnowCardInteraction(
     t: Float,
     dark: Boolean,
@@ -579,43 +643,60 @@ private fun DrawScope.drawSnowCardInteraction(
         drawSnowRim(card = card, dark = dark)
     }
 
-    // 2. 雪花：落到卡片顶边即消融，先截断并留一下柔和消融光晕
-    val snowColor = if (dark) Color(0xFFF0F9FF) else Color.White
+    // 2. 柔焦雪花：落到卡片顶边（含 26dp 圆角弧面）即消融，留一圈极淡的消融光晕
     val count = (14 + (10 * level).toInt()).coerceIn(14, SEED_COUNT)
     val speedMul = 0.10f + 0.06f * level
+    val baseAlpha = if (dark) 0.78f else 0.92f
+    val cardCornerRadiusPx = AppCardShapeRadius.toPx()
+
     for (i in 0 until count) {
         val seed = seeds[i]
         val yProgress = (seed.y + t * seed.speed * speedMul) % 1.12f - 0.06f
-        val sway = sin(t * (0.9f + seed.depth * 0.6f) + seed.phase) * w * 0.03f
-        val x = (seed.x + tiltX * 0.024f * seed.depth) * w + sway
+        // 摇摆：每颗雪花频率不同（随景深加大），并叠一层更快的反向次级微摆 → 非同步飘落。
+        val swayFreq = 0.62f + seed.depth * 0.95f
+        val sway = sin(t * swayFreq + seed.phase) * w * (0.012f + 0.030f * seed.depth)
+        val microSway = cos(t * (swayFreq * 1.7f) - seed.phase) * w * 0.010f * seed.depth
+        val x = (seed.x + tiltX * 0.024f * seed.depth) * w + sway + microSway
         val headY = (yProgress + tiltY * 0.014f * seed.depth) * h
-        val radius = (1.5f + 2.6f * seed.depth) * density
-        val alpha = ((if (dark) 0.55f else 0.70f) * (0.4f + 0.6f * seed.depth))
-            .coerceIn(0f, 0.9f)
+        // 景深归一化：种子 depth ∈ 0.35..1.0，映射到 0..1 后再插值尺寸，
+        // 保证最远的雪花正好 1.4dp、最近的正好 4.2dp（远景微粒 → 近景失焦柔光）。
+        val depthNorm = ((seed.depth - 0.35f) / 0.65f).coerceIn(0f, 1f)
+        val radius = ((1.4f + 2.8f * depthNorm) * density).coerceAtLeast(1f)
+        val alpha = (baseAlpha * (0.34f + 0.66f * seed.depth)).coerceIn(0f, 0.92f)
 
         var stopY = headY
         var melt = -1f
         for (card in cards) {
             if (x < card.left + radius || x > card.right - radius) continue
-            if (headY > card.top && headY < card.top + radius * 2.2f) {
-                stopY = card.top
-                melt = ((headY - card.top) / (radius * 2.2f)).coerceIn(0f, 1f)
+            // 与雨丝共用同一套 26dp 圆角弧面几何：雪花贴在弧边上消融，不会悬空。
+            val surfaceY = cardTopSurfaceY(card, x, cardCornerRadiusPx)
+            if (headY > surfaceY - radius && headY < surfaceY + radius * 2.4f) {
+                stopY = surfaceY
+                melt = ((headY - surfaceY + radius) / (radius * 3.4f)).coerceIn(0f, 1f)
                 break
             }
         }
 
-        drawCircle(
-            color = snowColor.copy(alpha = alpha),
-            radius = radius,
-            center = Offset(x, stopY)
-        )
-        if (melt >= 0f) {
-            // 消融光晕：极柔和的一圈白色扩散
+        // 羽化雪花本体：先平移到雪花中心，再用「圆心在本地原点」的缓存 Brush 落笔。
+        translate(left = x, top = stopY) {
             drawCircle(
-                color = Color.White.copy(alpha = 0.26f * (1f - melt)),
-                radius = radius * (1.4f + melt * 1.8f),
-                center = Offset(x, stopY)
+                brush = snowFlakeBrushCache.brush(radius),
+                radius = radius,
+                center = Offset.Zero,
+                alpha = alpha * (1f - melt.coerceAtLeast(0f) * 0.55f)
             )
+        }
+        if (melt >= 0f) {
+            // 消融光晕：一圈更大的羽化冰蓝，随消融推进迅速扩散淡出。
+            val haloRadius = radius * (1.9f + melt * 2.4f)
+            translate(left = x, top = stopY) {
+                drawCircle(
+                    brush = snowFlakeBrushCache.brush(haloRadius),
+                    radius = haloRadius,
+                    center = Offset.Zero,
+                    alpha = 0.30f * (1f - melt)
+                )
+            }
         }
     }
 }

@@ -250,10 +250,13 @@ fun WeatherAtmosphereBackdrop(modifier: Modifier = Modifier) {
             // 2. 稀疏前景粒子（只覆盖 <1.5% 屏幕像素，硬件 Canvas 极速绘制）
             //    晴天（无论昼夜）不再绘制任何星点：散乱闪烁的小圆点在液态玻璃上像脏点，
             //    白天的光源质感由前景 [WeatherForegroundOverlay] 的卡片折射光晕承担。
+            //
+            //    雪天在这里**刻意不画**：降雪只由前景 `WeatherForegroundOverlay` 的
+            //    `drawSnowCardInteraction` 柔焦雪花负责一次。两层各画一遍会在真机上
+            //    叠出「双份雪花」——背景实心白点 + 前景羽化雪片重合，密度翻倍且手感脏。
             when (atmosphere.scene) {
                 WeatherScene.RAIN -> drawRainStreaks(t, dark, seeds, atmosphere.intensity, tiltX, tiltY)
                 WeatherScene.THUNDER -> drawRainStreaks(t, dark, seeds, PrecipitationIntensity.HEAVY, tiltX, tiltY)
-                WeatherScene.SNOW -> drawSnowAtmosphere(t, dark, seeds, atmosphere.intensity, tiltX, tiltY)
                 else -> Unit
             }
         } else {
@@ -605,7 +608,16 @@ private fun DrawScope.drawRainStreaks(
     }
 }
 
-/** 雪天：三层景深轻盈飘雪（按小雪/中雪/大雪区分密度与速度，温柔不晃眼）。 */
+/**
+ * 雪天（仅 Android 12 及以下 Canvas 回退引擎使用）：极轻量的远景雪雾。
+ *
+ * API 33+ 的 AGSL 分支已不再绘制雪花——降雪只由前景
+ * `WeatherForegroundOverlay.drawSnowCardInteraction` 的柔焦雪花负责一次，
+ * 避免两层各画一遍的「双份叠加」。
+ *
+ * 这里同步做了**轻量化**：粒子数减半、半径收小、alpha 压低，
+ * 只作为远景雪幕垫在最底层，不再产生前景之外的第二批硬边白点。
+ */
 private fun DrawScope.drawSnowAtmosphere(
     t: Float,
     dark: Boolean,
@@ -618,9 +630,9 @@ private fun DrawScope.drawSnowAtmosphere(
     val h = size.height
     val snowColor = if (dark) Color(0xFFEAF6FF) else Color.White
     val count = when (intensity) {
-        PrecipitationIntensity.LIGHT -> minOf(16, seeds.size)
-        PrecipitationIntensity.MODERATE, PrecipitationIntensity.NONE -> minOf(30, seeds.size)
-        PrecipitationIntensity.HEAVY -> minOf(48, seeds.size)
+        PrecipitationIntensity.LIGHT -> minOf(8, seeds.size)
+        PrecipitationIntensity.MODERATE, PrecipitationIntensity.NONE -> minOf(15, seeds.size)
+        PrecipitationIntensity.HEAVY -> minOf(24, seeds.size)
     }
     val speedMul = when (intensity) {
         PrecipitationIntensity.LIGHT -> 0.10f
@@ -634,8 +646,9 @@ private fun DrawScope.drawSnowAtmosphere(
         val sway = sin(t * (0.9f + s.depth * 0.6f) + s.phase) * w * 0.032f
         val xPos = (s.x + tiltX * 0.025f * s.depth) * w + sway
         val yPos = (yProgress + tiltY * 0.015f * s.depth) * h
-        val radius = (1.6f + 2.8f * s.depth) * density
-        val alpha = (if (dark) 0.55f else 0.72f) * (0.4f + 0.6f * s.depth)
+        // 远景雪幕：明显小于前景雪花（1.4~4.2dp），alpha 也压低到几乎不抢眼。
+        val radius = (1.0f + 1.4f * s.depth) * density
+        val alpha = (if (dark) 0.26f else 0.34f) * (0.4f + 0.6f * s.depth)
 
         drawCircle(
             color = snowColor.copy(alpha = alpha),
@@ -680,12 +693,14 @@ private fun paletteFor(atmosphere: WeatherAtmosphere, dark: Boolean): WeatherPal
                 glowSecondary = Color(0xFFA7B3F5),
                 glowAccent = Color(0xFF82CFC8)
             )
+            // 白天晴：顶部饱和晴空蓝 → 中段浅天蓝 → 底部近白，右上角暖金太阳光晕更透亮，
+            // 与多云 / 阴雾的灰调拉开明显温差（旧版三段都接近白，晴天看不出天空）。
             else -> WeatherPalette(
-                top = Color(0xFFD8F1FF),
-                mid = Color(0xFFECF8FF),
-                bottom = Color(0xFFF6F5EC),
+                top = Color(0xFF8BCBFF),
+                mid = Color(0xFFC8E9FF),
+                bottom = Color(0xFFF2F7FB),
                 glowPrimary = Color(0xFF7FD4FF),
-                glowSecondary = Color(0xFFFFD89A),
+                glowSecondary = Color(0xFFFFE7A8),
                 glowAccent = Color(0xFF8BE2D2)
             )
         }
@@ -701,10 +716,11 @@ private fun paletteFor(atmosphere: WeatherAtmosphere, dark: Boolean): WeatherPal
                 glowAccent = Color(0xFF4A7D8C)
             )
         } else {
+            // 多云：蓝天仍然可见（比晴天收敛一档），白云才有清晰的反差与体积感。
             WeatherPalette(
-                top = Color(0xFFD9E6F2),
-                mid = Color(0xFFE8EFF6),
-                bottom = Color(0xFFF1F4F8),
+                top = Color(0xFF96BCE0),
+                mid = Color(0xFFC2D8EC),
+                bottom = Color(0xFFE5EDF5),
                 glowPrimary = Color(0xFFA8C9E6),
                 glowSecondary = Color(0xFFC2D7EA),
                 glowAccent = Color(0xFF9AD4CF)
@@ -722,10 +738,11 @@ private fun paletteFor(atmosphere: WeatherAtmosphere, dark: Boolean): WeatherPal
                 glowAccent = Color(0xFF5A8A88)
             )
         } else {
+            // 阴 / 雾：明度与饱和度都明显沉于多云——偏冷灰，看不到蓝天，只剩一层压抑的灰雾。
             WeatherPalette(
-                top = Color(0xFFDCE5EA),
-                mid = Color(0xFFEAEFF2),
-                bottom = Color(0xFFF3F6F7),
+                top = Color(0xFFAEBCCA),
+                mid = Color(0xFFCAD4DE),
+                bottom = Color(0xFFE2E7EC),
                 glowPrimary = Color(0xFFB4CBD6),
                 glowSecondary = Color(0xFFC8D7DE),
                 glowAccent = Color(0xFFAAD2CE)
@@ -782,10 +799,11 @@ private fun paletteFor(atmosphere: WeatherAtmosphere, dark: Boolean): WeatherPal
                 glowAccent = Color(0xFF78B8C8)
             )
         } else {
+            // 雪：冷调蓝灰天幕，压住背景明度，柔焦雪花落上去才会自然浮现（而不是白撞白）。
             WeatherPalette(
-                top = Color(0xFFDCEEFF),
-                mid = Color(0xFFEDF6FF),
-                bottom = Color(0xFFF6FAFF),
+                top = Color(0xFF9EBBD6),
+                mid = Color(0xFFC3D6E8),
+                bottom = Color(0xFFE3ECF4),
                 glowPrimary = Color(0xFFAAD7FA),
                 glowSecondary = Color(0xFFC5E6FF),
                 glowAccent = Color(0xFFB4E2E6)

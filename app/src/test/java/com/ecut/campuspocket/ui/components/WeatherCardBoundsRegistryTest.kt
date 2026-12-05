@@ -89,6 +89,42 @@ class WeatherCardBoundsRegistryTest {
     }
 
     @Test
+    fun `visibleCards is ordered from top to bottom so rain hits the topmost card first`() {
+        val registry = WeatherCardBoundsRegistry()
+        // 故意按乱序注册（模拟 ConcurrentHashMap 不保证的遍历顺序 / 组合树重建顺序）。
+        registry.update(3, rect(0f, 900f, 400f, 1100f))
+        registry.update(1, rect(0f, 300f, 400f, 500f))
+        registry.update(4, rect(0f, -150f, 400f, 60f)) // 部分露出：仍在视口内且最靠上
+        registry.update(2, rect(0f, 520f, 400f, 720f))
+
+        val viewport = rect(0f, 0f, 400f, 2000f)
+        val visible = registry.visibleCards(viewport, limit = 16)
+
+        assertEquals(4, visible.size)
+        // 严格按 top 升序：碰撞检测取首个命中卡片，因此最顶部的卡片必须排在最前。
+        assertEquals(visible.map { it.top }.sorted(), visible.map { it.top })
+        assertEquals(-150f, visible.first().top, 0.001f)
+        assertEquals(900f, visible.last().top, 0.001f)
+    }
+
+    @Test
+    fun `visibleCards truncates after sorting so the limit keeps the topmost cards`() {
+        val registry = WeatherCardBoundsRegistry()
+        // 注册顺序与 top 顺序完全相反：若先截断再排序，会保留屏幕下方的卡片。
+        registry.update(1, rect(0f, 820f, 400f, 1000f))
+        registry.update(2, rect(0f, 560f, 400f, 740f))
+        registry.update(3, rect(0f, 300f, 400f, 480f))
+        registry.update(4, rect(0f, 40f, 400f, 220f))
+
+        val viewport = rect(0f, 0f, 400f, 2000f)
+        val limited = registry.visibleCards(viewport, limit = 2)
+
+        assertEquals(2, limited.size)
+        assertEquals(40f, limited[0].top, 0.001f)
+        assertEquals(300f, limited[1].top, 0.001f)
+    }
+
+    @Test
     fun `card ids are unique and monotonic`() {
         val ids = List(64) { WeatherCardBoundsRegistry.nextCardId() }
         assertEquals(ids.size, ids.toSet().size)

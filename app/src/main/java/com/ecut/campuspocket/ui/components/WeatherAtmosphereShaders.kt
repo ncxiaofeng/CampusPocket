@@ -207,16 +207,24 @@ half4 main(float2 fragCoord) {
 
         // 云体只在中上部成形，靠顶部浓、往地平线渐隐，并保留絮状间断。
         float heightMask = smoothstep(0.72, 0.06, uv.y) * smoothstep(0.0, 0.16, uv.y);
-        float puff = smoothstep(0.34, 0.86, density);
+        // 浅色模式把 smoothstep 区间收窄到 0.38~0.82：云团明暗过渡更陡，
+        // 浅白云顶与冷灰蓝云底的体积反差才立得起来；
+        // 深色模式保持原区间，夜空云的柔和絮状观感不变。
+        float puff = uDark > 0.5
+            ? smoothstep(0.34, 0.86, density)
+            : smoothstep(0.38, 0.82, density);
         float cloud = puff * heightMask;
 
         // 云缘微弱月光/天光层次：越亮的地方云顶被照亮，暗部沉入夜色。
         float rimTone = smoothstep(0.30, 0.78, density + detail * 0.22);
-        float3 cloudBase = uDark > 0.5 ? float3(0.46, 0.55, 0.68) : float3(0.98, 0.99, 1.0);
+        // 浅色：云底冷灰蓝阴影 → 云顶纯白受光，体积云立起真正的受光/背光两面；
+        // 深色：沿用夜空基调（云底深蓝灰、云顶冷银被月光照亮）。
+        float3 cloudBase = uDark > 0.5 ? float3(0.46, 0.55, 0.68) : float3(0.70, 0.78, 0.87);
         float3 cloudLit = uDark > 0.5 ? float3(0.72, 0.80, 0.92) : float3(1.0, 1.0, 1.0);
         float3 cloudCol = mix(cloudBase, cloudLit, rimTone * 0.55);
 
-        float cloudStrength = uDark > 0.5 ? 0.30 : 0.40;
+        // 浅色云体明显更实（0.68），白云在蓝天上的层次与立体感才不塌成一团白雾。
+        float cloudStrength = uDark > 0.5 ? 0.30 : 0.68;
         if (uScene > 3.5 && uScene < 5.5) {
             cloudCol = mix(
                 uDark > 0.5 ? float3(0.30, 0.40, 0.54) : float3(0.66, 0.78, 0.90),
