@@ -5,14 +5,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.ecut.campuspocket.ui.theme.GlowBlue
 import com.ecut.campuspocket.ui.theme.GlowTeal
@@ -121,6 +116,10 @@ fun glassBorderBrush(): Brush {
  * 只保留一件事：顶部一层极薄的弧形镜面漫反射（`alpha ≤ 0.14`，深色下克制到 0.10）。
  *
  * 已刻意移除（ColorOS 17 极简液态玻璃的要点是「少即是多」）：
+ * - **原 `GlassCardOptics` 内圈 `drawRoundRect` 暗影描边**（`inset = 1.4dp` +
+ *   `Stroke(1.8dp)`）：它比卡片的 0.6dp 外圈描边向内缩了一圈，在真机上就是一块
+ *   「略小于边框的错位矩形块」，半透明玻璃下透出明显的假影。该层已整体删除，
+ *   卡片边缘从此只保留外层 `Card` 的唯一一圈 0.6dp 柔和菲涅耳描边；
  * - **内圈 `drawRoundRect` 折射描边**：它会和外层 `Card` 的 0.6dp 菲涅耳描边在顶边
  *   叠加成两条平行细线（真机上表现为卡片顶部一条水平白线），现在卡片边缘只保留外层唯一一圈；
  * - 多层重复的 `drawRoundRect` 亮框（内外双圈 + 色散圈叠加会糊成白框）；
@@ -171,56 +170,6 @@ fun glassCardRimBrush(): Brush = remember {
             Color.White.copy(alpha = 0.06f)
         )
     )
-}
-
-/** 卡片内圈柔和折光暗影：底部更沉，模拟玻璃板的厚度与折射吸收。 */
-@Composable
-private fun cardInnerShadowBrush(): Brush = remember {
-    Brush.verticalGradient(
-        colors = listOf(
-            Color.Black.copy(alpha = 0.06f),
-            Color.Transparent,
-            Color.Black.copy(alpha = 0.16f)
-        )
-    )
-}
-
-/**
- * 卡片玻璃板的立体光学层（纯 Canvas，零模糊 Pass）。
- *
- * 之所以不再走 `hazeEffect`：每张卡片各挂一层真背景模糊，滚动时 120Hz 上会
- * 反复重采整屏内容做高斯模糊，是真实设备掉帧的主因。这里改为纯解析绘制：
- * 内圈柔和折光暗影——营造玻璃板厚度，替代模糊带来的「雾感」。
- *
- * 已刻意移除（真机验收缺陷）：
- * - **沿顶边绘制的水平直线扫光 `drawLine`**：它是一条严格水平的 1.1dp 亮线，
- *   在 26dp 圆角卡片上会与上方描边一起堆出「卡片顶部一条水平白线」，
- *   且角度与圆角弧面不符，视觉上像一条缝。天气光源的表现改由前景
- *   [WeatherForegroundOverlay] 在圆角卡片内做径向折射光晕（贴合弧面、可裁剪）；
- * - 随扫光一起退场的无限动画钟（`rememberInfiniteTransition`）：它只为这条线服务，
- *   一并删除后卡片绘制变成纯静态，滚动期间不再每帧重绘。
- */
-@Composable
-fun GlassCardOptics(
-    modifier: Modifier = Modifier,
-    cornerRadius: Dp = AppCardShapeRadius
-) {
-    val innerShadow = cardInnerShadowBrush()
-
-    Canvas(modifier = modifier) {
-        val cornerPx = cornerRadius.toPx()
-        // 内圈柔和折光暗影（玻璃板厚度感）：1.8dp，与减薄后的玻璃体一致。
-        val inset = 1.4.dp.toPx()
-        val innerW = (size.width - inset * 2f).coerceAtLeast(1f)
-        val innerH = (size.height - inset * 2f).coerceAtLeast(1f)
-        drawRoundRect(
-            brush = innerShadow,
-            topLeft = Offset(inset, inset),
-            size = Size(innerW, innerH),
-            cornerRadius = CornerRadius(cornerPx, cornerPx),
-            style = Stroke(width = 1.8.dp.toPx())
-        )
-    }
 }
 
 /** 深色模式下的玻璃阴影颜色。 */

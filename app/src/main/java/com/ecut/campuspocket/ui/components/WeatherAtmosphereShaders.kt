@@ -167,11 +167,17 @@ half4 main(float2 fragCoord) {
             float mid = softBlob(uv, sunPos, aspect, 7.5 * pulse);
             float core = softBlob(uv, sunPos, aspect, 24.0 * pulse);
             float3 sunCol = uDark > 0.5 ? float3(1.0, 0.78, 0.45) : float3(1.0, 0.90, 0.66);
-            // 三层体积光晕：外晕 + 中层暖散射 + 高亮日芯。浅色主题整体压暗一档，
-            // 只做「暖亮」不做「过曝加法」，避免顶部大片漂白把白字吃掉。
-            sky += sunCol * halo * (uDark > 0.5 ? 0.32 : 0.24);
-            sky += sunCol * mid * (uDark > 0.5 ? 0.20 : 0.14);
-            sky += float3(1.0, 0.99, 0.95) * core * (uDark > 0.5 ? 0.22 : 0.28);
+            // 三层体积光晕改为**有界 mix**（原 `sky += ...` 是对太阳色的无限加法，
+            // 光晕叠加处会一路推到纯白，深色主题白天就是一片过曝泛白）。
+            // mix 的结果永远收敛在 [sky, sunCol] 之间，天然不会溢出；
+            // 深色模式进一步压低一档（halo 0.14 / mid 0.08 / core 0.18），只留暖亮轮廓。
+            float haloA = uDark > 0.5 ? 0.14 : 0.26;
+            float midA = uDark > 0.5 ? 0.08 : 0.16;
+            float coreA = uDark > 0.5 ? 0.18 : 0.30;
+            float3 sunCore = float3(1.0, 0.99, 0.95);
+            sky = mix(sky, sunCol, halo * haloA);
+            sky = mix(sky, sunCol, mid * midA);
+            sky = mix(sky, sunCore, core * coreA);
         } else {
             float2 moonPos = float2(0.82, 0.12) + uTilt * 0.032;
             float mHalo = softBlob(uv, moonPos, aspect, 4.8 * pulse);
@@ -202,6 +208,22 @@ half4 main(float2 fragCoord) {
         if (farFlash > 0.01) {
             float farMask = softBlob(uv, float2(0.24, 0.40) + uTilt * 0.02, aspect, 3.4);
             sky += float3(0.80, 0.90, 1.0) * farMask * farFlash * (uDark > 0.5 ? 0.16 : 0.20);
+        }
+    }
+
+    // 5. 状态栏安全区亮度限幅（深色模式过曝止血的关键一道闸门）。
+    //    屏幕最顶部 uv.y < 0.08 这一条细带正是系统状态栏（右上角时钟 / 信号 / 电量图标）所在处，
+    //    白色系统图标必须在那条带上始终清晰可读。太阳光晕、云间电光等叠加都是加性高光，一旦把
+    //    这条带推到接近纯白，白色系统图标就彻底看不见了。这里按「越靠屏幕顶端越紧」的柔和上限，
+    //    只等比压掉超出上限的亮度（不改色相、不产生硬边），深色模式压得更狠一档。
+    if (uv.y < 0.08) {
+        float band = 1.0 - smoothstep(0.0, 0.08, uv.y);
+        float capLuma = uDark > 0.5
+            ? mix(0.46, 0.34, band)
+            : mix(0.80, 0.64, band);
+        float luma = dot(sky, float3(0.2126, 0.7152, 0.0722));
+        if (luma > capLuma) {
+            sky *= capLuma / luma;
         }
     }
 

@@ -56,7 +56,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlurEffect
@@ -121,7 +120,6 @@ private val IslandGap = 10.dp
 private val BarHorizontalMargin = 16.dp
 private val BarBottomGap = 10.dp
 private val RowHorizontalPadding = 6.dp
-private val IslandShadowElevation = 16.dp
 
 /** 深色模式下 `+` 图标使用的高对比品牌浅绿。 */
 private val AddIconGreenDark = Color(0xFF5BE39B)
@@ -535,14 +533,10 @@ private fun LiquidGlassIsland(
 
     Box(
         modifier = modifier
-            // 极轻环境阴影（alpha <= 0.12f），彻底移除厚重彩色投影。
-            .shadow(
-                elevation = IslandShadowElevation,
-                shape = shape,
-                clip = false,
-                ambientColor = Color.Black.copy(alpha = 0.10f),
-                spotColor = Color.Black.copy(alpha = 0.12f)
-            )
+            // 关键（浅色模式发灰止血）：这里**绝不挂 `.shadow(...)`**。
+            // 半透明玻璃岛下方的 elevation 阴影不会被岛自身裁掉，
+            // 从岛外一圈透出来就是灰蒙蒙的「阴影轮廓」，把浅色底栏糊成一团脏灰。
+            // 立体感只由 0.65dp 锐利菲涅耳描边 + 3D 物理折射（Shader）表达。
             .onGloballyPositioned { coordinates ->
                 islandOrigin = coordinates.positionInRoot()
             }

@@ -810,6 +810,8 @@ private fun paletteFor(atmosphere: WeatherAtmosphere, dark: Boolean): WeatherPal
         }
 
         // 晴：深饱和晴空蓝 → 中段天蓝 → 底部浅蓝。白天三档拉得很开，天空有真实的纵深。
+        // 深色模式（dark == true）再整体压沉一档：深邃护眼晴空蓝（#142B52 → #1E3E72 → #284D88），
+        // 之前的亮晴空蓝在暗色主题下与深蓝灰玻璃卡片反差过大，白天就是一片过曝的白蓝。
         WeatherScene.CLEAR -> if (night) {
             WeatherPalette(
                 top = Color(0xFF0D1529),
@@ -818,6 +820,15 @@ private fun paletteFor(atmosphere: WeatherAtmosphere, dark: Boolean): WeatherPal
                 glowPrimary = Color(0xFF2E4E8A),
                 glowSecondary = Color(0xFF8FB2E8),
                 glowAccent = Color(0xFF243F63)
+            )
+        } else if (dark) {
+            WeatherPalette(
+                top = Color(0xFF142B52),
+                mid = Color(0xFF1E3E72),
+                bottom = Color(0xFF284D88),
+                glowPrimary = Color(0xFF3F6BAE),
+                glowSecondary = Color(0xFFE0B47A),
+                glowAccent = Color(0xFF3C6E96)
             )
         } else {
             WeatherPalette(
@@ -831,6 +842,7 @@ private fun paletteFor(atmosphere: WeatherAtmosphere, dark: Boolean): WeatherPal
         }
 
         // 多云：比晴天沉一档，但蓝天仍然明确存在——白云贴图才有「浮在蓝天上」的层次。
+        // 深色模式同样压沉一档：深沉天青蓝（#172A48 → #21395E → #2A456E）。
         WeatherScene.CLOUDY -> if (night) {
             WeatherPalette(
                 top = Color(0xFF111A30),
@@ -839,6 +851,15 @@ private fun paletteFor(atmosphere: WeatherAtmosphere, dark: Boolean): WeatherPal
                 glowPrimary = Color(0xFF33507E),
                 glowSecondary = Color(0xFF456094),
                 glowAccent = Color(0xFF2A4468)
+            )
+        } else if (dark) {
+            WeatherPalette(
+                top = Color(0xFF172A48),
+                mid = Color(0xFF21395E),
+                bottom = Color(0xFF2A456E),
+                glowPrimary = Color(0xFF3A5A86),
+                glowSecondary = Color(0xFF4A6C96),
+                glowAccent = Color(0xFF3C6486)
             )
         } else {
             WeatherPalette(

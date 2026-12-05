@@ -60,7 +60,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -90,9 +89,13 @@ import androidx.compose.ui.unit.sp
  * 改用纯解析的液态玻璃板（做减法后的极简光学层）：
  * - 极薄低饱和深蓝灰玻璃体 [glassBodyBrush]（深色去灰闷，更清澈通透）；
  * - 外圈仅 0.6dp、亮度很低的对角菲涅耳亮边 [glassCardRimBrush]，不再有厚重白框；
- * - 极简 [GlassOverlay]（单层顶部漫反射 + 一圈 0.5dp 内折射轮廓）
- *   + 内圈软暗影 [GlassCardOptics]，保留玻璃板厚度；
+ * - 极简 [GlassOverlay]（单层顶部漫反射），卡片边缘只保留外层唯一一圈描边；
  * - 迎光边缘随天气光源与陀螺仪倾角流动的克制镜面扫光（alpha ≤ 0.22）。
+ *
+ * 关键（阴影透底止血）：这里**完全不再挂 `Modifier.shadow`**。
+ * 半透明玻璃卡片下方的 elevation 阴影不会被卡片自身裁掉，透出来就是一块
+ * 「略小于边框的错位矩形块」假影（浅色模式下尤其像脏斑），
+ * 因此卡片彻底放弃投影，立体感只由玻璃体色阶与外圈菲涅耳描边表达。
  *
  * 同时通过 [LocalWeatherCardRegistry] 上报自身位置（普通 `ConcurrentHashMap`，
  * 不参与组合快照），供 [WeatherForegroundOverlay] 做雨雪落点/积雪/光束等物理交互。
@@ -106,7 +109,6 @@ fun AppCard(
     content: @Composable () -> Unit
 ) {
     val shape = RoundedCornerShape(AppCardShapeRadius)
-    val dark = isGlassDark()
     val usesDefault = containerColor == MaterialTheme.colorScheme.surface
     val tint = if (usesDefault) Color.Transparent else containerColor.copy(alpha = 0.72f)
     val rimBrush = glassCardRimBrush()
@@ -121,19 +123,12 @@ fun AppCard(
         onDispose { registry?.remove(cardId) }
     }
 
-    val shadowed = modifier.shadow(
-        elevation = if (dark) 8.dp else 14.dp,
-        shape = shape,
-        clip = false,
-        ambientColor = glassShadowColor(),
-        spotColor = glassShadowColor()
-    )
     val tracked = if (registry != null) {
-        shadowed.onGloballyPositioned { coords ->
+        modifier.onGloballyPositioned { coords ->
             registry.update(cardId, coords.boundsInRoot())
         }
     } else {
-        shadowed
+        modifier
     }
 
     val inner: @Composable () -> Unit = {
@@ -146,7 +141,6 @@ fun AppCard(
                     .background(tint)
             ) {
                 GlassOverlay(Modifier.matchParentSize())
-                GlassCardOptics(Modifier.matchParentSize())
             }
             // 锐利菲涅耳描边由外层 Card 的 BorderStroke 提供（在着色层之外，保持锐利）。
             Box(Modifier.padding(contentPadding)) { content() }

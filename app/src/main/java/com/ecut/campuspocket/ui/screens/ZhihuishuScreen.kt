@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -52,7 +53,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ecut.campuspocket.AppContainer
 import com.ecut.campuspocket.data.remote.zhihuishu.ZhihuishuCourse
@@ -119,7 +120,7 @@ fun ZhihuishuScreen(
     val signs = snapshot?.signs.orEmpty()
     val works = snapshot?.works.orEmpty()
     val exams = snapshot?.exams.orEmpty()
-    val floatingState by ZhihuishuFloatingService.stateFlow.collectAsState()
+    val floatingState by ZhihuishuFloatingService.stateFlow.collectAsStateWithLifecycle()
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.refresh(force = true)
@@ -363,20 +364,24 @@ fun ZhihuishuScreen(
                                 )
                             }
                         } else {
-                            item {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    courses.forEach { course ->
-                                        ZhihuishuCourseCard(course) {
-                                            onOpenWeb(
-                                                course.url,
-                                                course.name,
-                                                viewModel.autoMute,
-                                                viewModel.playbackRate,
-                                                viewModel.autoNext,
-                                                viewModel.autoQuiz
-                                            )
-                                        }
-                                    }
+                            // 原生 `items(...)`：每个课程卡片是独立 Item，滚动时按需复用组合，
+                            // 不再用一个 item 里的 Column 一次性把全部卡片全部组合出来。
+                            // key 必须唯一且带 `course_` 前缀：不同分区（课程/作业/考试/签到）
+                            // 的 ID 空间互不相干，裸 ID 会碰撞并抛
+                            // `IllegalArgumentException: Key was already used`。
+                            itemsIndexed(
+                                items = courses,
+                                key = { index, course -> "course_${index}_${course.courseId}" }
+                            ) { _, course ->
+                                ZhihuishuCourseCard(course) {
+                                    onOpenWeb(
+                                        course.url,
+                                        course.name,
+                                        viewModel.autoMute,
+                                        viewModel.playbackRate,
+                                        viewModel.autoNext,
+                                        viewModel.autoQuiz
+                                    )
                                 }
                             }
                         }
@@ -401,20 +406,19 @@ fun ZhihuishuScreen(
                                 )
                             }
                         } else {
-                            item {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    signs.forEach { sign ->
-                                        ZhihuishuSignCard(sign) {
-                                            onOpenWeb(
-                                                sign.url,
-                                                sign.courseName,
-                                                viewModel.autoMute,
-                                                viewModel.playbackRate,
-                                                viewModel.autoNext,
-                                                viewModel.autoQuiz
-                                            )
-                                        }
-                                    }
+                            itemsIndexed(
+                                items = signs,
+                                key = { index, sign -> "sign_${index}_${sign.id}" }
+                            ) { _, sign ->
+                                ZhihuishuSignCard(sign) {
+                                    onOpenWeb(
+                                        sign.url,
+                                        sign.courseName,
+                                        viewModel.autoMute,
+                                        viewModel.playbackRate,
+                                        viewModel.autoNext,
+                                        viewModel.autoQuiz
+                                    )
                                 }
                             }
                         }
@@ -439,20 +443,19 @@ fun ZhihuishuScreen(
                                 )
                             }
                         } else {
-                            item {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    works.forEach { task ->
-                                        ZhihuishuTaskCard(task, CourseLavender) {
-                                            onOpenWeb(
-                                                task.url,
-                                                task.courseName,
-                                                viewModel.autoMute,
-                                                viewModel.playbackRate,
-                                                viewModel.autoNext,
-                                                viewModel.autoQuiz
-                                            )
-                                        }
-                                    }
+                            itemsIndexed(
+                                items = works,
+                                key = { index, task -> "task_${index}_${task.title}" }
+                            ) { _, task ->
+                                ZhihuishuTaskCard(task, CourseLavender) {
+                                    onOpenWeb(
+                                        task.url,
+                                        task.courseName,
+                                        viewModel.autoMute,
+                                        viewModel.playbackRate,
+                                        viewModel.autoNext,
+                                        viewModel.autoQuiz
+                                    )
                                 }
                             }
                         }
@@ -477,20 +480,19 @@ fun ZhihuishuScreen(
                                 )
                             }
                         } else {
-                            item {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    exams.forEach { task ->
-                                        ZhihuishuTaskCard(task, CourseRose) {
-                                            onOpenWeb(
-                                                task.url,
-                                                task.courseName,
-                                                viewModel.autoMute,
-                                                viewModel.playbackRate,
-                                                viewModel.autoNext,
-                                                viewModel.autoQuiz
-                                            )
-                                        }
-                                    }
+                            itemsIndexed(
+                                items = exams,
+                                key = { index, task -> "exam_${index}_${task.title}" }
+                            ) { _, task ->
+                                ZhihuishuTaskCard(task, CourseRose) {
+                                    onOpenWeb(
+                                        task.url,
+                                        task.courseName,
+                                        viewModel.autoMute,
+                                        viewModel.playbackRate,
+                                        viewModel.autoNext,
+                                        viewModel.autoQuiz
+                                    )
                                 }
                             }
                         }

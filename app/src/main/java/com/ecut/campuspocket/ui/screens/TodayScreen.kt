@@ -279,12 +279,16 @@ fun TodayScreen(
     huiLifeViewModel: HuiLifeViewModel = viewModel(factory = HuiLifeViewModel.Factory),
     ujingViewModel: UjingViewModel = viewModel(factory = UjingViewModel.Factory)
 ) {
-    val today = remember { LocalDate.now() }
-    val dateText = remember {
+    // 关键（跨午夜 / 跨课时止血）：`today` 与 `nowTime` 必须是可变状态，并在 ON_RESUME 时刷新。
+    // 之前用 `remember { LocalDate.now() }` 固化，App 隔夜挂在后台再回到前台时仍停留在昨天：
+    // 课表算的是昨天的星期、天气取的是昨天的 daily、「今日已结课」也不会重新判定。
+    var today by remember { mutableStateOf(LocalDate.now()) }
+    var nowTime by remember { mutableStateOf(LocalTime.now()) }
+    val dateText = remember(today) {
         today.format(DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.CHINA))
     }
-    val greeting = remember {
-        when (LocalTime.now().hour) {
+    val greeting = remember(nowTime) {
+        when (nowTime.hour) {
             in 5..10 -> "早上好"
             in 11..13 -> "中午好"
             in 14..18 -> "下午好"
@@ -308,7 +312,6 @@ fun TodayScreen(
     val todayCourses = remember(courses, exams, adjustmentsByDate, today) {
         buildDayItems(today, courses, exams, adjustmentsByDate)
     }
-    val nowTime = remember(today) { LocalTime.now() }
     val todayAllEnded = remember(todayCourses, nowTime) {
         todayCourses.isNotEmpty() && todayCourses.all { isCourseEnded(it, nowTime) }
     }
@@ -393,6 +396,12 @@ fun TodayScreen(
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         hasNotificationPermission = ReminderNotifier.canPostNotifications(context)
+        // 回到前台的**第一件事**：立刻把「今天」和「此刻」拉到真实时间。
+        // 这两行必须是同步的（不能塞进下面 delay(180) 的协程里），否则隔夜回前台的第一帧
+        // 仍会按昨天的日期渲染课表与「今日已结课」状态，之后再闪一下才是今天。
+        val currentDate = LocalDate.now()
+        if (currentDate != today) today = currentDate
+        nowTime = LocalTime.now()
         // 错峰刷新：切回首页时如果同步触发十几个 ViewModel 的静默刷新，
         // 会正好砸在「切 Tab 首帧布局 + 底栏滑块弹簧动画」的关键帧窗口里（120Hz 下直接掉帧）。
         // 因此统一延后 180ms；并先取消上一次尚未跑完的刷新任务，避免快速来回切 Tab 时任务堆积。
@@ -496,6 +505,7 @@ fun TodayScreen(
         item {
             TodayScheduleWeatherCard(
                 today = today,
+                nowTime = nowTime,
                 todayCourses = todayCourses,
                 todayAllEnded = todayAllEnded,
                 upcomingPreview = upcomingPreview,
@@ -761,6 +771,7 @@ private fun TodayHeader(
 @Composable
 private fun TodayScheduleWeatherCard(
     today: LocalDate,
+    nowTime: LocalTime,
     todayCourses: List<TodayCourse>,
     todayAllEnded: Boolean,
     upcomingPreview: UpcomingDayCourses?,
@@ -779,7 +790,6 @@ private fun TodayScheduleWeatherCard(
 ) {
     var showLocationDialog by remember { mutableStateOf(false) }
     var weatherExpanded by rememberSaveable { mutableStateOf(false) }
-    val nowTime = remember(today) { LocalTime.now() }
     val showingPreview = (todayCourses.isEmpty() || todayAllEnded) && upcomingPreview != null
     val displayCourses = if (showingPreview) upcomingPreview!!.courses else todayCourses
     val displayDate = if (showingPreview) upcomingPreview!!.date else today

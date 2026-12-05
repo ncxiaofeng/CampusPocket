@@ -56,6 +56,11 @@ abstract class EduPlatformViewModel(
     fun logout(successMessage: String = "已退出登录") {
         viewModelScope.launch {
             runCatching { onClearPlatformSession() }
+            // 关键（退出重登止血）：节流时间戳必须随退出一起清零。
+            // 否则退出后 10 秒内重新登录时，首页 ON_RESUME 发起的那次非强制 refresh()
+            // 会被 `now - lastRefreshAt < refreshThrottleMs` 直接吞掉，
+            // 表现为「刚登录成功但界面空白、要再切一次页面才出数据」。
+            lastRefreshAt = 0L
             loggedIn = false
             error = null
             message = successMessage
