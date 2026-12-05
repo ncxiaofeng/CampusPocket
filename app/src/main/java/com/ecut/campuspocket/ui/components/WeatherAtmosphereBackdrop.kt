@@ -21,16 +21,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.imageResource
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import com.ecut.campuspocket.R
 import com.ecut.campuspocket.ui.theme.BackdropDarkBottom
 import com.ecut.campuspocket.ui.theme.BackdropDarkMid
 import com.ecut.campuspocket.ui.theme.BackdropDarkTop
@@ -138,11 +145,77 @@ private data class ParticleSeed(
 )
 
 /**
+ * 真实 RGBA 云层贴图索引：仓库内 `drawable-nodpi` 下的两张实景云层。
+ *
+ * - [DENSE]：`weather_cloud_dense.webp`，真实立体积云（带完整 alpha 通道的体积云团）；
+ * - [WISPY]：`weather_cloud_wispy.webp`，轻柔薄云 / 雾缕（满幅薄雾，适合平流层与远景）。
+ */
+private enum class CloudTexture {
+    DENSE,
+    WISPY
+}
+
+/**
+ * 一层云贴图的绘制参数（全部在 `remember(atmosphere)` 里一次性算好，
+ * Draw 阶段只读，**不产生任何每帧分配**）。
+ *
+ * @param texture 用哪张实景云贴图
+ * @param alpha 目标不透明度（DrawScope 内按 `alpha` 参数喂给 `drawImage`，零额外图层）
+ * @param tint `ColorFilter.tint(..., BlendMode.Modulate)` 的染色（纯白 = 保持原色）
+ * @param filter 预先构建好的 `ColorFilter`：`ColorFilter.tint` 每次调用都会 new 一个
+ *   `BlendModeColorFilter`，因此**在组合期构建一次**、绘制期直接复用，做到零每帧分配
+ * @param speed 横向滚动速度：每秒平移多少个「平铺宽度」（tileWidth），负数向左
+ * @param topDp 云层顶边的 y 偏移（默认 −16dp，把云顶铺出屏幕外，彻底覆满最顶端天空）
+ * @param heightFrac 云层绘制高度占屏高的比例
+ * @param parallaxDp 陀螺仪视差幅度（dp），近景大、远景小
+ */
+private data class CloudLayer(
+    val texture: CloudTexture,
+    val alpha: Float,
+    val tint: Color,
+    val filter: ColorFilter,
+    val speed: Float,
+    val topDp: Float,
+    val heightFrac: Float,
+    val parallaxDp: Float
+)
+
+/**
+ * 构建一层云贴图参数：染色 `ColorFilter` 在这里（组合期）一次性建好。
+ *
+ * `BlendMode.Modulate` 只调制颜色、**完全不改 alpha**，云体的浓淡层次因此完整保留；
+ * 在 API 26~28 上 Compose 会把它降级映射为 `PorterDuff.Mode.MULTIPLY`，行为一致。
+ */
+private fun cloudLayer(
+    texture: CloudTexture,
+    alpha: Float,
+    tint: Color,
+    speed: Float,
+    topDp: Float,
+    heightFrac: Float,
+    parallaxDp: Float
+): CloudLayer = CloudLayer(
+    texture = texture,
+    alpha = alpha,
+    tint = tint,
+    filter = ColorFilter.tint(tint, BlendMode.Modulate),
+    speed = speed,
+    topDp = topDp,
+    heightFrac = heightFrac,
+    parallaxDp = parallaxDp
+)
+
+/**
  * 融合 HyperOS 实景天空层次 + 一加流体天气粒子动效的动态液态玻璃背景（双引擎 120fps 架构）。
  *
  * 性能保障：
  * - 时间与重力视差全部在 Canvas 的 Draw 阶段读取，动画期间 0 次 Compose Recomposition；
- * - Android 13+ (API 33+)：超轻量纯解析 AGSL 渲染流体天空/光晕/云雾（零循环、零 FBM，GPU < 1ms）；
+ * - Android 13+ (API 33+)：超轻量 AGSL 只画三段饱和渐变 + 光晕 + 暖阳/月晕 + 雷闪
+ *   （**已彻底移除全屏 FBM 噪声云**，GPU < 0.5ms）；
+ * - 云雾改由两张真实 RGBA 云贴图（`weather_cloud_dense` / `weather_cloud_wispy`）
+ *   在 Composable 内**解码一次并 remember 缓存**，Draw 阶段以
+ *   `tileWidth = 屏宽 × 1.35` 无缝平铺两份 + `ColorFilter.tint(…, BlendMode.Modulate)` 染色，
+ *   零每帧解码、零离屏图层、零对象分配；
  * - 稀疏雨丝/雪花/微星由硬件加速 Canvas 零 GC 绘制（覆盖面积 < 1.5%），彻底避免全屏片元过载；
  * - 仅在 RESUMED 且未开启省电/关闭动画时推进帧循环与监听重力传感器，退后台零耗电。
  */
@@ -199,6 +272,14 @@ fun WeatherAtmosphereBackdrop(modifier: Modifier = Modifier) {
         null
     }
 
+    // 两张真实 RGBA 云贴图：Composable 内**只解码一次**并 remember 缓存，绘制阶段零解码、零分配。
+    // `imageResource` 会在配置/资源变化时自动重建；这里没有每帧开销。
+    val denseCloud = ImageBitmap.imageResource(R.drawable.weather_cloud_dense)
+    val wispyCloud = ImageBitmap.imageResource(R.drawable.weather_cloud_wispy)
+
+    // 场景变化的云层参数表只在 remember 内算一次（不随帧时间变化，Draw 阶段只读）。
+    val cloudLayers = remember(atmosphere) { cloudLayersFor(atmosphere) }
+
     // 预分配 54 个确定性伪随机粒子，零每帧 GC（按雨量/雪量动态取用 16/30/54 个）。
     val seeds = remember {
         List(54) { idx ->
@@ -230,7 +311,8 @@ fun WeatherAtmosphereBackdrop(modifier: Modifier = Modifier) {
         val glow3 = glow3State.value
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && agslRenderer != null) {
-            // 1. AGSL 极速流体天空 + 暖阳/月晕 + 顶部柔和云雾 + 雷闪
+            // 1. AGSL 极速天空：三段饱和渐变 + 呼吸光晕 + 暖阳/月晕 + 雷闪
+            //    （云雾已迁出着色器，全屏片元不再做任何噪声采样）
             agslRenderer.draw(
                 scope = this,
                 timeSec = t,
@@ -247,7 +329,16 @@ fun WeatherAtmosphereBackdrop(modifier: Modifier = Modifier) {
                 glow2 = glow2,
                 glow3 = glow3
             )
-            // 2. 稀疏前景粒子（只覆盖 <1.5% 屏幕像素，硬件 Canvas 极速绘制）
+            // 2. 双层真实云贴图：无缝横移 + 动态染色（-16dp 起铺，覆满最顶端天空区）
+            drawCloudLayers(
+                layers = cloudLayers,
+                dense = denseCloud,
+                wispy = wispyCloud,
+                timeSec = t,
+                tiltX = tiltX,
+                tiltY = tiltY
+            )
+            // 3. 稀疏前景粒子（只覆盖 <1.5% 屏幕像素，硬件 Canvas 极速绘制）
             //    晴天（无论昼夜）不再绘制任何星点：散乱闪烁的小圆点在液态玻璃上像脏点，
             //    白天的光源质感由前景 [WeatherForegroundOverlay] 的卡片折射光晕承担。
             //
@@ -260,7 +351,7 @@ fun WeatherAtmosphereBackdrop(modifier: Modifier = Modifier) {
                 else -> Unit
             }
         } else {
-            // Android 12 及以下纯 Canvas 回退引擎
+            // Android 12 及以下纯 Canvas 回退引擎：同样使用饱和色板 + 真实云贴图。
             val w = size.width
             val h = size.height
             drawRect(Brush.verticalGradient(listOf(topColor, midColor, bottomColor)))
@@ -275,6 +366,15 @@ fun WeatherAtmosphereBackdrop(modifier: Modifier = Modifier) {
                 drawGlow(GlowRose, w * 0.08f, h * 0.86f, w * 0.65f, baseAlpha)
                 return@Canvas
             }
+            // 云贴图与 AGSL 分支共用同一张参数表：两条渲染路径的天空观感保持一致。
+            drawCloudLayers(
+                layers = cloudLayers,
+                dense = denseCloud,
+                wispy = wispyCloud,
+                timeSec = t,
+                tiltX = tiltX,
+                tiltY = tiltY
+            )
             when (atmosphere.scene) {
                 WeatherScene.CLEAR -> drawClearAtmosphere(t, atmosphere.isNight, dark, tiltX, tiltY)
                 WeatherScene.CLOUDY -> drawCloudyAtmosphere(t, dark)
@@ -285,6 +385,36 @@ fun WeatherAtmosphereBackdrop(modifier: Modifier = Modifier) {
                 WeatherScene.DEFAULT -> Unit
             }
         }
+    }
+}
+
+/**
+ * 依次绘制参数表里的所有云层。
+ *
+ * 先远景后近景（[layers] 已按景深排好序），近景薄云叠在积云之上，
+ * 天然形成「厚云在后、流动碎云在前」的体积层次。
+ */
+private fun DrawScope.drawCloudLayers(
+    layers: List<CloudLayer>,
+    dense: ImageBitmap,
+    wispy: ImageBitmap,
+    timeSec: Float,
+    tiltX: Float,
+    tiltY: Float
+) {
+    if (layers.isEmpty()) return
+    for (layer in layers) {
+        val bitmap = when (layer.texture) {
+            CloudTexture.DENSE -> dense
+            CloudTexture.WISPY -> wispy
+        }
+        drawCloudLayer(
+            layer = layer,
+            bitmap = bitmap,
+            timeSec = timeSec,
+            tiltX = tiltX,
+            tiltY = tiltY
+        )
     }
 }
 
@@ -459,45 +589,43 @@ private fun DrawScope.drawClearAtmosphere(
     }
 }
 
-/** 多云 / 阴天：3 层不同景深与速度的 HyperOS 风格失焦流云缓慢漂移。 */
+/**
+ * 多云 / 阴天（**仅 Android 12 及以下回退引擎**）：一层极轻的天光提亮。
+ *
+ * 云雾本体已由 [drawCloudLayers] 的真实 `weather_cloud_dense` / `weather_cloud_wispy`
+ * 贴图承担，这里**不再叠旧版的 5 团数学光斑云**——那批柔光圆斑会和真实云团的
+ * 轮廓重叠，把立体积云的边缘糊成一团白雾（真机上表现为「双份云」）。
+ *
+ * 保留的只是让多云天空顶部略微提亮的极淡天光（alpha ≤ 0.10），
+ * 让灰蓝天幕与白云之间仍然有一点点空气感。
+ */
 private fun DrawScope.drawCloudyAtmosphere(t: Float, dark: Boolean) {
     val w = size.width
     val h = size.height
     val cloudColor = if (dark) Color(0xFF9FB8CC) else Color.White
-    val baseAlpha = if (dark) 0.13f else 0.46f
-
-    data class CloudPuff(val baseX: Float, val y: Float, val rx: Float, val speed: Float, val alphaScale: Float)
-    val puffs = listOf(
-        CloudPuff(0.15f, 0.11f, 0.52f, 0.012f, 1.0f),
-        CloudPuff(0.68f, 0.16f, 0.60f, 0.008f, 0.88f),
-        CloudPuff(0.42f, 0.27f, 0.48f, 0.015f, 0.75f),
-        CloudPuff(0.88f, 0.34f, 0.45f, 0.010f, 0.65f),
-        CloudPuff(0.10f, 0.42f, 0.42f, 0.013f, 0.55f)
-    )
-    puffs.forEach { puff ->
-        val progress = (puff.baseX + t * puff.speed) % 1.4f - 0.2f
-        val cx = w * progress
-        val cy = h * puff.y
-        val r = w * puff.rx
-        drawGlow(cloudColor, cx, cy, r, baseAlpha * puff.alphaScale)
-        drawGlow(cloudColor, cx + r * 0.32f, cy + r * 0.06f, r * 0.72f, baseAlpha * puff.alphaScale * 0.8f)
-    }
+    val alpha = if (dark) 0.05f else 0.10f
+    val drift = sin(t * 0.10f) * w * 0.05f
+    drawGlow(cloudColor, w * 0.34f + drift, h * 0.06f, w * 0.70f, alpha)
+    drawGlow(cloudColor, w * 0.78f - drift, h * 0.10f, w * 0.60f, alpha * 0.82f)
 }
 
-/** 雾天：缓慢横向流动的柔和薄雾带。 */
+/**
+ * 雾天（**仅 Android 12 及以下回退引擎**）：雾缕本体同样已由真实 `wispy` 贴图承担，
+ * 这里只留一层极淡的冷白光感把顶部标题区托起来（alpha ≤ 0.12）。
+ */
 private fun DrawScope.drawFogAtmosphere(t: Float, dark: Boolean) {
     val w = size.width
     val h = size.height
     val fogColor = if (dark) Color(0xFF9BB0BC) else Color.White
-    val alpha = if (dark) 0.14f else 0.42f
-    for (i in 0 until 4) {
-        val shift = sin(t * (0.22f + i * 0.06f) + i * 1.4f) * w * 0.12f
+    val alpha = if (dark) 0.06f else 0.12f
+    for (i in 0 until 2) {
+        val shift = sin(t * (0.18f + i * 0.06f) + i * 1.4f) * w * 0.10f
         drawGlow(
             color = fogColor,
-            cx = w * (0.25f + i * 0.22f) + shift,
-            cy = h * (0.18f + i * 0.18f),
-            radius = w * 0.75f,
-            alpha = alpha * (1f - i * 0.12f)
+            cx = w * (0.30f + i * 0.30f) + shift,
+            cy = h * (0.10f + i * 0.16f),
+            radius = w * 0.70f,
+            alpha = alpha * (1f - i * 0.20f)
         )
     }
 }
@@ -518,11 +646,13 @@ private fun DrawScope.drawRainAtmosphere(
     val w = size.width
     val h = size.height
 
-    // 顶部柔和雨云雾气（随雨量增强）
+    // 顶部柔和雨云雾气（随雨量增强）。真实雨云贴图已由 [drawCloudLayers] 铺满上半屏，
+    // 这里只留一层极淡的湿冷空气提亮（alpha ≤ 0.14），避免与贴图云团叠成双份白雾。
     val cloudColor = if (dark) Color(0xFF6B859E) else Color(0xFFA9C5DC)
     val cloudBoost = 0.78f + 0.40f * intensity.level
-    drawGlow(cloudColor, w * 0.28f + sin(t * 0.15f) * w * 0.05f, h * 0.06f, w * 0.78f, (if (dark) 0.22f else 0.34f) * cloudBoost)
-    drawGlow(cloudColor, w * 0.78f - sin(t * 0.12f) * w * 0.04f, h * 0.10f, w * 0.72f, (if (dark) 0.20f else 0.30f) * cloudBoost)
+    val hazeAlpha = (if (dark) 0.08f else 0.14f) * cloudBoost
+    drawGlow(cloudColor, w * 0.28f + sin(t * 0.15f) * w * 0.05f, h * 0.06f, w * 0.78f, hazeAlpha)
+    drawGlow(cloudColor, w * 0.78f - sin(t * 0.12f) * w * 0.04f, h * 0.10f, w * 0.72f, hazeAlpha * 0.88f)
 
     // 雷阵雨：克制柔和的云间微弱电光（每 7.5 秒闪 0.18 秒）
     if (thunder) {
@@ -658,156 +788,372 @@ private fun DrawScope.drawSnowAtmosphere(
     }
 }
 
+/**
+ * 实景天空的**电影感饱和色板**。
+ *
+ * 五套色板全部按「白天 / 夜间」两档硬编码，饱和度与明度都比旧版的近白灰调明显拉高：
+ * 顶部是真正有颜色的天空，底部才略略提亮（大气散射），因此上层真实云层贴图
+ * （`weather_cloud_dense` / `weather_cloud_wispy`）叠上去才有「白云浮在蓝天里」的
+ * 真实反差，而不是白撞白糊成一片。
+ *
+ * 云层染色（[cloudLayersFor]）与本表**严格对齐**：同一个场景的云色都取自该场景的
+ * 天空主色系，白天偏冷白、夜间偏深蓝灰，云与天的色温不会互相打架。
+ */
 private fun paletteFor(atmosphere: WeatherAtmosphere, dark: Boolean): WeatherPalette {
     val night = atmosphere.isNight
     return when (atmosphere.scene) {
+        // 默认（真实天气尚未回填）：沿用主题背景色，避免闪一帧假天空。
         WeatherScene.DEFAULT -> if (dark) {
             WeatherPalette(BackdropDarkTop, BackdropDarkMid, BackdropDarkBottom, GlowTeal, GlowBlue, GlowViolet)
         } else {
             WeatherPalette(BackdropLightTop, BackdropLightMid, BackdropLightBottom, GlowTeal, GlowBlue, GlowViolet)
         }
 
-        WeatherScene.CLEAR -> when {
-            dark && night -> WeatherPalette(
-                // 深邃夜蓝基准色板：彻底摆脱旧版发灰的深蓝灰。
-                top = Color(0xFF10172B),
-                mid = Color(0xFF19233E),
-                bottom = Color(0xFF1F2B47),
-                glowPrimary = Color(0xFF3E78C9),
-                glowSecondary = Color(0xFF5A6BD8),
-                glowAccent = Color(0xFF2D8C9E)
-            )
-            dark -> WeatherPalette(
-                top = Color(0xFF0E1F33),
-                mid = Color(0xFF142A40),
-                bottom = Color(0xFF16243A),
-                glowPrimary = Color(0xFF4BA6D6),
-                glowSecondary = Color(0xFFE8A85A),
-                glowAccent = Color(0xFF3CB5A4)
-            )
-            night -> WeatherPalette(
-                top = Color(0xFFD5E4F7),
-                mid = Color(0xFFE1EAF7),
-                bottom = Color(0xFFE8E8F8),
-                glowPrimary = Color(0xFF8AB4F8),
-                glowSecondary = Color(0xFFA7B3F5),
-                glowAccent = Color(0xFF82CFC8)
-            )
-            // 白天晴：顶部饱和晴空蓝 → 中段浅天蓝 → 底部近白，右上角暖金太阳光晕更透亮，
-            // 与多云 / 阴雾的灰调拉开明显温差（旧版三段都接近白，晴天看不出天空）。
-            else -> WeatherPalette(
-                top = Color(0xFF8BCBFF),
-                mid = Color(0xFFC8E9FF),
-                bottom = Color(0xFFF2F7FB),
-                glowPrimary = Color(0xFF7FD4FF),
-                glowSecondary = Color(0xFFFFE7A8),
-                glowAccent = Color(0xFF8BE2D2)
-            )
-        }
-
-        WeatherScene.CLOUDY -> if (dark) {
+        // 晴：深饱和晴空蓝 → 中段天蓝 → 底部浅蓝。白天三档拉得很开，天空有真实的纵深。
+        WeatherScene.CLEAR -> if (night) {
             WeatherPalette(
-                // 阴天夜景同样收敛到深蓝基调，仅明度略微抬升，避免灰绿脏色。
-                top = Color(0xFF121A2C),
-                mid = Color(0xFF18223A),
-                bottom = Color(0xFF1C2740),
-                glowPrimary = Color(0xFF5D8AA8),
-                glowSecondary = Color(0xFF748CA6),
-                glowAccent = Color(0xFF4A7D8C)
-            )
-        } else {
-            // 多云：蓝天仍然可见（比晴天收敛一档），白云才有清晰的反差与体积感。
-            WeatherPalette(
-                top = Color(0xFF96BCE0),
-                mid = Color(0xFFC2D8EC),
-                bottom = Color(0xFFE5EDF5),
-                glowPrimary = Color(0xFFA8C9E6),
-                glowSecondary = Color(0xFFC2D7EA),
-                glowAccent = Color(0xFF9AD4CF)
-            )
-        }
-
-        WeatherScene.FOG -> if (dark) {
-            WeatherPalette(
-                // 雾夜：保留低饱和冷白雾气感，但底色拉到深蓝，不再发灰发脏。
-                top = Color(0xFF151D2E),
-                mid = Color(0xFF1B2437),
-                bottom = Color(0xFF1E2740),
-                glowPrimary = Color(0xFF6B8A96),
-                glowSecondary = Color(0xFF7E98A2),
-                glowAccent = Color(0xFF5A8A88)
-            )
-        } else {
-            // 阴 / 雾：明度与饱和度都明显沉于多云——偏冷灰，看不到蓝天，只剩一层压抑的灰雾。
-            WeatherPalette(
-                top = Color(0xFFAEBCCA),
-                mid = Color(0xFFCAD4DE),
-                bottom = Color(0xFFE2E7EC),
-                glowPrimary = Color(0xFFB4CBD6),
-                glowSecondary = Color(0xFFC8D7DE),
-                glowAccent = Color(0xFFAAD2CE)
-            )
-        }
-
-        WeatherScene.RAIN -> if (dark) {
-            WeatherPalette(
-                top = Color(0xFF101A2E),
-                mid = Color(0xFF16233C),
-                bottom = Color(0xFF182742),
-                glowPrimary = Color(0xFF3E7CB8),
-                glowSecondary = Color(0xFF3B99A8),
-                glowAccent = Color(0xFF5A6FA8)
+                top = Color(0xFF0D1529),
+                mid = Color(0xFF162240),
+                bottom = Color(0xFF1D2D52),
+                glowPrimary = Color(0xFF2E4E8A),
+                glowSecondary = Color(0xFF8FB2E8),
+                glowAccent = Color(0xFF243F63)
             )
         } else {
             WeatherPalette(
-                top = Color(0xFFCCE0F2),
-                mid = Color(0xFFDFEBF6),
-                bottom = Color(0xFFEAF0F8),
-                glowPrimary = Color(0xFF8BBCE8),
-                glowSecondary = Color(0xFF8FD6DC),
-                glowAccent = Color(0xFFAAB9EC)
+                top = Color(0xFF2F6BC4),
+                mid = Color(0xFF5C99E6),
+                bottom = Color(0xFF9CC6F5),
+                glowPrimary = Color(0xFF7FB4F0),
+                glowSecondary = Color(0xFFFFE0A8),
+                glowAccent = Color(0xFF8FD3EA)
             )
         }
 
-        WeatherScene.THUNDER -> if (dark) {
+        // 多云：比晴天沉一档，但蓝天仍然明确存在——白云贴图才有「浮在蓝天上」的层次。
+        WeatherScene.CLOUDY -> if (night) {
             WeatherPalette(
-                top = Color(0xFF121729),
-                mid = Color(0xFF1A2139),
-                bottom = Color(0xFF1C2440),
-                glowPrimary = Color(0xFF5563B8),
-                glowSecondary = Color(0xFF3E78A8),
-                glowAccent = Color(0xFF725CB8)
+                top = Color(0xFF111A30),
+                mid = Color(0xFF1B2744),
+                bottom = Color(0xFF233254),
+                glowPrimary = Color(0xFF33507E),
+                glowSecondary = Color(0xFF456094),
+                glowAccent = Color(0xFF2A4468)
             )
         } else {
             WeatherPalette(
-                top = Color(0xFFC8D6EC),
-                mid = Color(0xFFDCE3F3),
-                bottom = Color(0xFFE9EAF7),
-                glowPrimary = Color(0xFF93A6E6),
-                glowSecondary = Color(0xFF8CBCE6),
-                glowAccent = Color(0xFFB5A3EA)
+                top = Color(0xFF3D68B0),
+                mid = Color(0xFF678FD0),
+                bottom = Color(0xFF95B4E2),
+                glowPrimary = Color(0xFF7FA6DE),
+                glowSecondary = Color(0xFF9FBEE8),
+                glowAccent = Color(0xFF8FB8D8)
             )
         }
 
-        WeatherScene.SNOW -> if (dark) {
+        // 雾：低饱和的冷灰蓝，天光被雾层彻底打散，看不到蓝天只剩灰雾的压抑感。
+        WeatherScene.FOG -> if (night) {
             WeatherPalette(
-                top = Color(0xFF131F33),
-                mid = Color(0xFF1A2742),
-                bottom = Color(0xFF1D2B48),
-                glowPrimary = Color(0xFF84BEE8),
-                glowSecondary = Color(0xFFA6D8F5),
-                glowAccent = Color(0xFF78B8C8)
+                top = Color(0xFF141C2B),
+                mid = Color(0xFF1E283A),
+                bottom = Color(0xFF273348),
+                glowPrimary = Color(0xFF3C4E64),
+                glowSecondary = Color(0xFF4A5C72),
+                glowAccent = Color(0xFF354A5C)
             )
         } else {
-            // 雪：冷调蓝灰天幕，压住背景明度，柔焦雪花落上去才会自然浮现（而不是白撞白）。
             WeatherPalette(
-                top = Color(0xFF9EBBD6),
-                mid = Color(0xFFC3D6E8),
-                bottom = Color(0xFFE3ECF4),
-                glowPrimary = Color(0xFFAAD7FA),
-                glowSecondary = Color(0xFFC5E6FF),
-                glowAccent = Color(0xFFB4E2E6)
+                top = Color(0xFF5A6B7E),
+                mid = Color(0xFF78899B),
+                bottom = Color(0xFF9BA9B8),
+                glowPrimary = Color(0xFF8E9DAC),
+                glowSecondary = Color(0xFFA2B0BD),
+                glowAccent = Color(0xFF93A6B2)
+            )
+        }
+
+        // 雨 / 雷阵雨：厚重雨云的冷蓝灰，明度压得比多云更低，雨丝与电光才跳得出来。
+        WeatherScene.RAIN -> if (night) {
+            WeatherPalette(
+                top = Color(0xFF0E1729),
+                mid = Color(0xFF16233B),
+                bottom = Color(0xFF1E2E4A),
+                glowPrimary = Color(0xFF2C4570),
+                glowSecondary = Color(0xFF2F5A72),
+                glowAccent = Color(0xFF3A4E78)
+            )
+        } else {
+            WeatherPalette(
+                top = Color(0xFF43556F),
+                mid = Color(0xFF5A6E88),
+                bottom = Color(0xFF7588A0),
+                glowPrimary = Color(0xFF6E88A6),
+                glowSecondary = Color(0xFF7A9AA8),
+                glowAccent = Color(0xFF8798B4)
+            )
+        }
+
+        WeatherScene.THUNDER -> if (night) {
+            WeatherPalette(
+                top = Color(0xFF0E1729),
+                mid = Color(0xFF16233B),
+                bottom = Color(0xFF1E2E4A),
+                glowPrimary = Color(0xFF3A4E8A),
+                glowSecondary = Color(0xFF2F5A82),
+                glowAccent = Color(0xFF4A4288)
+            )
+        } else {
+            WeatherPalette(
+                top = Color(0xFF43556F),
+                mid = Color(0xFF5A6E88),
+                bottom = Color(0xFF7588A0),
+                glowPrimary = Color(0xFF8A9BD2),
+                glowSecondary = Color(0xFF7E9CBE),
+                glowAccent = Color(0xFFA094CC)
+            )
+        }
+
+        // 雪：冷调蓝雪天，比雨天略亮一档，柔焦雪花落上去才有清晰的冷暖反差。
+        WeatherScene.SNOW -> if (night) {
+            WeatherPalette(
+                top = Color(0xFF111E33),
+                mid = Color(0xFF1C2D4A),
+                bottom = Color(0xFF253A5E),
+                glowPrimary = Color(0xFF31527E),
+                glowSecondary = Color(0xFF3E6690),
+                glowAccent = Color(0xFF2C4E64)
+            )
+        } else {
+            WeatherPalette(
+                top = Color(0xFF537499),
+                mid = Color(0xFF7A9ABC),
+                bottom = Color(0xFFA6BED6),
+                glowPrimary = Color(0xFF8FB4D6),
+                glowSecondary = Color(0xFFA9CCE4),
+                glowAccent = Color(0xFF9AC2CE)
             )
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// 实景云层贴图：参数表 + 无缝横移绘制
+// ---------------------------------------------------------------------------
+
+/** 云层平铺宽度相对屏宽的倍数：1.35 × 屏宽，保证单张就足够覆满横向并且两片能完全盖住。 */
+private const val CLOUD_TILE_WIDTH_SCALE = 1.35f
+
+/** 云层顶边默认 y 偏移（dp）：负值把云顶推到屏幕外，最顶端天空也彻底被云覆满。 */
+private const val CLOUD_TOP_OFFSET_DP = -16f
+
+/** 白天晴天的散云染成纯白；夜间压成冷灰蓝，避免夜晚的白云像贴纸一样发亮。 */
+private val CloudTintWhite = Color(0xFFFFFFFF)
+private val CloudTintClearNight = Color(0xFF8FA6C8)
+
+/**
+ * 按天气场景给出**逐层云贴图参数**（白天 / 夜间两套）。
+ *
+ * 返回值只依赖 [atmosphere]，因此在 `remember(atmosphere)` 里算一次即可；
+ * 列表与内部对象在 Draw 阶段只读，不产生任何每帧分配。
+ *
+ * 与 [paletteFor] 的色板严格对齐：
+ * - [WeatherScene.CLEAR]：仅极少量高位散云（`wispy`，白天纯白 0.24 慢飘，夜间 0.10）；
+ * - [WeatherScene.CLOUDY]：远景真实积云（`dense`，−16dp ~ 38% 屏高）+ 近景薄云；
+ * - [WeatherScene.FOG]：一层灰白积云 + 两层缓慢平流的雾缕（覆盖至 55% 屏高）；
+ * - [WeatherScene.RAIN] / [WeatherScene.THUNDER]：厚重雨云 + 加速流动的碎云；
+ * - [WeatherScene.SNOW]：略亮的雪云 + 稀疏薄云。
+ */
+private fun cloudLayersFor(atmosphere: WeatherAtmosphere): List<CloudLayer> {
+    val night = atmosphere.isNight
+    val denseTint = when {
+        atmosphere.scene == WeatherScene.CLOUDY && night -> Color(0xFF5A7298)
+        atmosphere.scene == WeatherScene.CLOUDY -> Color(0xFFF5F8FF)
+        atmosphere.scene == WeatherScene.FOG && night -> Color(0xFF485A72)
+        atmosphere.scene == WeatherScene.FOG -> Color(0xFFCBD5E1)
+        atmosphere.scene == WeatherScene.RAIN || atmosphere.scene == WeatherScene.THUNDER ->
+            if (night) Color(0xFF33455E) else Color(0xFF7C8FA6)
+        atmosphere.scene == WeatherScene.SNOW -> if (night) Color(0xFF526A88) else Color(0xFFDCE8F5)
+        else -> Color(0xFFFFFFFF)
+    }
+    val wispyTint = if (night) Color(0xFFA9BEDA) else CloudTintWhite
+
+    return when (atmosphere.scene) {
+        // 晴天：白天只有极少量高位散云慢慢飘过（0.24）；夜间降到 0.10 的淡冷灰云。
+        WeatherScene.CLEAR -> listOf(
+            cloudLayer(
+                texture = CloudTexture.WISPY,
+                alpha = if (night) 0.10f else 0.24f,
+                tint = if (night) CloudTintClearNight else CloudTintWhite,
+                speed = if (night) 0.0035f else 0.0055f,
+                topDp = CLOUD_TOP_OFFSET_DP,
+                heightFrac = 0.40f,
+                parallaxDp = 9f
+            )
+        )
+
+        // 多云：远景真实积云（覆盖 -16dp ~ 38% 屏高）+ 近景 1.45x 速度的薄云。
+        WeatherScene.CLOUDY -> listOf(
+            cloudLayer(
+                texture = CloudTexture.DENSE,
+                alpha = if (night) 0.48f else 0.88f,
+                tint = denseTint,
+                speed = 0.0050f,
+                topDp = CLOUD_TOP_OFFSET_DP,
+                heightFrac = 0.38f,
+                parallaxDp = 7f
+            ),
+            cloudLayer(
+                texture = CloudTexture.WISPY,
+                alpha = 0.42f,
+                tint = wispyTint,
+                speed = 0.0050f * 1.45f,
+                topDp = CLOUD_TOP_OFFSET_DP,
+                heightFrac = 0.32f,
+                parallaxDp = 15f
+            )
+        )
+
+        // 雾：积云压成灰白底 + 两层极缓慢平流的雾缕，覆盖至 55% 屏高。
+        WeatherScene.FOG -> listOf(
+            cloudLayer(
+                texture = CloudTexture.DENSE,
+                alpha = 0.72f,
+                tint = denseTint,
+                speed = 0.0032f,
+                topDp = CLOUD_TOP_OFFSET_DP,
+                heightFrac = 0.55f,
+                parallaxDp = 6f
+            ),
+            cloudLayer(
+                texture = CloudTexture.WISPY,
+                alpha = 0.55f,
+                tint = wispyTint,
+                speed = 0.0026f,
+                topDp = CLOUD_TOP_OFFSET_DP,
+                heightFrac = 0.50f,
+                parallaxDp = 12f
+            ),
+            cloudLayer(
+                texture = CloudTexture.WISPY,
+                alpha = 0.55f,
+                tint = wispyTint,
+                speed = 0.0044f,
+                topDp = 26f,
+                heightFrac = 0.44f,
+                parallaxDp = 18f
+            )
+        )
+
+        // 雨 / 雷阵雨：厚重雨云 + 明显更快流动的碎云（雨势越大速度越快）。
+        WeatherScene.RAIN, WeatherScene.THUNDER -> listOf(
+            cloudLayer(
+                texture = CloudTexture.DENSE,
+                alpha = 0.85f,
+                tint = denseTint,
+                speed = 0.0075f,
+                topDp = CLOUD_TOP_OFFSET_DP,
+                heightFrac = 0.44f,
+                parallaxDp = 8f
+            ),
+            cloudLayer(
+                texture = CloudTexture.WISPY,
+                alpha = 0.45f,
+                tint = wispyTint,
+                speed = 0.0125f,
+                topDp = CLOUD_TOP_OFFSET_DP,
+                heightFrac = 0.34f,
+                parallaxDp = 17f
+            )
+        )
+
+        // 雪：略亮的雪云 + 稀疏薄云，速度最慢（雪天空气滞重）。
+        WeatherScene.SNOW -> listOf(
+            cloudLayer(
+                texture = CloudTexture.DENSE,
+                alpha = 0.70f,
+                tint = denseTint,
+                speed = 0.0030f,
+                topDp = CLOUD_TOP_OFFSET_DP,
+                heightFrac = 0.42f,
+                parallaxDp = 7f
+            ),
+            cloudLayer(
+                texture = CloudTexture.WISPY,
+                alpha = 0.35f,
+                tint = wispyTint,
+                speed = 0.0042f,
+                topDp = CLOUD_TOP_OFFSET_DP,
+                heightFrac = 0.34f,
+                parallaxDp = 14f
+            )
+        )
+
+        WeatherScene.DEFAULT -> emptyList()
+    }
+}
+
+/**
+ * 把一层实景云贴图**无限无缝横移**地铺满屏幕顶部。
+ *
+ * 实现要点（真机 120fps 的关键）：
+ * - `tileWidth = size.width * 1.35f` 比屏宽更宽，横向平铺**两份**：
+ *   `offsetX` 与 `offsetX - tileWidth`。当 `offsetX` 在 `[0, tileWidth)` 内循环时，
+ *   两份的覆盖区间永远是 `[-tileWidth, tileWidth)` ⊇ 屏幕，视觉上就是一条无限的云带，
+ *   且云带首尾不出现任何可见接缝（叠加极轻的陀螺仪视差后仍然连续）；
+ * - `y` 从 `layer.topDp`（默认 −16dp）起铺开，云顶被推出屏幕外，
+ *   屏幕最顶端那一条天空区也被彻底覆满；
+ * - 染色走 `ColorFilter.tint(tint, BlendMode.Modulate)`：只调制颜色、完全不改 alpha，
+ *   云体的浓淡层次完整保留；不透明度由 `drawImage(alpha = …)` 直接给出，
+ *   **不需要 saveLayer 图层**（省掉每帧一次全屏离屏缓冲）；
+ * - 全部参数在 Draw 阶段读取（[layer]、[bitmap] 以及逐帧的 `timeSec` / 视差都是现成的），
+ *   循环内零对象分配、零 Recomposition。
+ */
+private fun DrawScope.drawCloudLayer(
+    layer: CloudLayer,
+    bitmap: ImageBitmap,
+    timeSec: Float,
+    tiltX: Float,
+    tiltY: Float
+) {
+    val width = size.width
+    val height = size.height
+    if (width <= 0f || height <= 0f) return
+    if (bitmap.width <= 0 || bitmap.height <= 0) return
+
+    val tileWidth = width * CLOUD_TILE_WIDTH_SCALE
+    if (tileWidth <= 0f) return
+    val tileHeight = height * layer.heightFrac
+    if (tileHeight <= 0f) return
+
+    // 横向滚动：以 tileWidth 为周期取模，保证 offsetX 始终落在 [0, tileWidth)。
+    val travelled = timeSec * layer.speed * tileWidth
+    val wrapped = travelled % tileWidth
+    val offsetX = (if (wrapped < 0f) wrapped + tileWidth else wrapped) +
+        tiltX * layer.parallaxDp * density
+    val top = layer.topDp * density + tiltY * layer.parallaxDp * 0.45f * density
+
+    val filter = layer.filter
+    val srcSize = IntSize(bitmap.width, bitmap.height)
+    val dstSize = IntSize(tileWidth.toInt().coerceAtLeast(1), tileHeight.toInt().coerceAtLeast(1))
+    val dstTop = top.toInt()
+
+    // 两份平铺：offsetX 覆盖右侧、offsetX - tileWidth 覆盖左侧，合起来永远盖满屏幕。
+    drawImage(
+        image = bitmap,
+        srcOffset = IntOffset.Zero,
+        srcSize = srcSize,
+        dstOffset = IntOffset(offsetX.toInt(), dstTop),
+        dstSize = dstSize,
+        alpha = layer.alpha,
+        colorFilter = filter
+    )
+    drawImage(
+        image = bitmap,
+        srcOffset = IntOffset.Zero,
+        srcSize = srcSize,
+        dstOffset = IntOffset((offsetX - tileWidth).toInt(), dstTop),
+        dstSize = dstSize,
+        alpha = layer.alpha,
+        colorFilter = filter
+    )
 }

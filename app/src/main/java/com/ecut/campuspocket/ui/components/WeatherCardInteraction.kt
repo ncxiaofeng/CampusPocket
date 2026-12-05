@@ -14,8 +14,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -26,10 +29,14 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.imageResource
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import com.ecut.campuspocket.R
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
@@ -139,8 +146,8 @@ private class OverlayOrigin {
     @Volatile var y: Float = 0f
 }
 
-/** 预分配种子数量：雨滴 / 雪花共用同一批确定性伪随机值（雨丝需 40~55 根，故取 56）。 */
-private const val SEED_COUNT = 56
+/** 预分配种子数量：雨滴 / 雪花共用同一批确定性伪随机值（雨丝需 45~60 根，故取 64）。 */
+private const val SEED_COUNT = 64
 
 /** 前景层最多同时交互的卡片数量，避免长列表把前景绘制拖垮。 */
 private const val MAX_INTERACTIVE_CARDS = 6
@@ -153,9 +160,9 @@ private const val MAX_INTERACTIVE_CARDS = 6
  * 下面的列表照常滑动、卡片照常点击。
  *
  * 按天气类型渲染真实物理反馈：
- * - [WeatherScene.RAIN] / [WeatherScene.THUNDER]：细密景深分层雨丝（40~55 根，线宽 0.7~1.3dp，
- *   近亮远暗微斜）落到任一已注册卡片顶边即截断，落点高度由 [cardTopSurfaceY] 沿卡片
- *   **26dp 圆角弧面**逐 x 求解（贴着弧边真实碰撞），并在落点抛出 2~3 颗微小抛物线弹跳水珠
+ * - [WeatherScene.RAIN] / [WeatherScene.THUNDER]：**亮白细密雨丝**（45~60 根，按近/中/远景深分层，
+ *   线宽 0.7~1.3dp，近亮远暗微斜）落到任一已注册卡片顶边即截断，落点高度由 [cardTopSurfaceY]
+ *   沿卡片 **26dp 圆角弧面**逐 x 求解（贴着弧边真实碰撞），并在落点抛出 2~3 颗微小抛物线弹跳水珠
  *   （半径 1.0~1.8dp、0.25~0.4s 生命、重力回落消散）+ 贴合弧面切线的撞击微闪；
  *   卡片顶边**不再绘制任何常驻圆形水珠**；雨丝进入卡片正文区（弧面 + 8dp 以下）时
  *   alpha 降到 0.15 倍，不遮挡卡片内文字；滚动列表时随新顶边卡片实时跟随
@@ -168,8 +175,9 @@ private const val MAX_INTERACTIVE_CARDS = 6
  *   并在每张 26dp 圆角卡片内部（严格 `clipPath`）叠加**液态玻璃折射光晕**
  *   + 迎光弧面微光（越靠上的卡片越亮、下方自然衰减，随陀螺仪倾角轻微流动）；
  *   夜间改为冷银色月光扫光。**晴夜不再绘制任何闪烁星点**；
- * - [WeatherScene.CLOUDY] / [WeatherScene.FOG]：顶部标题区 1~2 层极柔和缓慢流动的体积薄雾，
- *   外加 1~2 缕极淡（alpha ≤ 0.08）薄雾慢速轻掠卡片缝隙。
+ * - [WeatherScene.CLOUDY] / [WeatherScene.FOG]：顶部标题区 1~2 层极柔和缓慢流动的体积薄雾；
+ *   雾天额外用真实 `weather_cloud_wispy` 贴图叠 1~2 缕极柔和雾缕（`alpha ≤ 0.14`）
+ *   缓慢掠过顶部标题与卡片缝隙，形状来自真实雾缕照片而不是圆形柔光斑。
  *
  * 功耗：仅在宿主 `RESUMED` 且非省电模式下推进帧循环；退出前台立即停帧，后台零耗电。
  */
@@ -183,6 +191,10 @@ fun WeatherForegroundOverlay(modifier: Modifier = Modifier) {
     val motionEnabled = remember(context) { isWeatherMotionEnabled(context) }
     val scene = atmosphere.scene
     val animated = motionEnabled && scene != WeatherScene.DEFAULT
+
+    // 前景雾缕使用的真实薄云贴图：与背景层同样**只解码一次并 remember 缓存**，
+    // 绘制阶段零解码、零分配。仅 CLOUDY / FOG 会真正用到，其他场景不受影响。
+    val wispyCloud = ImageBitmap.imageResource(R.drawable.weather_cloud_wispy)
 
     // 时间只在 Draw 阶段读取；帧循环写入普通 FloatState，不触发任何重组。
     val elapsedSecState = remember { mutableFloatStateOf(0f) }
@@ -286,7 +298,8 @@ fun WeatherForegroundOverlay(modifier: Modifier = Modifier) {
                     t = t,
                     dark = dark,
                     fog = scene == WeatherScene.FOG,
-                    cards = cards
+                    cards = cards,
+                    wispy = wispyCloud
                 )
 
                 WeatherScene.DEFAULT -> Unit
@@ -346,11 +359,14 @@ internal fun cardTopSurfaceY(card: Rect, x: Float, radiusPx: Float): Float {
 }
 
 /**
- * 细密景深雨丝 + 卡片顶边弹跳水珠 + 正文避让。
+ * **亮白细密雨丝** + 卡片顶边弹跳水珠 + 正文避让。
  *
- * 分层（`depth` ∈ 0.35..1.0，共 40~55 根）：
+ * 分层（`depth` ∈ 0.35..1.0，共 45~60 根）：
  * - 近景（depth 高）：线宽 ~1.3dp、更亮更长，落点水珠更大；
  * - 远景（depth 低）：线宽 ~0.7dp、更暗更短，形成真正的景深层次。
+ *
+ * 颜色刻意用**近乎纯白的冷白**（深色 `#F2FAFF` / 浅色 `#EAF5FF`）：
+ * 饱和蓝灰雨幕上灰蓝雨丝会整个融进背景，只有亮白细丝才根根分明。
  *
  * 碰撞（`ConcurrentHashMap` 快照，零重组、零每帧分配）：
  * - 落点一律取 [cardTopSurfaceY]：卡片 26dp 圆角弧面沿真实几何逐 x 求解，
@@ -378,10 +394,12 @@ private fun DrawScope.drawRainCardInteraction(
     val h = size.height
     if (w <= 0f || h <= 0f) return
 
-    val rainColor = if (dark) Color(0xFFD6ECFF) else Color(0xFF5E97C8)
-    val splashColor = if (dark) Color(0xFFEAF6FF) else Color(0xFFA9CBE6)
-    // 细密分层：40（小雨）~ 55（雷阵雨 / 暴雨）根。
-    val count = (40 + (15 * level).toInt()).coerceIn(40, SEED_COUNT)
+    // 饱和天空上的**亮白细密雨丝**：深色模式用近乎纯白的冷白，
+    // 浅色模式也不再是灰蓝（灰蓝雨丝落在饱和蓝灰雨幕上几乎看不见），改用明亮冷白。
+    val rainColor = if (dark) Color(0xFFF2FAFF) else Color(0xFFEAF5FF)
+    val splashColor = if (dark) Color(0xFFFFFFFF) else Color(0xFFF8FCFF)
+    // 细密分层：45（小雨）~ 60（雷阵雨 / 暴雨）根。
+    val count = (45 + (15 * level).toInt()).coerceIn(45, SEED_COUNT)
     val slant = 0.16f + 0.09f * level
     val speedMul = 0.85f + 0.55f * level
     val bodyInset = CARD_BODY_INSET_DP * density
@@ -401,8 +419,10 @@ private fun DrawScope.drawRainCardInteraction(
         // 景深分层：线宽 0.7dp（远）~ 1.3dp（近），长度同步拉伸。
         val strokeW = (0.7f + 0.6f * seed.depth) * density
         val length = (14f + 22f * seed.depth) * density * (0.85f + 0.3f * level)
-        val alpha = ((if (dark) 0.24f else 0.20f) * (0.42f + 0.58f * seed.depth))
-            .coerceIn(0f, 0.42f)
+        // 亮白细密雨丝：亮度整体抬高（0.28~0.52），近景更实、远景更淡，
+        // 在饱和蓝灰雨幕上仍然根根分明（旧版 0.20 的灰蓝几乎融进背景）。
+        val alpha = ((if (dark) 0.34f else 0.30f) * (0.42f + 0.58f * seed.depth))
+            .coerceIn(0f, 0.52f)
         // 该雨滴走完一个纵向循环所需的秒数（速度已归一化到「屏幕高度 / 秒」）。
         val cycleSeconds = (RAIN_Y_RANGE / (seed.speed * speedMul).coerceAtLeast(0.05f))
             .coerceIn(0.2f, 12f)
@@ -497,14 +517,14 @@ private fun DrawScope.drawArcSurfaceFlash(
     val dx = halfLen / norm
     val dy = slope * dx
     drawLine(
-        color = Color.White.copy(alpha = 0.34f * flash),
+        color = Color.White.copy(alpha = 0.50f * flash),
         start = Offset(x - dx, surfaceY - dy),
         end = Offset(x + dx, surfaceY + dy),
         strokeWidth = 1.1f * density,
         cap = StrokeCap.Round
     )
     drawCircle(
-        color = Color.White.copy(alpha = 0.20f * flash),
+        color = Color.White.copy(alpha = 0.30f * flash),
         radius = 2.2f * density * (0.6f + 0.4f * flash),
         center = Offset(x, surfaceY)
     )
@@ -557,14 +577,14 @@ private fun DrawScope.drawTopEdgeBounceDrops(
         // 半径 1.0dp（远/小）~ 1.8dp（近/大）。
         val radius = (1.0f + 0.8f * seed.depth) * density * (0.72f + 0.28f * dropFade)
         drawCircle(
-            color = color.copy(alpha = (0.62f * dropFade).coerceIn(0f, 0.62f)),
+            color = color.copy(alpha = (0.80f * dropFade).coerceIn(0f, 0.80f)),
             radius = radius,
             center = Offset(px, py)
         )
         // 高光点：让水珠有体积感（只有近景水珠带）。
         if (seed.depth > 0.5f) {
             drawCircle(
-                color = Color.White.copy(alpha = (0.68f * dropFade).coerceIn(0f, 0.68f)),
+                color = Color.White.copy(alpha = (0.86f * dropFade).coerceIn(0f, 0.86f)),
                 radius = (radius * 0.34f).coerceAtLeast(0.4f),
                 center = Offset(px - radius * 0.3f, py - radius * 0.32f)
             )
@@ -949,11 +969,36 @@ private fun DrawScope.drawSunLiquidGlassRefraction(
 // 云 / 雾
 // ---------------------------------------------------------------------------
 
+/**
+ * 雾天前景雾缕使用的两张预构建染色滤镜（类加载时建好一次，绘制期直接复用 → 零每帧分配）。
+ *
+ * `BlendMode.Modulate` 只调制颜色、不改 alpha，真实雾缕的浓淡层次完整保留。
+ * 刻意**不**在 DrawScope 里调 `ColorFilter.tint`：它每次都会 new 一个
+ * `BlendModeColorFilter`，逐帧调用就是每帧两笔可避免的分配。
+ */
+private val FogWispFilterLight = ColorFilter.tint(Color.White, BlendMode.Modulate)
+private val FogWispFilterDark = ColorFilter.tint(Color(0xFFD3E2EE), BlendMode.Modulate)
+
+/** 雾天前景雾缕的横向平铺宽度（相对屏宽）：与背景云带同一套无缝平铺手法。 */
+private const val MIST_TILE_WIDTH_SCALE = 1.35f
+
+/**
+ * 雾天 / 多云的前景薄雾（**0 重组、0 每帧分配**）。
+ *
+ * 分三块：
+ * 1. **真实薄云贴图雾缕**（仅 [fog] 场景，1~2 缕）：把 `weather_cloud_wispy` 按
+ *    `tileWidth = 屏宽 × 1.35` 无缝横移两份，`alpha ≤ 0.14`（契约），缓慢掠过顶部标题
+ *    与卡片缝隙。这样雾的形状来自真实雾缕照片，而不是圆形柔光斑——旧版的
+ *    `radialGradient` 圆斑在饱和灰蓝雾天上看起来像一块块脏污。
+ * 2. 顶部标题区的 1~2 层极淡体积薄雾（`alpha ≤ 0.08` 契约），负责把标题托在空气里。
+ * 3. 沿卡片缝隙慢速掠过的薄雾（没有卡片时退化为全屏漂移）。
+ */
 private fun DrawScope.drawMistCardInteraction(
     t: Float,
     dark: Boolean,
     fog: Boolean,
-    cards: List<Rect>
+    cards: List<Rect>,
+    wispy: ImageBitmap? = null
 ) {
     val w = size.width
     val h = size.height
@@ -962,7 +1007,47 @@ private fun DrawScope.drawMistCardInteraction(
     // 契约：极淡（alpha ≤ 0.08）
     val baseAlpha = if (fog) 0.070f else 0.050f
 
-    // 1. 顶部标题区的 1~2 层体积薄雾：极柔和、缓慢横向流动，
+    // 1. 真实薄云贴图雾缕：只有雾天才画（多云自有背景云带，前景再加就糊了）。
+    if (fog && wispy != null && wispy.width > 0 && wispy.height > 0) {
+        val tileWidth = w * MIST_TILE_WIDTH_SCALE
+        for (k in 0 until 2) {
+            // 两缕速度/高度/alpha 都错开，避免看起来像同一张图平移两次。
+            val speed = if (k == 0) 0.0060f else 0.0042f
+            val travelled = t * speed * tileWidth
+            val wrapped = travelled % tileWidth
+            val offsetX = (if (wrapped < 0f) wrapped + tileWidth else wrapped) +
+                WeatherTiltProbe.x * (10f + k * 6f) * density
+            val tileHeight = h * (if (k == 0) 0.20f else 0.15f)
+            val top = h * (if (k == 0) 0.045f else 0.175f) +
+                WeatherTiltProbe.y * 3f * density
+            // 契约：雾天前景雾缕 alpha ≤ 0.14。
+            val alpha = if (k == 0) (if (dark) 0.10f else 0.14f) else (if (dark) 0.07f else 0.10f)
+            val filter = if (dark) FogWispFilterDark else FogWispFilterLight
+            val srcSize = IntSize(wispy.width, wispy.height)
+            val dstSize = IntSize(tileWidth.toInt().coerceAtLeast(1), tileHeight.toInt().coerceAtLeast(1))
+            val dstTop = top.toInt()
+            drawImage(
+                image = wispy,
+                srcOffset = IntOffset.Zero,
+                srcSize = srcSize,
+                dstOffset = IntOffset(offsetX.toInt(), dstTop),
+                dstSize = dstSize,
+                alpha = alpha,
+                colorFilter = filter
+            )
+            drawImage(
+                image = wispy,
+                srcOffset = IntOffset.Zero,
+                srcSize = srcSize,
+                dstOffset = IntOffset((offsetX - tileWidth).toInt(), dstTop),
+                dstSize = dstSize,
+                alpha = alpha,
+                colorFilter = filter
+            )
+        }
+    }
+
+    // 2. 顶部标题区的 1~2 层体积薄雾：极柔和、缓慢横向流动，
     //    让标题像是浮在穿行的雾气里（fog 两层，cloudy 一层）。
     val titleWisps = if (fog) 2 else 1
     for (k in 0 until titleWisps) {
@@ -984,7 +1069,7 @@ private fun DrawScope.drawMistCardInteraction(
         )
     }
 
-    // 2. 沿着卡片缝隙慢速掠过的薄雾（没有卡片时退化为全屏漂移）。
+    // 3. 沿着卡片缝隙慢速掠过的薄雾（没有卡片时退化为全屏漂移）。
     val wisps = if (fog) 2 else 1
     for (k in 0 until wisps) {
         val anchorY = cards.getOrNull(k)?.let { it.top - it.height * 0.06f }

@@ -66,8 +66,10 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -621,18 +623,28 @@ private fun TodayHeader(
     }
     var menuExpanded by remember { mutableStateOf(false) }
     val pillShape = RoundedCornerShape(10.dp)
+    // 顶部标题浮在饱和实景天空上：无论浅色 / 深色主题，文字一律用白色 + 极轻黑阴影，
+    // 保证在明亮晴空、深蓝夜空、灰蓝雨幕上都清晰可读（旧版用 onBackground，
+    // 浅色主题下深灰字落在饱和蓝天上对比度会掉，甚至压不住云层贴图）。
+    val headerShadow = remember {
+        Shadow(color = Color.Black.copy(alpha = 0.18f), offset = Offset.Zero, blurRadius = 6f)
+    }
+    // 状态胶囊：高通透浅白玻璃底 + 高对比白字（网络状态本身仍用彩色圆点表达）。
+    val pillGlass = Color.White.copy(alpha = 0.18f)
+    val pillGlassDark = Color.White.copy(alpha = 0.12f)
+    val pillText = Color.White
     Column(Modifier.padding(top = 8.dp, bottom = 2.dp)) {
         Text(
             text = "$greeting，同学",
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.onBackground
+            style = MaterialTheme.typography.headlineMedium.copy(shadow = headerShadow),
+            color = Color.White
         )
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = dateText,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                style = MaterialTheme.typography.bodySmall.copy(shadow = headerShadow),
+                color = Color.White.copy(alpha = 0.85f)
             )
             Spacer(Modifier.width(10.dp))
             // 网络状态玻璃胶囊：顶部不再有通栏横幅时，这里就是唯一的网络入口。
@@ -641,7 +653,10 @@ private fun TodayHeader(
                 Row(
                     modifier = Modifier
                         .clip(pillShape)
-                        .background(networkColor.copy(alpha = 0.08f), pillShape)
+                        .background(
+                            if (isGlassDark()) pillGlassDark else pillGlass,
+                            pillShape
+                        )
                         .border(1.dp, glassBorderBrush(), pillShape)
                         .glassPressable { menuExpanded = true }
                         .padding(horizontal = 9.dp, vertical = 3.dp),
@@ -651,8 +666,8 @@ private fun TodayHeader(
                     Spacer(Modifier.width(5.dp))
                     Text(
                         text = networkLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = networkColor
+                        style = MaterialTheme.typography.labelSmall.copy(shadow = headerShadow),
+                        color = pillText
                     )
                 }
                 DropdownMenu(
