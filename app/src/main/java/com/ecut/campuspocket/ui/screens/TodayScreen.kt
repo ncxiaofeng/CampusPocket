@@ -61,6 +61,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
@@ -110,6 +111,7 @@ import com.ecut.campuspocket.data.remote.weather.alignHour
 import com.ecut.campuspocket.data.remote.weather.weatherDescription
 import com.ecut.campuspocket.network.CampusNetworkState
 import com.ecut.campuspocket.network.CampusNetworkStatus
+import com.ecut.campuspocket.ui.LocalTopBannerHeight
 import com.ecut.campuspocket.ui.components.AppCard
 import com.ecut.campuspocket.ui.components.IconBadge
 import com.ecut.campuspocket.ui.components.MiniBarChart
@@ -161,6 +163,23 @@ private data class UpcomingDayCourses(
 
 private fun isCourseEnded(course: TodayCourse, now: LocalTime): Boolean =
     runCatching { now.isAfter(LocalTime.parse(course.end)) }.getOrDefault(false)
+
+/**
+ * 切回首页时「错峰静默刷新」的任务槽。
+ *
+ * 为什么不是 Compose State：这里保存的只是一个后台 Job 句柄，
+ * 每次 ON_RESUME 会被整体替换；如果用 `mutableStateOf<Job?>` 持有，
+ * 每次切 Tab 都会多触发一轮无关重组，正好落在首帧关键帧上。
+ *
+ * 用普通可变字段（仅由 [LifecycleEventEffect] 读写）即可做到「后一次刷新顶掉前一次」，
+ * 快速来回切 Tab 时不会堆叠出十几条并发刷新。
+ */
+private class ResumeRefreshSlot {
+    var job: Job? = null
+}
+
+/** 首页切回时静默刷新整体延后的时长：避开切 Tab 首帧布局与底栏滑块弹簧动画的关键帧窗口。 */
+private const val RESUME_REFRESH_DELAY_MS = 180L
 
 /**
  * 卡片内可点击子区域的统一「液态玻璃点击」修饰符。
@@ -320,6 +339,9 @@ fun TodayScreen(
     val networkState by CampusNetworkStatus.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    // 切回首页时的错峰静默刷新任务槽：只保留最后一次，避免快速来回切 Tab 时任务堆积。
+    // 用普通可变字段（非 Compose State）持有 Job，任务替换不会触发任何重组。
+    val resumeRefreshSlot = remember { ResumeRefreshSlot() }
     var hasNotificationPermission by remember {
         mutableStateOf(ReminderNotifier.canPostNotifications(context))
     }
@@ -371,14 +393,21 @@ fun TodayScreen(
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         hasNotificationPermission = ReminderNotifier.canPostNotifications(context)
-        weatherViewModel.refreshIfStale()
-        campusCardViewModel.ensureFresh()
-        chaoxingViewModel.refresh()
-        zhihuishuViewModel.refresh()
-        huiLifeViewModel.refresh()
-        ujingViewModel.refreshHomeSummarySilently()
-        if (electricityConfigured) {
-            electricityViewModel.ensureFresh()
+        // 错峰刷新：切回首页时如果同步触发十几个 ViewModel 的静默刷新，
+        // 会正好砸在「切 Tab 首帧布局 + 底栏滑块弹簧动画」的关键帧窗口里（120Hz 下直接掉帧）。
+        // 因此统一延后 180ms；并先取消上一次尚未跑完的刷新任务，避免快速来回切 Tab 时任务堆积。
+        resumeRefreshSlot.job?.cancel()
+        resumeRefreshSlot.job = scope.launch {
+            delay(RESUME_REFRESH_DELAY_MS)
+            weatherViewModel.refreshIfStale()
+            campusCardViewModel.ensureFresh()
+            chaoxingViewModel.refresh()
+            zhihuishuViewModel.refresh()
+            huiLifeViewModel.refresh()
+            ujingViewModel.refreshHomeSummarySilently()
+            if (electricityConfigured) {
+                electricityViewModel.ensureFresh()
+            }
         }
     }
 
@@ -436,6 +465,10 @@ fun TodayScreen(
         .asPaddingValues()
         .calculateTopPadding()
     val listBottomPadding = 28.dp + liquidGlassBottomBarContentInset()
+    // 顶部悬浮玻璃横幅的净占位高度（无横幅时为 0.dp）：
+    // 横幅已改为叠在页面上方的浮层，这里把它的占位追加到列表顶部留白，
+    // 首屏标题不会被横幅压住，卡片向上滚动时也能顺滑滑过横幅背后而不是被硬切一刀。
+    val topBannerHeight = LocalTopBannerHeight.current
 
     LazyColumn(
         modifier = modifier
@@ -444,7 +477,7 @@ fun TodayScreen(
         contentPadding = PaddingValues(
             start = 20.dp,
             end = 20.dp,
-            top = statusBarTop + 14.dp,
+            top = statusBarTop + 14.dp + topBannerHeight,
             bottom = listBottomPadding
         ),
         verticalArrangement = Arrangement.spacedBy(18.dp)
@@ -623,28 +656,39 @@ private fun TodayHeader(
     }
     var menuExpanded by remember { mutableStateOf(false) }
     val pillShape = RoundedCornerShape(10.dp)
-    // 顶部标题浮在饱和实景天空上：无论浅色 / 深色主题，文字一律用白色 + 极轻黑阴影，
-    // 保证在明亮晴空、深蓝夜空、灰蓝雨幕上都清晰可读（旧版用 onBackground，
-    // 浅色主题下深灰字落在饱和蓝天上对比度会掉，甚至压不住云层贴图）。
-    val headerShadow = remember {
-        Shadow(color = Color.Black.copy(alpha = 0.18f), offset = Offset.Zero, blurRadius = 6f)
+    // 顶部标题浮在饱和实景天空上：无论浅色 / 深色主题，文字一律用纯白 + 柔和暗色投影，
+    // 保证在明亮晴空（尤其右上角太阳光晕）、深蓝夜空、灰蓝雨幕与云层贴图上都锐利可读。
+    // 阴影用 `Color(0x550E1E36)` 的深蓝黑 + 2px 下偏移 + 10px 模糊，比纯黑阴影更贴合天空基调。
+    val titleShadow = remember {
+        Shadow(
+            color = Color(0x550E1E36),
+            offset = Offset(0f, 2f),
+            blurRadius = 10f
+        )
     }
-    // 状态胶囊：高通透浅白玻璃底 + 高对比白字（网络状态本身仍用彩色圆点表达）。
-    val pillGlass = Color.White.copy(alpha = 0.18f)
-    val pillGlassDark = Color.White.copy(alpha = 0.12f)
+    // 网络状态胶囊：高对比半透明深色玻璃底 + 纯白字。
+    // 旧的浅白玻璃底在太阳光晕 / 亮云层上几乎消失，白字也随之糊掉；
+    // 深色玻璃底在高光区仍是稳定的深底，文字对比度不再依赖背景亮度。
+    val pillGlass = Color(0x4D102038)
     val pillText = Color.White
+    // 状态点：连接正常用主题主色；未连接 / 异常用高亮浅红；检测中用中性亮蓝灰。
+    val dotColor = when {
+        networkState is CampusNetworkState.OnCampus -> networkColor
+        networkState is CampusNetworkState.OffCampus -> Color(0xFFFF8A8A)
+        else -> Color(0xFFBFD3E6)
+    }
     Column(Modifier.padding(top = 8.dp, bottom = 2.dp)) {
         Text(
             text = "$greeting，同学",
-            style = MaterialTheme.typography.headlineMedium.copy(shadow = headerShadow),
+            style = MaterialTheme.typography.headlineMedium.copy(shadow = titleShadow),
             color = Color.White
         )
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = dateText,
-                style = MaterialTheme.typography.bodySmall.copy(shadow = headerShadow),
-                color = Color.White.copy(alpha = 0.85f)
+                style = MaterialTheme.typography.bodySmall.copy(shadow = titleShadow),
+                color = Color.White.copy(alpha = 0.92f)
             )
             Spacer(Modifier.width(10.dp))
             // 网络状态玻璃胶囊：顶部不再有通栏横幅时，这里就是唯一的网络入口。
@@ -653,20 +697,18 @@ private fun TodayHeader(
                 Row(
                     modifier = Modifier
                         .clip(pillShape)
-                        .background(
-                            if (isGlassDark()) pillGlassDark else pillGlass,
-                            pillShape
-                        )
+                        .background(pillGlass, pillShape)
                         .border(1.dp, glassBorderBrush(), pillShape)
                         .glassPressable { menuExpanded = true }
                         .padding(horizontal = 9.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    StatusDot(networkColor, size = 5.dp)
+                    // 未连接时用高亮浅红状态点，配合纯白文字仍能一眼识别。
+                    StatusDot(dotColor, size = 5.dp)
                     Spacer(Modifier.width(5.dp))
                     Text(
                         text = networkLabel,
-                        style = MaterialTheme.typography.labelSmall.copy(shadow = headerShadow),
+                        style = MaterialTheme.typography.labelSmall.copy(shadow = titleShadow),
                         color = pillText
                     )
                 }

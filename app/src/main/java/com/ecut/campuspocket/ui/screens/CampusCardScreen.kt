@@ -42,6 +42,7 @@ import com.ecut.campuspocket.AppContainer
 import com.ecut.campuspocket.data.remote.card.CampusCardBill
 import com.ecut.campuspocket.data.remote.card.CampusCardOverview
 import com.ecut.campuspocket.network.CampusEndpoints
+import com.ecut.campuspocket.ui.LocalTopBannerHeight
 import com.ecut.campuspocket.ui.components.AppCard
 import com.ecut.campuspocket.ui.components.IconBadge
 import com.ecut.campuspocket.ui.components.SectionHeader
@@ -61,6 +62,10 @@ fun CampusCardScreen(
         .observeCredential(CampusEndpoints.SYSTEM_CARD)
         .collectAsStateWithLifecycle(initialValue = null)
     val overview = viewModel.overview
+    // 顶部悬浮玻璃横幅的净占位高度（无横幅时为 0.dp）：
+    // 标题行原本贴着状态栏，横幅浮层会正好盖住「校园卡 / 官方页 / 刷新」，
+    // 因此在首部让开这段高度；下方滚动列表因此也不在横幅下沿产生水平硬切线。
+    val topBannerHeight = LocalTopBannerHeight.current
 
     // 从官方登录页返回 / 切回本 Tab 时自动刷新（5 分钟内不重复请求）。
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -95,7 +100,7 @@ fun CampusCardScreen(
                 .padding(
                     start = if (showBack) 8.dp else 16.dp,
                     end = 8.dp,
-                    top = if (showBack) 8.dp else 14.dp,
+                    top = (if (showBack) 8.dp else 14.dp) + topBannerHeight,
                     bottom = 2.dp
                 ),
             verticalAlignment = Alignment.CenterVertically

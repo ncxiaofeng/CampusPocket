@@ -58,6 +58,7 @@ import com.ecut.campuspocket.data.notifications.ReminderNotifier
 import com.ecut.campuspocket.navigation.Routes
 import com.ecut.campuspocket.network.AtrustClient
 import com.ecut.campuspocket.work.CampusAlertWorker
+import com.ecut.campuspocket.ui.LocalTopBannerHeight
 import com.ecut.campuspocket.ui.components.AppCard
 import com.ecut.campuspocket.ui.components.IconBadge
 import com.ecut.campuspocket.ui.components.SectionHeader
@@ -189,6 +190,9 @@ fun MoreScreen(
     val statusBarTop = androidx.compose.foundation.layout.WindowInsets.statusBars
         .asPaddingValues()
         .calculateTopPadding()
+    // 顶部悬浮玻璃横幅的净占位高度（无横幅时为 0.dp）：追加到列表顶部留白，
+    // 「更多」标题不会被浮层横幅盖住，卡片向上滚动时也顺滑滑过横幅背后而非被硬切。
+    val topBannerHeight = LocalTopBannerHeight.current
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -196,7 +200,7 @@ fun MoreScreen(
         contentPadding = PaddingValues(
             start = 20.dp,
             end = 20.dp,
-            top = statusBarTop + 18.dp,
+            top = statusBarTop + 18.dp + topBannerHeight,
             bottom = 28.dp + liquidGlassBottomBarContentInset()
         ),
         verticalArrangement = Arrangement.spacedBy(18.dp)

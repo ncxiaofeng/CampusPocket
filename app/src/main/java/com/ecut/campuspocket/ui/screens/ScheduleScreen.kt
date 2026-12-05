@@ -60,6 +60,7 @@ import com.ecut.campuspocket.data.ocr.OfflineOcrRecognizer
 import com.ecut.campuspocket.data.schedule.ScheduleAdjustmentType
 import com.ecut.campuspocket.data.schedule.ScheduleAdjustments
 import com.ecut.campuspocket.data.schedule.ScheduleExamFusion
+import com.ecut.campuspocket.ui.LocalTopBannerHeight
 import com.ecut.campuspocket.ui.components.AddOrEditCourseDialog
 import com.ecut.campuspocket.ui.components.AddOrEditExamDialog
 import com.ecut.campuspocket.ui.components.AddScheduleEntryDialog
@@ -190,6 +191,10 @@ fun ScheduleScreen(
     }
     val scrollState = rememberScrollState()
     val isCurrentWeek = week == currentWeek
+    // 顶部悬浮玻璃横幅的净占位高度（无横幅时为 0.dp）：
+    // 横幅是浮层，本页需要在首部自己让开这段高度，标题才不会被横幅压住；
+    // 同时页面内容（课表网格）因此能顺滑滑过悬浮横幅背后，不留水平硬切线。
+    val topBannerHeight = LocalTopBannerHeight.current
 
     Column(
         modifier = modifier
@@ -201,7 +206,7 @@ fun ScheduleScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 4.dp, top = 10.dp, end = 0.dp),
+                .padding(start = 4.dp, top = 10.dp + topBannerHeight, end = 0.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f)) {

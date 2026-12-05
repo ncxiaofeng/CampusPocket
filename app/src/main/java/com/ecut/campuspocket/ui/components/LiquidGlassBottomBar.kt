@@ -138,8 +138,13 @@ private val LensBevelWidth = 15.dp
  */
 private val LensThickness = 18.dp
 
-/** API 33+ 背景采样层的前置轻模糊：只做 6dp，保留清晰轮廓供边缘折射拉弯。 */
-private val LensBlurRadius = 6.dp
+/**
+ * API 33+ 背景采样层的前置轻模糊：10dp。
+ *
+ * 从 6dp 提到 10dp：底栏文字与下层透出的卡片文字原本会「打架」，
+ * 略微加大的前置模糊把底层文字轮廓揉开，同时仍保留足够清晰的结构供边缘折射拉弯。
+ */
+private val LensBlurRadius = 10.dp
 
 /** API 31–32 无折射补偿，模糊半径略大一些（16dp）。 */
 private val FallbackBlurRadius = 16.dp
@@ -198,7 +203,7 @@ fun Modifier.liquidGlassBackdropSource(state: LiquidGlassBackdropState): Modifie
  * 液态玻璃悬浮底栏 —— 分离式双玻璃岛（左侧 4 Tab 主胶囊 + 右侧独立圆形 `+` 岛）。
  *
  * 光学管线（严格按 API 级别分级，防崩防重影）：
- * - API 33+：先 `BlurEffect(6.dp)` 轻模糊，再由 3D 凸面 AGSL `RuntimeShader` 做物理折射
+ * - API 33+：先 `BlurEffect(10.dp)` 轻模糊，再由 3D 凸面 AGSL `RuntimeShader` 做物理折射
  *   （`sdRoundRect` + 解析梯度构建四分之一圆弧凸面法线 → 斯涅尔定律三通道 RGB 色散
  *   → Schlick 菲涅耳轮廓反射 + 随重力倾角滑动的 Blinn-Phong 镜面高光）；
  * - API 31–32：只用 `BlurEffect(16.dp)`；
@@ -492,7 +497,7 @@ fun LiquidGlassBottomBar(
  *
  * 图层顺序（自下而上）：
  * 1. 真实背景采样层：API 31+ 才绘制（未模糊的 `drawLayer` 在 API 26–30 会造成文字重影，直接跳过）；
- *    API 33+ 在这层上串联「6dp 轻模糊 → 3D 凸面折射」；
+ *    API 33+ 在这层上串联「10dp 轻模糊 → 3D 凸面折射」；
  * 2. 极薄光学着色：只做轻微调色 / 提亮，不盖住真实采样。
  *    折射生效时再压薄一档——底色与内部透光基底已由 Shader 负责，避免双重着色把折射洗掉；
  * 3. 0.65dp 锐利菲涅耳描边：画在模糊 / 着色层之外，永远保持锐利高光（透明度已压低）。
@@ -513,7 +518,7 @@ private fun LiquidGlassIsland(
     val tint = remember(dark, refractionActive) { islandTintBrush(dark, refractionActive) }
     val fresnel = remember(dark) { islandFresnelBrush(dark) }
     val cornerPx = remember(density, cornerRadius) { with(density) { cornerRadius.toPx() } }
-    // API 33+ 用 6dp 轻模糊（保留清晰轮廓给 AGSL 凸面折射拉弯）；API 31–32 用 16dp 补偿无折射。
+    // API 33+ 用 10dp 轻模糊（揉开底层卡片文字，同时保留清晰轮廓给 AGSL 凸面折射拉弯）；API 31–32 用 16dp 补偿无折射。
     val blurRadiusPx = remember(density) {
         val radius = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             LensBlurRadius
@@ -913,7 +918,9 @@ private fun isGlassBlurSupported(): Boolean = Build.VERSION.SDK_INT >= Build.VER
  * 组装单座玻璃岛的背景采样 RenderEffect。
  *
  * - API 33+：[LiquidGlassLensShader] 3D 凸面折射（外层）串联平台轻模糊（内层）：
- *   `createChainEffect(runtimeEffect, blurEffect)` 先做 6dp 模糊，再让凸面法线去折射模糊后的内容；
+ *   `createChainEffect(runtimeEffect, blurEffect)` 先做 10dp 模糊，再让凸面法线去折射模糊后的内容；
+ *   整条链由 [LiquidGlassLensShader.cachedChainEffect] 按参数键缓存，
+ *   切 Tab / 滑块弹簧动画期间 0 次原生 `RenderEffect` 分配；
  * - API 31–32：仅 `BlurEffect(16dp)`；
  * - API 26–30：调用方直接跳过该图层（未模糊的 `drawLayer` 会造成文字重影）。
  *
@@ -932,25 +939,17 @@ private fun buildIslandRenderEffect(
 ): RenderEffect? {
     if (widthPx <= 0f || heightPx <= 0f) return null
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && lensShader != null) {
-        return runCatching {
-            val blurred = AndroidRenderEffect.createBlurEffect(
-                blurRadiusPx,
-                blurRadiusPx,
-                Shader.TileMode.CLAMP
-            )
-            val refract = lensShader.refractionEffect(
-                widthPx = widthPx,
-                heightPx = heightPx,
-                cornerPx = cornerPx,
-                bevelWidthPx = bevelWidthPx,
-                thicknessPx = thicknessPx,
-                dark = dark,
-                tiltX = WeatherTiltProbe.x,
-                tiltY = WeatherTiltProbe.y
-            ) ?: return@runCatching null
-            // createChainEffect(outer, inner)：先模糊，再做凸面折射。
-            AndroidRenderEffect.createChainEffect(refract, blurred).asComposeRenderEffect()
-        }.getOrNull()
+        return lensShader.cachedChainEffect(
+            widthPx = widthPx,
+            heightPx = heightPx,
+            cornerPx = cornerPx,
+            blurRadiusPx = blurRadiusPx,
+            bevelWidthPx = bevelWidthPx,
+            thicknessPx = thicknessPx,
+            dark = dark,
+            tiltX = WeatherTiltProbe.x,
+            tiltY = WeatherTiltProbe.y
+        )
     }
     return BlurEffect(blurRadiusPx, blurRadiusPx, TileMode.Clamp)
 }
@@ -975,6 +974,27 @@ internal class LiquidGlassLensShader private constructor(
 ) {
     private val lensEffect: AndroidRenderEffect =
         AndroidRenderEffect.createRuntimeShaderEffect(shader, "content")
+
+    /**
+     * 原生 `RenderEffect` 链缓存键：尺寸 / 圆角 / 厚度 / 模糊半径 + 深色标记 + **量化后的倾角**。
+     *
+     * 倾角按 [TILT_QUANT_STEP] 步长取整：传感器噪声级别的抖动不会击穿缓存，
+     * 而视觉上 0.02 的倾角差在玻璃高光位移上不可感知。
+     */
+    private data class ChainKey(
+        val widthPx: Float,
+        val heightPx: Float,
+        val cornerPx: Float,
+        val blurRadiusPx: Float,
+        val bevelWidthPx: Float,
+        val thicknessPx: Float,
+        val dark: Boolean,
+        val tiltXSteps: Int,
+        val tiltYSteps: Int
+    )
+
+    private var cachedKey: ChainKey? = null
+    private var cachedChain: RenderEffect? = null
 
     /**
      * 按当前图层尺寸 / 姿态刷新 uniform 并返回凸面折射效果；尺寸无效时返回 null。
@@ -1007,7 +1027,69 @@ internal class LiquidGlassLensShader private constructor(
         }.getOrNull()
     }
 
+    /**
+     * 120Hz 零分配的统一入口：`BlurEffect + RuntimeShaderEffect` 链只在参数键真正变化时重建。
+     *
+     * 滑块弹簧动画期间每帧都会走一次 `graphicsLayer` 绘制块，但
+     * `(widthPx, heightPx, dark, 量化倾角)` 在整段动画里基本不变，
+     * 因此这里直接返回上一次的 Compose `RenderEffect`，切 Tab / 松手回弹期间 0 次原生分配。
+     */
+    fun cachedChainEffect(
+        widthPx: Float,
+        heightPx: Float,
+        cornerPx: Float,
+        blurRadiusPx: Float,
+        bevelWidthPx: Float,
+        thicknessPx: Float,
+        dark: Boolean,
+        tiltX: Float = 0f,
+        tiltY: Float = 0f
+    ): RenderEffect? {
+        if (widthPx <= 0f || heightPx <= 0f) return null
+        val key = ChainKey(
+            widthPx = widthPx,
+            heightPx = heightPx,
+            cornerPx = cornerPx,
+            blurRadiusPx = blurRadiusPx,
+            bevelWidthPx = bevelWidthPx,
+            thicknessPx = thicknessPx,
+            dark = dark,
+            tiltXSteps = quantizeTiltSteps(tiltX),
+            tiltYSteps = quantizeTiltSteps(tiltY)
+        )
+        val cached = cachedChain
+        if (cached != null && key == cachedKey) return cached
+        val refract = refractionEffect(
+            widthPx = widthPx,
+            heightPx = heightPx,
+            cornerPx = cornerPx,
+            bevelWidthPx = bevelWidthPx,
+            thicknessPx = thicknessPx,
+            dark = dark,
+            tiltX = tiltX,
+            tiltY = tiltY
+        ) ?: return cached
+        val chain = runCatching {
+            val blurred = AndroidRenderEffect.createBlurEffect(
+                blurRadiusPx,
+                blurRadiusPx,
+                Shader.TileMode.CLAMP
+            )
+            // createChainEffect(outer, inner)：先模糊，再做凸面折射。
+            AndroidRenderEffect.createChainEffect(refract, blurred).asComposeRenderEffect()
+        }.getOrNull() ?: return cached
+        cachedKey = key
+        cachedChain = chain
+        return chain
+    }
+
+    private fun quantizeTiltSteps(value: Float): Int =
+        (value.coerceIn(-1f, 1f) / TILT_QUANT_STEP).roundToInt()
+
     companion object {
+        /** 倾角量化步长：0.02 的差值在玻璃镜面高光位移上不可感知，却能把传感器抖动挡在缓存外。 */
+        private const val TILT_QUANT_STEP = 0.02f
+
         fun tryCreate(): LiquidGlassLensShader? = runCatching {
             LiquidGlassLensShader(RuntimeShader(LIQUID_GLASS_LENS_AGSL))
         }.getOrNull()
@@ -1129,9 +1211,11 @@ half4 main(float2 fragCoord) {
     float luma = dot(col, float3(0.2126, 0.7152, 0.0722));
     col = mix(float3(luma), col, vibrancy);
 
-    // 极轻内部透光基底：深色深蓝 / 浅色近白，只做 0.14~0.16 的薄雾。
+    // 极轻内部透光基底：深色深蓝 / 浅色近白。
+    // 浅色底色的混合比从 0.14 提到 0.24：底栏下方透出的卡片文字原本会与底栏文字打架，
+    // 略厚的浅色雾面把底层文字压下去一档，同时仍保留凸面折射与色散的可见度。
     float3 tint = mix(float3(0.10, 0.15, 0.22), float3(0.96, 0.98, 1.0), 1.0 - uDark);
-    col = mix(col, tint, mix(0.16, 0.14, 1.0 - uDark));
+    col = mix(col, tint, mix(0.16, 0.24, 1.0 - uDark));
 
     // Schlick 菲涅耳轮廓反射：视线越贴弧面反射越强（深色 0.36 / 浅色 0.48）。
     float fres = 0.04 + 0.96 * pow(1.0 - clamp(normal.z, 0.0, 1.0), 3.6);

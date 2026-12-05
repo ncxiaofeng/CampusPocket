@@ -4,6 +4,11 @@ import android.content.Intent
 import android.net.Uri
 import android.webkit.CookieManager
 import android.widget.Toast
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +20,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -24,6 +30,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -57,6 +64,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,7 +78,9 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -160,6 +170,31 @@ private val tabs = listOf(
 )
 
 private val topLevelRoutes = tabs.map { it.route }.toSet()
+
+/**
+ * 顶部浮层横幅的「净占位高度」。
+ *
+ * 横幅本身是浮层（叠在 NavHost 之上，不再把页面向下挤压），但对顶层页面来说，
+ * 首屏内容必须让开这块被玻璃横幅遮住的区域，否则标题会被压住；
+ * 反之若不留白，卡片向上滚动时又会从横幅下沿被「硬切」一刀。
+ *
+ * 因此根布局把本体测出的高度减去页面自身已有的状态栏基准（顶层页一律
+ * `statusBarsPadding` / `top = statusBarTop`），只下发差值给 4 个顶层页面，
+ * 由各页面自行追加到滚动内容的 `contentPadding.top`。无横幅时恒为 `0.dp`。
+ */
+val LocalTopBannerHeight = compositionLocalOf { 0.dp }
+
+/**
+ * 是否为「顶层 Tab ↔ 顶层 Tab」之间的切换。
+ *
+ * 这种情况下必须禁用 NavHost 的淡入淡出转场：默认 700ms 的转场会让
+ * 新旧两个顶层页面在同一帧里同时合成（双份整屏绘制），是切 Tab 掉帧的元凶。
+ */
+private fun isTopLevelRouteSwap(initialRoute: String?, targetRoute: String?): Boolean =
+    initialRoute != null &&
+        targetRoute != null &&
+        initialRoute in topLevelRoutes &&
+        targetRoute in topLevelRoutes
 
 /**
  * 底栏 Tab 数据提升为顶层只读常量：
@@ -340,8 +375,26 @@ fun CampusPocketRoot(
                 !zeroTrustHealthy &&
                 !onVpnFlow
             val showTopBanner = showNetworkBanner || sessionExpired
-            CompositionLocalProvider(LocalWeatherCardRegistry provides weatherCardRegistry) {
-            Column(
+            // 横幅浮层的「净占位高度」：横幅现在叠在 NavHost 之上，不再把页面往下挤压，
+            // 因此顶层页面需要自己把这段高度追加到列表 contentPadding.top，卡片才能顺滑
+            // 滑过悬浮玻璃横幅背后（消灭横幅下沿的水平硬切线）。
+            //
+            // 注意：顶层页面自身已经 `statusBarsPadding` / `top = statusBarTop`，
+            // 所以这里只下发「横幅总高 - 状态栏基准」的净值，绝不重复叠加两次状态栏留白。
+            val density = LocalDensity.current
+            val statusBarHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+            var bannerHeightDp by remember { mutableStateOf(0.dp) }
+            val topBannerInset = if (!showTopBanner) {
+                0.dp
+            } else {
+                (bannerHeightDp - if (showBottomBar) statusBarHeight else 0.dp)
+                    .coerceAtLeast(0.dp)
+            }
+            CompositionLocalProvider(
+                LocalWeatherCardRegistry provides weatherCardRegistry,
+                LocalTopBannerHeight provides topBannerInset
+            ) {
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(
@@ -358,40 +411,71 @@ fun CampusPocketRoot(
                         else innerPadding.calculateBottomPadding()
                     )
             ) {
-            if (showTopBanner) {
-                // 悬浮圆角玻璃提示条：顶部留出状态栏高度 + 8dp，左右各 16dp 内缩，
-                // 彻底去掉原来“整屏通栏实心色块 + 状态栏硬切线”的割裂感。
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(if (showBottomBar) Modifier.statusBarsPadding() else Modifier)
-                        .padding(start = 16.dp, end = 16.dp, top = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (showNetworkBanner) {
-                        CampusNetworkBanner(
-                            vpnAuthenticated = vpnCredential != null,
-                            proxyReady = proxyReady,
-                            onVpnLogin = { navController.navigate(Routes.VPN_LOGIN) },
-                            onOpenPortal = { navController.navigate(Routes.VPN_PORTAL) },
-                            onRetry = { scope.launch { CampusNetworkStatus.refresh() } }
-                        )
-                    }
-                    if (sessionExpired) {
-                        SessionExpiredBanner(
-                            onRelogin = {
-                                SessionState.clear()
-                                navController.navigate(Routes.LOGIN)
-                            },
-                            onDismiss = { SessionState.clear() }
-                        )
-                    }
-                }
-            }
+            // NavHost 始终 fillMaxSize 全屏高度：横幅是浮层而非同级 Column 子项，
+            // 页面不再被横幅向下挤出屏幕、也不再出现横幅下沿的水平裁切线。
+            //
+            // 只有二级页面例外：它们（WebView / 列表页）的标题栏与返回键就贴在最上方，
+            // 直接叠一层横幅会把它盖住，因此仍按「横幅净占位」把内容让下去，
+            // 与改造前「横幅占一行、页面顺次下移」的观感一致。
             NavHost(
                 navController = navController,
                 startDestination = Routes.TODAY,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (!showBottomBar && showTopBanner) {
+                            Modifier.padding(top = topBannerInset)
+                        } else {
+                            Modifier
+                        }
+                    ),
+                // 顶层 4 个 Tab 之间切换：直接 EnterTransition.None / ExitTransition.None，
+                // 彻底避免 700ms 转场期间两个页面同时合成（双份绘制 = 掉帧）。
+                // 丝滑感全部交给底栏液态透镜滑块的弹簧动画承担。
+                enterTransition = {
+                    if (isTopLevelRouteSwap(
+                            initialState.destination.route,
+                            targetState.destination.route
+                        )
+                    ) {
+                        EnterTransition.None
+                    } else {
+                        fadeIn(animationSpec = tween(durationMillis = 180))
+                    }
+                },
+                exitTransition = {
+                    if (isTopLevelRouteSwap(
+                            initialState.destination.route,
+                            targetState.destination.route
+                        )
+                    ) {
+                        ExitTransition.None
+                    } else {
+                        fadeOut(animationSpec = tween(durationMillis = 180))
+                    }
+                },
+                popEnterTransition = {
+                    if (isTopLevelRouteSwap(
+                            initialState.destination.route,
+                            targetState.destination.route
+                        )
+                    ) {
+                        EnterTransition.None
+                    } else {
+                        fadeIn(animationSpec = tween(durationMillis = 180))
+                    }
+                },
+                popExitTransition = {
+                    if (isTopLevelRouteSwap(
+                            initialState.destination.route,
+                            targetState.destination.route
+                        )
+                    ) {
+                        ExitTransition.None
+                    } else {
+                        fadeOut(animationSpec = tween(durationMillis = 180))
+                    }
+                }
             ) {
             composable(Routes.TODAY) {
                 TodayScreen(
@@ -814,9 +898,48 @@ fun CampusPocketRoot(
                 )
             }
             }
-            }  // ===== composable / NavHost / Column 依次闭合 =====
+            }  // ===== composable / NavHost 依次闭合 =====
+            // 顶部提示浮层（层级：NavHost 之上、前景交互层与弹窗之下）：
+            // 从原来的同级 Column 子项改为叠加在 Box 顶部，NavHost 因此保持全屏高度，
+            // 卡片向上滚动时是「滑过悬浮玻璃横幅背后」，而不是被横幅挤下去再被硬切一刀。
+            if (showTopBanner) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        // 只做高度测量（净占位），不参与布局尺寸计算：
+                        // 放在 padding / statusBarsPadding 外层，量到的是「从内容区顶部算起」的
+                        // 横幅总占用高度（含状态栏留白与 8dp 上间距）。
+                        .onSizeChanged { size ->
+                            val measured = with(density) { size.height.toDp() }
+                            if (measured != bannerHeightDp) bannerHeightDp = measured
+                        }
+                        .then(if (showBottomBar) Modifier.statusBarsPadding() else Modifier)
+                        .padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (showNetworkBanner) {
+                        CampusNetworkBanner(
+                            vpnAuthenticated = vpnCredential != null,
+                            proxyReady = proxyReady,
+                            onVpnLogin = { navController.navigate(Routes.VPN_LOGIN) },
+                            onOpenPortal = { navController.navigate(Routes.VPN_PORTAL) },
+                            onRetry = { scope.launch { CampusNetworkStatus.refresh() } }
+                        )
+                    }
+                    if (sessionExpired) {
+                        SessionExpiredBanner(
+                            onRelogin = {
+                                SessionState.clear()
+                                navController.navigate(Routes.LOGIN)
+                            },
+                            onDismiss = { SessionState.clear() }
+                        )
+                    }
+                }
+            }
             // 前景「天气 × 卡片」物理交互层：
-            // 与 Column 同为内容 Box 的子节点，因此叠在页面内容（NavHost）之上、
+            // 与 NavHost 同为内容 Box 的子节点，因此叠在页面内容之上、
             // Scaffold 的 bottomBar（LiquidGlassBottomBar）之下；纯 Canvas 绘制，
             // 不挂 pointerInput / clickable，因此完全不拦截触摸，列表照常滑动、卡片照常点击。
             // 注意：必须在 CompositionLocalProvider 内部，否则读不到卡片注册表。

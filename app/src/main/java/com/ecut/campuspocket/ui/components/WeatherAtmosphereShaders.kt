@@ -155,15 +155,23 @@ half4 main(float2 fragCoord) {
     if (uScene > 0.5 && uScene < 1.5) {
         float pulse = 1.0 - 0.08 * sin(t * 0.65);
         if (uNight < 0.5) {
-            float2 sunPos = float2(0.84, 0.10) + uTilt * 0.038;
+            // 顶部 28% 保持饱满晴空蔚蓝基调：这一条带正是「问候语 + 日期 + 网络胶囊」所在处，
+            // 先把手云层与渐变揉灰的部分压回蔚蓝，白色标题才有稳定对比底。
+            float topBand = 1.0 - smoothstep(0.0, 0.28, uv.y);
+            float3 clearBlue = uDark > 0.5 ? float3(0.09, 0.21, 0.44) : float3(0.15, 0.45, 0.86);
+            sky = mix(sky, clearBlue, topBand * (uDark > 0.5 ? 0.34 : 0.24));
+            // 太阳光核收拢并推到右上角：白天左上角是「问候语 + 日期 + 网络胶囊」，
+            // 光晕一旦压在左侧就会把标题区整体漂白（浅色主题下尤其糊）。
+            float2 sunPos = float2(0.90, 0.06) + uTilt * 0.03;
             float halo = softBlob(uv, sunPos, aspect, 2.2 * pulse);
             float mid = softBlob(uv, sunPos, aspect, 7.5 * pulse);
             float core = softBlob(uv, sunPos, aspect, 24.0 * pulse);
             float3 sunCol = uDark > 0.5 ? float3(1.0, 0.78, 0.45) : float3(1.0, 0.90, 0.66);
-            // 三层体积光晕：外晕 + 中层暖散射 + 高亮日芯，深/浅色均明显增强。
-            sky += sunCol * halo * (uDark > 0.5 ? 0.32 : 0.48);
-            sky += sunCol * mid * (uDark > 0.5 ? 0.20 : 0.30);
-            sky += float3(1.0, 0.99, 0.95) * core * (uDark > 0.5 ? 0.22 : 0.46);
+            // 三层体积光晕：外晕 + 中层暖散射 + 高亮日芯。浅色主题整体压暗一档，
+            // 只做「暖亮」不做「过曝加法」，避免顶部大片漂白把白字吃掉。
+            sky += sunCol * halo * (uDark > 0.5 ? 0.32 : 0.24);
+            sky += sunCol * mid * (uDark > 0.5 ? 0.20 : 0.14);
+            sky += float3(1.0, 0.99, 0.95) * core * (uDark > 0.5 ? 0.22 : 0.28);
         } else {
             float2 moonPos = float2(0.82, 0.12) + uTilt * 0.032;
             float mHalo = softBlob(uv, moonPos, aspect, 4.8 * pulse);
