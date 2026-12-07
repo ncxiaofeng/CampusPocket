@@ -9,11 +9,13 @@ import com.ecut.campuspocket.AppContainer
 /**
  * 实况通知进度推进的轻量内部接收器（免权限、免前台服务）。
  *
- * 背景：`NotificationCompat.ProgressStyle` 的百分比是构建通知时写死的一次性快照。
- * 系统只会让 `Chronometer` 自己跳秒，不会替我们推进进度条；退后台后 `WorkManager` 被节流，
- * 于是出现「秒数在跳、进度条冻住」的错位。这里由 [LiveUpdateManager] 用免权限的
- * `AlarmManager.setAndAllowWhileIdle` 每 5 分钟（以及开课 / 下课边界）唤起本接收器，
- * 重建一次通知刷新进度，并在课程结束时准点撤下通知、终止后续预约。
+ * 背景：`NotificationCompat.ProgressStyle` 的进度值是构建通知时写死的静态快照。
+ * 系统只会让 `Chronometer` 自己跳秒，不会替我们推进进度条；退后台后 `CoroutineScope.delay()`
+ * 会被冻结、`WorkManager` 最小周期 15 分钟且同样被节流，于是出现「秒数在跳、进度条冻住」的错位。
+ *
+ * 这里由 [LiveUpdateManager] 用 `AlarmManager` 链式单次闹钟每 60 秒（以及开课 / 下课边界）
+ * 唤起本接收器，按真实墙钟重算进度并以同一 notificationId 覆盖 `notify()`（`setOnlyAlertOnce` 静默），
+ * 在课程结束时准点撤下通知、终止后续预约。
  *
  * 约束：
  * - 本接收器可能唤醒冷进程，所有外部输入都要做空值 / 异常防护；
@@ -35,29 +37,48 @@ class LiveUpdateTickReceiver : BroadcastReceiver() {
 
         // 开关关闭（或冷进程读不到偏好）时立即收尾，不再预约后续跳，避免后台空转
         val prefs = runCatching { AppContainer.preferences }.getOrNull()
-        if (prefs == null || !prefs.courseReminders || !prefs.liveCapsuleEnabled) {
-            LiveUpdateManager.cancelActiveCourseCountdown(appContext)
-            return
-        }
+        val remindersEnabled = prefs?.courseReminders == true
+        val capsuleEnabled = prefs?.liveCapsuleEnabled == true
 
         val uniqueKey = intent.getStringExtra(EXTRA_UNIQUE_KEY).orEmpty()
         val startMillis = intent.getLongExtra(EXTRA_START_MILLIS, 0L)
         val endMillis = intent.getLongExtra(EXTRA_END_MILLIS, 0L)
-
-        // 快照缺失或结构不完整时直接收尾，避免用错误的起止时间去算进度
-        if (uniqueKey.isBlank() || startMillis <= 0L || endMillis <= startMillis) {
-            LiveUpdateManager.cancelActiveCourseCountdown(appContext)
-            return
-        }
-
         val now = System.currentTimeMillis()
-        if (endMillis <= 0L || now >= endMillis) {
-            // 已到下课时间：准点撤下通知，并终止后续预约
+
+        val decision = LiveUpdateManager.resolveTickDecision(
+            nowMillis = now,
+            startMillis = startMillis,
+            endMillis = endMillis,
+            remindersEnabled = remindersEnabled,
+            liveCapsuleEnabled = capsuleEnabled
+        )
+
+        Log.i(
+            TAG,
+            "liveUpdateTick decision=$decision courseName=${intent.getStringExtra(EXTRA_COURSE_NAME)} " +
+                "start=$startMillis end=$endMillis now=$now"
+        )
+
+        when (decision) {
+            // 开关关闭 / 快照非法 / 已下课：一律收尾（撤通知 + 撤闹钟），绝不空转
+            LiveUpdateManager.TickDecision.DISABLED,
+            LiveUpdateManager.TickDecision.INVALID,
+            LiveUpdateManager.TickDecision.COURSE_FINISHED -> {
+                LiveUpdateManager.cancelActiveCourseCountdown(appContext)
+                return
+            }
+
+            LiveUpdateManager.TickDecision.UPCOMING,
+            LiveUpdateManager.TickDecision.IN_PROGRESS -> Unit
+        }
+
+        if (uniqueKey.isBlank()) {
+            // 防御：无 key 无法定位通知，直接收尾而不是发一条无名胶囊
             LiveUpdateManager.cancelActiveCourseCountdown(appContext)
             return
         }
 
-        val isInClass = now >= startMillis
+        val isInClass = decision == LiveUpdateManager.TickDecision.IN_PROGRESS
         val minsLeft = if (isInClass) {
             ((endMillis - now) + 59_999L) / 60_000L
         } else {
@@ -75,7 +96,7 @@ class LiveUpdateTickReceiver : BroadcastReceiver() {
             leadMinutes = intent.getIntExtra(EXTRA_LEAD_MINUTES, DEFAULT_LEAD_MINUTES),
             minutesLeft = minsLeft.toInt().coerceAtLeast(0),
             isInClass = isInClass,
-            // 闹钟回调本身就是低频事件，强制刷新以绕过节流，确保进度条真的前进
+            // 闹钟回调本身就是低频事件（60s），强制刷新以绕过节流，确保进度条真的前进
             forceUpdate = true
         )
 

@@ -121,6 +121,9 @@ import com.ecut.campuspocket.BuildConfig
 import com.ecut.campuspocket.data.remote.update.AppUpdateInfo
 import com.ecut.campuspocket.data.remote.update.UpdateChecker
 import com.ecut.campuspocket.navigation.Routes
+import com.ecut.campuspocket.navigation.TopLevelRoutes
+import com.ecut.campuspocket.navigation.resolveRouteTarget
+import com.ecut.campuspocket.navigation.tabNavPlanFor
 import com.ecut.campuspocket.network.CampusEndpoints
 import com.ecut.campuspocket.network.CampusNetworkState
 import com.ecut.campuspocket.network.CampusNetworkStatus
@@ -150,6 +153,8 @@ import com.ecut.campuspocket.ui.screens.TodayScreen
 import com.ecut.campuspocket.ui.screens.UjingLoginWebViewScreen
 import com.ecut.campuspocket.ui.screens.UjingScreen
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -161,13 +166,13 @@ private data class TabItem(
 )
 
 private val tabs = listOf(
-    TabItem(Routes.TODAY, "首页", Icons.Outlined.Home, Icons.Filled.Home),
+    TabItem(TopLevelRoutes.ROOT, "首页", Icons.Outlined.Home, Icons.Filled.Home),
     TabItem(Routes.SCHEDULE, "课表", Icons.Outlined.DateRange, Icons.Filled.DateRange),
     TabItem(Routes.CAMPUS_CARD, "校园卡", Icons.Outlined.CreditCard, Icons.Filled.CreditCard),
     TabItem(Routes.MORE, "更多", Icons.Outlined.Menu, Icons.Filled.Menu)
 )
 
-private val topLevelRoutes = tabs.map { it.route }.toSet()
+private val topLevelRoutes: Set<String> = TopLevelRoutes.SET
 
 /**
  * 顶部浮层横幅的「净占位高度」。
@@ -209,8 +214,14 @@ private val liquidGlassTabs: List<LiquidGlassTabItem> = tabs.map {
 
 @Composable
 fun CampusPocketRoot(
-    initialRoute: String? = null,
-    onRouteConsumed: () -> Unit = {}
+    /**
+     * 通知 / 外部入口的一次性落点事件流。
+     *
+     * 消费方只订阅、不持有状态：每条事件到达时导航一次，然后由上游（Activity）
+     * 负责擦掉 Intent 里的 Extra。Compose 重组、配置变更、`ON_RESUME` 都不会
+     * 让同一条事件重新发出，因此不可能把已经回到首页的用户再拽去课表页。
+     */
+    openRouteEvents: Flow<String> = emptyFlow()
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -239,6 +250,35 @@ fun CampusPocketRoot(
     // 全应用只此一份，向下通过 staticCompositionLocalOf 下发，滚动期间 0 次重组。
     val weatherCardRegistry = remember { WeatherCardBoundsRegistry() }
 
+    /**
+     * 底栏 Tab 切换（也是所有「跳到某个顶层页」的唯一入口）。
+     *
+     * 必须先 `popUpTo(根路由)` 把栈顶页面全部弹掉，再 `navigate` 目标 Tab：
+     *
+     * - 回「首页」时**不保存也不恢复**任何状态（`tabNavPlanFor` 里 `isRoot = true`）。
+     *   这是本次「点首页没反应」的根因修复：旧实现无条件 `saveState = true` +
+     *   `restoreState = true`，在从通知落进课表页（栈为 `首页 → 课表`）后点首页时，
+     *   `popUpTo(根)` 弹掉课表并把它的状态存了起来，紧接着 `navigate(首页)` 又带着
+     *   `restoreState = true`，Navigation 会把刚存下的课表栈重新灌回来——
+     *   结果是「点了首页，界面又停在课表」，肉眼就是完全没响应。
+     * - 去其它 Tab 时保留 `saveState/restoreState`，滚动位置与二级页面栈不丢。
+     *
+     * 无论冷启动通知、热启动通知还是连续多次通知进入课表页，栈都恒为
+     * `首页 → 课表`（根永远在最底），所以回首页后按一次返回键即直接回桌面。
+     */
+    fun openTab(route: String) {
+        val plan = tabNavPlanFor(route)
+        navController.navigate(route) {
+            if (plan.popUpToRoot) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    saveState = plan.saveState
+                }
+            }
+            launchSingleTop = plan.launchSingleTop
+            restoreState = plan.restoreState
+        }
+    }
+
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         scope.launch { CampusNetworkStatus.refresh() }
     }
@@ -263,13 +303,24 @@ fun CampusPocketRoot(
         }
     }
 
-    // 通知点进来时直接打开学习通。
-    LaunchedEffect(initialRoute) {
-        val route = initialRoute ?: return@LaunchedEffect
-        if (route.isNotBlank()) {
-            navController.navigate(route) { launchSingleTop = true }
+    // 通知点进来时按目标路由落地：一次性事件，消费即止。
+    //
+    // 关键：这里用 `collect` 而不是「读一个 state 值 + LaunchedEffect 重建」。
+    // 订阅流只会在**新事件真正到达**时执行一次导航；重组、配置变更、
+    // 页面从后台回前台都不会重放历史事件，因此不会再出现
+    // 「刚点首页又被拽回课表页」。上游 Activity 已在取出 Extra 后立即擦除，
+    // 双保险确保同一次点击只生效一次。
+    LaunchedEffect(openRouteEvents) {
+        openRouteEvents.collect { rawRoute ->
+            val target = resolveRouteTarget(rawRoute) ?: return@collect
+            if (target.asTopLevelTab) {
+                // 顶层 Tab 落点（课表就是其中之一）必须走底栏同一套语义，
+                // 这样底部导航栏选中态才能同步高亮，返回栈也始终保持「根 + 1 层」。
+                openTab(target.route)
+            } else {
+                navController.navigate(target.route) { launchSingleTop = true }
+            }
         }
-        onRouteConsumed()
     }
 
     fun openExternal(url: String) {
@@ -314,16 +365,6 @@ fun CampusPocketRoot(
             }
             is CampusNetworkState.OnCampus -> autoJumpHandled = true
             else -> Unit
-        }
-    }
-
-    fun openTab(route: String) {
-        navController.navigate(route) {
-            popUpTo(navController.graph.findStartDestination().id) {
-                saveState = true
-            }
-            launchSingleTop = true
-            restoreState = true
         }
     }
 
@@ -417,7 +458,11 @@ fun CampusPocketRoot(
             // 与改造前「横幅占一行、页面顺次下移」的观感一致。
             NavHost(
                 navController = navController,
-                startDestination = Routes.TODAY,
+                // 根路由**永远是首页**，绝不接受通知参数之类的动态改写：
+                // 一旦 startDestination 被改成课表，栈底就不再是首页，
+                // 底栏 `popUpTo(findStartDestination())` 也就弹不回首页，
+                // 直接表现为「点首页完全没反应」。通知落课表只能靠 navigate 切页。
+                startDestination = TopLevelRoutes.ROOT,
                 modifier = Modifier
                     .fillMaxSize()
                     .then(

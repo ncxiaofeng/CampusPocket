@@ -244,9 +244,19 @@ object AppContainer {
         )
     }
 
-    /** 公开天气接口，不需要登录态；复用同一个 OkHttp 连接池。 */
+    /**
+     * 公开天气接口，不需要登录态；复用同一个 OkHttp 连接池。
+     *
+     * 三层免 Key 兜底（nmc.cn → MET Norway → Open-Meteo）+ 缓存先行，
+     * 需要 Context 才能把缓存落盘（首屏冷启动秒开）并使用 Geocoder 反查站号；
+     * versionName 用于 MET Norway 要求的可识别 User-Agent。
+     */
     val weatherClient: WeatherClient by lazy {
-        WeatherClient(baseHttpClient)
+        WeatherClient(
+            client = baseHttpClient,
+            context = requireContext(),
+            versionName = BuildConfig.VERSION_NAME
+        )
     }
 
     /** 原生 LocationManager 定位，用于让天气使用设备实际位置。 */

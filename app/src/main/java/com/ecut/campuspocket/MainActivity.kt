@@ -5,37 +5,126 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
+import com.ecut.campuspocket.navigation.sanitizeIncomingRoute
+import com.ecut.campuspocket.navigation.shouldConsumeRouteOnCreate
 import com.ecut.campuspocket.ui.CampusPocketRoot
 import com.ecut.campuspocket.ui.theme.CampusPocketTheme
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.receiveAsFlow
 
+/**
+ * App 唯一的宿主 Activity。
+ *
+ * 通知（实况胶囊 / 学习通提醒 / 悬浮挂课）点击后通过 `EXTRA_OPEN_ROUTE` 指定落点。
+ * 这条信息必须被当成**一次性事件**消费，不能当成「状态」反复读取。
+ *
+ * 旧实现的两个问题：
+ * 1. Manifest 用的是 `singleTop`：通知 Intent 带 `FLAG_ACTIVITY_NEW_TASK`，
+ *    MainActivity 不在任务栈顶时会被**再建一个实例**，两个 Compose host /
+ *    两个 NavHost 同时存在 → 「Activity / 路由页面叠加」；
+ * 2. 旧实现把 Extra 读进 `mutableStateOf(pendingRoute)`，而 Compose 的
+ *    `LaunchedEffect(initialRoute)` 会在**每次重组 / 配置变更重建**时重新读到
+ *    仍然躺在 `intent` 里的 Extra，把已经切回首页的用户又拽回课表页，
+ *    肉眼表现为「点首页没反应」或「首页一闪又回课表」。
+ *
+ * 现在三重防护：
+ * 1. Manifest 改 `singleTask`，重复点击通知一律走 [onNewIntent]，不再叠加 Activity；
+ * 2. 取出路由后**立即** `intent.removeExtra(...)`，同一实例内不可能读第二次；
+ * 3. [shouldConsumeRouteOnCreate] 拦住「Activity 重建时 Intent 被系统重新投递」
+ *    这个 `removeExtra` 覆盖不到的情形（否则转个屏幕就会被拉回课表页），
+ *    并把已消费目标存进 `savedInstanceState` 以便重建后比对。
+ *
+ * 事件通过容量为 1 的 [openRouteChannel]（`CONFLATED`）投递：Compose 首帧才订阅
+ * 也不会漏事件，连续多次通知只保留最新目标，不排队击穿返回栈。
+ */
 class MainActivity : ComponentActivity() {
 
-    private var pendingRoute by mutableStateOf<String?>(null)
+    /**
+     * 一次性「打开某个路由」事件流。
+     *
+     * `CONFLATED`：只保留最新一次目标。连续 3 次点击通知落地时，
+     * 若 UI 还没来得及消费，中间两次会被覆盖——这正是我们要的
+     * 「不堆叠返回栈」语义，而不是排三次导航。
+     */
+    private val openRouteChannel = Channel<String>(Channel.CONFLATED)
+
+    /**
+     * 把 Channel 暴露成 Flow **只做一次**。
+     *
+     * `receiveAsFlow()` 每次调用都会新建一个 Flow 包装对象；若直接写在 `setContent`
+     * 的 lambda 里，Compose 每次重组都会产生新实例，`LaunchedEffect(openRouteEvents)`
+     * 便因为 key 变化而反复取消/重建收集器，其间到达的事件就可能被吞掉。
+     */
+    private val openRouteEvents = openRouteChannel.receiveAsFlow()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        pendingRoute = intent?.getStringExtra(EXTRA_OPEN_ROUTE)
+
+        val incoming = sanitizeIncomingRoute(intent?.getStringExtra(EXTRA_OPEN_ROUTE))
+        // 重建场景下先把上一位「已消费目标」接回来，供下面的去重判定使用。
+        lastConsumedRoute = savedInstanceState?.getString(STATE_LAST_CONSUMED_ROUTE)
+
+        if (shouldConsumeRouteOnCreate(
+                hasSavedInstanceState = savedInstanceState != null,
+                lastConsumedRoute = lastConsumedRoute,
+                incomingRoute = incoming
+            )
+        ) {
+            consumeRouteFrom(intent)
+        } else {
+            // 不消费也必须擦掉：Intent 在后续任何一次误读里都不该再带着旧路由。
+            intent?.removeExtra(EXTRA_OPEN_ROUTE)
+        }
+
         setContent {
             CampusPocketTheme {
-                CampusPocketRoot(
-                    initialRoute = pendingRoute,
-                    onRouteConsumed = { pendingRoute = null }
-                )
+                CampusPocketRoot(openRouteEvents = openRouteEvents)
             }
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        // 必须回写：否则后续 getIntent() 仍返回旧的 Intent，Extra 清理也就失去了意义。
         setIntent(intent)
-        pendingRoute = intent.getStringExtra(EXTRA_OPEN_ROUTE)
+        // Activity 已存活，这是一次真正的「新点击」，无条件消费。
+        consumeRouteFrom(intent)
+    }
+
+    /**
+     * 重建后恢复「上次消费过的目标」，让 [shouldConsumeRouteOnCreate] 在
+     * 下一次 `onCreate` 能判断出 Intent 里的是不是同一个历史事件。
+     */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        lastConsumedRoute?.let { outState.putString(STATE_LAST_CONSUMED_ROUTE, it) }
+    }
+
+    /** 最近一次已生效的落点路由（仅用于重建后去重，不参与任何 UI 决策）。 */
+    private var lastConsumedRoute: String? = null
+
+    /**
+     * 从 [source] 里取出一次落点路由并立刻擦除 Extra。
+     *
+     * 擦除是第一道防线：`removeExtra` 之后，同一个 Intent 对象在
+     * `onResume`、后续 `LaunchedEffect`、以及任何重复读取处都拿不到旧路由。
+     */
+    private fun consumeRouteFrom(source: Intent?) {
+        val target = source ?: return
+        val route = sanitizeIncomingRoute(target.getStringExtra(EXTRA_OPEN_ROUTE))
+        target.removeExtra(EXTRA_OPEN_ROUTE)
+        if (route != null) {
+            lastConsumedRoute = route
+            // CONFLATED + trySend：永不阻塞主线程，也永远不会让点击事件丢失。
+            openRouteChannel.trySend(route)
+        }
     }
 
     companion object {
         const val EXTRA_OPEN_ROUTE = "open_route"
+
+        /** 保存「上次消费过的落点」，用于重建后识别系统重投递的历史 Intent。 */
+        private const val STATE_LAST_CONSUMED_ROUTE = "state_last_consumed_route"
     }
 }

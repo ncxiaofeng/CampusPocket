@@ -11,6 +11,11 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Android 16+ Live Updates (Promoted Ongoing) 实况通知声明（兼容 OPPO 流体云 / 荣耀灵动胶囊标准路径） -->
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <!--
+        课程实况进度条每 60 秒重推一次所需的精确闹钟能力（Android 12+）。
+        未获授权时 LiveUpdateManager 会自动降级为免权限的 setAndAllowWhileIdle，功能不受影响。
+    -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <!-- 仅用于扫描慧生活798设备二维码；图片只在本地识别，不上传 -->
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- 智慧树贴边悬浮挂课：悬浮窗 + specialUse 前台服务常驻播放 -->
@@ -42,10 +47,20 @@
         android:theme="@style/Theme.CampusPocket"
         android:usesCleartextTraffic="true">
 
+        <!--
+            通知（含实况通知）点击回到本 App 时的落点约定：
+
+            必须 `singleTask` 而不是 `singleTop`。`singleTop` 只在 MainActivity 恰好位于任务栈顶时
+            才复用实例，通知 Intent 又带 `FLAG_ACTIVITY_NEW_TASK`，一旦它不在栈顶（例如被其他
+            Activity / 快捷入口压在下面），系统会再创建一个 MainActivity 实例压进同一个任务栈：
+            两个 Compose host、两个 NavHost、两份「待落页面」状态同时存在，就是「Activity / 路由
+            页面叠加」。`singleTask` 保证全进程只有这一个任务栈与唯一实例，重复点击通知一律走
+            `onNewIntent`，不会叠加新的 Activity。
+        -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTop"
+            android:launchMode="singleTask"
             android:theme="@style/Theme.CampusPocket">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

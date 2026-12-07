@@ -17,6 +17,14 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "0.7.7",
+          "date": "2026-12-07",
+          "localizedDescription": "双端版本号对齐 v0.7.7 (24)；Android 端修复实况通知点击落课表后无法切回首页与页面叠加、修复课程实况进度条 60 秒按分钟推进，并重构天气数据层为三层免 Key 兜底 + 缓存先行 + 误报纠偏架构。",
+          "downloadURL": "https://github.com/ncxiaofeng/CampusPocket/releases/download/ios-v0.7.7/CampusPocket-iOS-0.7.7-unsigned.ipa",
+          "size": 0,
+          "minOSVersion": "15.0"
+        },
+        {
           "version": "0.7.6",
           "date": "2026-12-05",
           "localizedDescription": "3D 物理折射分离式双玻璃岛底栏（斯涅尔定律 RGB 色散 + 菲涅耳 + 陀螺仪高光）、实景透明通道云层与「天气 × 卡片」物理交互、灵动岛全生命周期闭环与智慧树 WebView 加固、120Hz 性能止血与包体瘦身。",
