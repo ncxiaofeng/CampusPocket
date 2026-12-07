@@ -1,0 +1,253 @@
+name: Sync Release to COS & Pages
+
+on:
+  release:
+    types: [published]
+  workflow_run:
+    workflows: ["Release", "Build iOS Unsigned IPA"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '可选：指定 Release Tag（如 v0.7.6 或 ios-v0.7.6；留空则同步最新 Release）'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  sync-to-cos-and-pages:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source repo
+        uses: actions/checkout@v4
+
+      - name: Resolve target release tag
+        id: target
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "${{ github.event_name }}" = "release" ]; then
+            TAG="${{ github.event.release.tag_name }}"
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ github.event.inputs.tag }}" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          elif [ "${{ github.event_name }}" = "workflow_run" ]; then
+            CANDIDATE="${{ github.event.workflow_run.head_branch }}"
+            if gh release view "$CANDIDATE" >/dev/null 2>&1; then
+              TAG="$CANDIDATE"
+            else
+              TAG=$(gh release list --limit 1 --json tagName --jq '.[0].tagName')
+            fi
+          else
+            TAG=$(gh release list --limit 1 --json tagName --jq '.[0].tagName')
+          fi
+
+          if [ -z "$TAG" ]; then
+            echo "No release tag found."
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Target release tag: ${TAG}"
+
+      - name: Download APK / IPA assets from GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p release_downloads
+          gh release view "${{ steps.target.outputs.tag }}" \
+            --json tagName,name,body,publishedAt,url,assets > release_meta.json
+
+          gh release download "${{ steps.target.outputs.tag }}" \
+            --pattern "*.apk" \
+            --pattern "*.ipa" \
+            --dir release_downloads || true
+
+          ls -la release_downloads
+          if [ -z "$(ls -A release_downloads)" ]; then
+            echo "Release ${{ steps.target.outputs.tag }} has no .apk or .ipa assets, nothing to sync."
+            exit 0
+          fi
+
+      - name: Checkout EdgeOne Pages repo (dl-ncxiaofeng)
+        uses: actions/checkout@v4
+        with:
+          repository: ncxiaofeng/dl-ncxiaofeng
+          ref: main
+          token: ${{ secrets.PAGES_PUSH_TOKEN }}
+          path: pages-repo
+
+      - name: Setup Python & COS SDK
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install cos-python-sdk-v5
+        run: pip install -q cos-python-sdk-v5
+
+      - name: Upload assets to Tencent COS and update manifests
+        env:
+          COS_SECRET_ID: ${{ secrets.COS_SECRET_ID }}
+          COS_SECRET_KEY: ${{ secrets.COS_SECRET_KEY }}
+          COS_BUCKET: ${{ secrets.COS_BUCKET }}
+          COS_REGION: ${{ secrets.COS_REGION }}
+          TARGET_TAG: ${{ steps.target.outputs.tag }}
+        run: |
+          python3 - <<'PY'
+          import datetime
+          import hashlib
+          import json
+          import os
+          import re
+          from pathlib import Path
+          from qcloud_cos import CosConfig, CosS3Client
+
+          download_dir = Path("release_downloads")
+          files = sorted(p for p in download_dir.iterdir() if p.is_file() and p.suffix.lower() in (".apk", ".ipa"))
+          if not files:
+              print("No .apk/.ipa files downloaded; skipping upload and manifest update.")
+              raise SystemExit(0)
+
+          bucket = os.environ["COS_BUCKET"].strip()
+          region = os.environ["COS_REGION"].strip()
+          secret_id = os.environ["COS_SECRET_ID"].strip()
+          secret_key = os.environ["COS_SECRET_KEY"].strip()
+
+          config = CosConfig(Region=region, SecretId=secret_id, SecretKey=secret_key, Scheme="https")
+          client = CosS3Client(config)
+          cos_base = f"https://{bucket}.cos.{region}.myqcloud.com/releases"
+
+          meta = json.loads(Path("release_meta.json").read_text(encoding="utf-8"))
+          tag = meta["tagName"]
+          version_clean = re.sub(r"^(ios-)?v", "", tag)
+          published_at = meta.get("publishedAt") or datetime.datetime.now(datetime.timezone.utc).isoformat()
+          release_date = published_at[:10]
+          now_cst = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).isoformat(timespec="seconds")
+          release_body = (meta.get("body") or "").strip()
+          asset_url_map = {a["name"]: a["url"] for a in meta.get("assets", [])}
+
+          def sha256_file(path: Path) -> str:
+              h = hashlib.sha256()
+              with path.open("rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          def read_gradle_version_code() -> int | None:
+              gradle = Path("app/build.gradle.kts")
+              if not gradle.exists():
+                  gradle = Path("app/build.gradle")
+              if not gradle.exists():
+                  return None
+              m = re.search(r"versionCode\s*=?\s*(\d+)", gradle.read_text(encoding="utf-8"))
+              return int(m.group(1)) if m else None
+
+          def extract_highlights(body: str) -> list[str]:
+              lines = []
+              for raw in body.splitlines():
+                  s = raw.strip()
+                  if not s or s.startswith("#"):
+                      continue
+                  s = re.sub(r"^[-*•\d.]+\s*", "", s).strip()
+                  if s:
+                      lines.append(s)
+              return lines[:8]
+
+          version_path = Path("pages-repo/version.json")
+          source_path = Path("pages-repo/source.json")
+          version_data = json.loads(version_path.read_text(encoding="utf-8"))
+          source_data = json.loads(source_path.read_text(encoding="utf-8"))
+
+          for path in files:
+              name = path.name
+              size_bytes = path.stat().st_size
+              cos_key = f"releases/{name}"
+              cos_url = f"{cos_base}/{name}"
+              content_type = (
+                  "application/vnd.android.package-archive"
+                  if path.suffix.lower() == ".apk"
+                  else "application/octet-stream"
+              )
+
+              print(f"Uploading {name} ({size_bytes} bytes) -> cos://{bucket}/{cos_key}")
+              client.upload_file(
+                  Bucket=bucket,
+                  LocalFilePath=str(path),
+                  Key=cos_key,
+                  ContentType=content_type,
+                  ContentDisposition=f'attachment; filename="{name}"',
+              )
+              print(f"Uploaded OK: {cos_url}")
+
+              github_url = asset_url_map.get(
+                  name,
+                  f"https://github.com/ncxiaofeng/CampusPocket/releases/download/{tag}/{name}",
+              )
+
+              if path.suffix.lower() == ".apk":
+                  apk_sha = sha256_file(path)
+                  gradle_vc = read_gradle_version_code()
+                  old_vc = int(version_data.get("versionCode") or 0)
+                  version_code = gradle_vc if (gradle_vc and gradle_vc >= old_vc) else (old_vc + 1)
+
+                  version_data["versionName"] = version_clean
+                  version_data["versionCode"] = version_code
+                  version_data["releaseDate"] = release_date
+                  version_data["updatedAt"] = now_cst
+                  if release_body:
+                      version_data["changelog"] = release_body
+                      hl = extract_highlights(release_body)
+                      if hl:
+                          version_data["highlights"] = hl
+                  version_data["apkName"] = name
+                  version_data["apkUrl"] = cos_url
+                  version_data["fallbackUrl"] = github_url
+                  version_data["sizeBytes"] = size_bytes
+                  version_data["sha256"] = apk_sha
+
+              elif path.suffix.lower() == ".ipa":
+                  ios = version_data.setdefault("ios", {})
+                  ios["versionName"] = version_clean
+                  ios["ipaName"] = name
+                  ios["ipaUrl"] = cos_url
+                  ios["fallbackIpaUrl"] = github_url
+                  ios["sizeBytes"] = size_bytes
+                  version_data["updatedAt"] = now_cst
+
+                  # 更新 source.json 中的版本列表（如已有同版本则原地更新，否则插到最前）
+                  apps = source_data.get("apps", [])
+                  if apps:
+                      versions = apps[0].setdefault("versions", [])
+                      desc = release_body or f"冻小梨 iOS 自签版 {version_clean}"
+                      new_entry = {
+                          "version": version_clean,
+                          "date": release_date,
+                          "localizedDescription": desc,
+                          "downloadURL": cos_url,
+                          "size": size_bytes,
+                          "minOSVersion": ios.get("minOSVersion", "15.0"),
+                      }
+                      existing_idx = next((i for i, v in enumerate(versions) if v.get("version") == version_clean), None)
+                      if existing_idx is not None:
+                          versions[existing_idx] = new_entry
+                      else:
+                          versions.insert(0, new_entry)
+
+          version_path.write_text(json.dumps(version_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+          source_path.write_text(json.dumps(source_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+          print("Updated version.json and source.json successfully.")
+          PY
+
+      - name: Commit and push updated manifests to dl-ncxiaofeng
+        working-directory: pages-repo
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add version.json source.json
+          if git diff --cached --quiet; then
+            echo "No manifest changes to commit."
+            exit 0
+          fi
+          git commit -m "chore(release): sync ${{ steps.target.outputs.tag }} to COS"
+          git push origin main
