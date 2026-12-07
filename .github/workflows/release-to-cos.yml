@@ -160,9 +160,14 @@ jobs:
               lines = []
               for raw in body.splitlines():
                   s = raw.strip()
-                  if not s or s.startswith("#"):
+                  if not s or s.startswith("#") or re.fullmatch(r"[-*_]{3,}", s):
                       continue
                   s = re.sub(r"^[-*•\d.]+\s*", "", s).strip()
+                  # 清洗 Markdown 粗体、行内代码、链接语法，避免纯文本页面露出原始 ** / ` 符号
+                  s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
+                  s = re.sub(r"\*\*([^*]+)\*\*", r"\1", s)
+                  s = re.sub(r"`([^`]+)`", r"\1", s)
+                  s = s.strip()
                   if s:
                       lines.append(s)
               return lines[:8]
