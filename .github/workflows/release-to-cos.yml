@@ -126,8 +126,10 @@ jobs:
               Timeout=120,
           )
           client = CosS3Client(config)
-          # 对外下载链接仍走普通地域默认域名，仅上传阶段走全球加速域名
-          cos_base = f"https://{bucket}.cos.{region}.myqcloud.com/releases"
+          # 对外下载走自定义 Worker 代理域名（files.ncxiaofeng.top），
+          # 规避腾讯云 COS 默认域名禁止公网直接分发 .apk / .ipa 的限制；
+          # COS 侧对象以 .bin 后缀存储，由 Worker 还原为干净的 .apk / .ipa 链接与响应头。
+          public_base = (os.environ.get("COS_PUBLIC_BASE") or "https://files.ncxiaofeng.top/releases").rstrip("/")
 
           meta = json.loads(Path("release_meta.json").read_text(encoding="utf-8"))
           tag = meta["tagName"]
@@ -173,13 +175,9 @@ jobs:
           for path in files:
               name = path.name
               size_bytes = path.stat().st_size
-              cos_key = f"releases/{name}"
-              cos_url = f"{cos_base}/{name}"
-              content_type = (
-                  "application/vnd.android.package-archive"
-                  if path.suffix.lower() == ".apk"
-                  else "application/octet-stream"
-              )
+              cos_key = f"releases/{name}.bin"
+              cos_url = f"{public_base}/{name}"
+              content_type = "application/octet-stream"
 
               print(f"Uploading {name} ({size_bytes} bytes) via {accel_domain} -> cos://{bucket}/{cos_key}", flush=True)
               last_err = None

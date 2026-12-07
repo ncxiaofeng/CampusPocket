@@ -1,0 +1,11 @@
+name = "campuspocket-files"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = false
+
+routes = [
+  { pattern = "files.ncxiaofeng.top", custom_domain = true }
+]
+
+[vars]
+COS_ORIGIN = "https://release-1497478895.cos.ap-shanghai.myqcloud.com"
