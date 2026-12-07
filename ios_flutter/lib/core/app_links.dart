@@ -1,5 +1,7 @@
 /// 项目对外地址。
 class AppLinks {
+  static const String officialSite = 'https://ecut.app.ncxiaofeng.top';
+  static const String fastDownload = 'https://dl.ncxiaofeng.top';
   static const String githubRepo = 'https://github.com/ncxiaofeng/CampusPocket';
   static const String githubReleases =
       'https://github.com/ncxiaofeng/CampusPocket/releases';
@@ -11,5 +13,5 @@ class AppLinks {
   static const String lanzouFolderPwd = 'c3bc';
   static const String qqGroupNumber = '163103375';
   static const String iosSideloadGuide =
-      'https://github.com/ncxiaofeng/CampusPocket/blob/main/docs/IOS_SIDELOAD.md';
+      'https://ecut.app.ncxiaofeng.top/ios-guide';
 }

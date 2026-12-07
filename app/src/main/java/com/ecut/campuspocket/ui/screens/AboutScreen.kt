@@ -306,7 +306,7 @@ private fun UpdateCard(
                         color = MaterialTheme.colorScheme.error
                     )
                     Text(
-                        text = "可直接用下方蓝奏云链接下载最新版。",
+                        text = "可直接用下方国内高速下载或蓝奏云链接获取最新版。",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -371,6 +371,20 @@ private fun LinksCard(
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
+                ThinDivider(Modifier.padding(start = 16.dp))
+                LinkRow(
+                    title = "冻小梨官方发布页",
+                    url = AppLinks.OFFICIAL_SITE,
+                    subtitle = "双端最新动态、校验信息与 iOS 自签教程",
+                    onOpenUrl = onOpenUrl
+                )
+                ThinDivider(Modifier.padding(start = 16.dp))
+                LinkRow(
+                    title = "国内高速下载（推荐）",
+                    url = AppLinks.FAST_DOWNLOAD,
+                    subtitle = "腾讯云 COS 国内直链 · 自动同步最新 APK / IPA",
+                    onOpenUrl = onOpenUrl
+                )
                 ThinDivider(Modifier.padding(start = 16.dp))
                 LinkRow(
                     title = "GitHub 项目主页",

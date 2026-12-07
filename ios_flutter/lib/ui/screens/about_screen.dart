@@ -71,7 +71,7 @@ class _AboutScreenState extends State<AboutScreen> {
       }
     } catch (e) {
       if (!mounted) return;
-      setState(() => _updateMessage = '检查更新失败，可直接使用蓝奏云或 GitHub 页面查看。');
+      setState(() => _updateMessage = '检查更新失败，可直接使用国内高速下载或官网页面查看。');
     } finally {
       if (mounted) setState(() => _checking = false);
     }
@@ -145,13 +145,45 @@ class _AboutScreenState extends State<AboutScreen> {
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: const IconBadge(
+                      icon: Icons.public_rounded,
+                      color: Color(0xFF10B981),
+                      size: 38,
+                    ),
+                    title: const Text('冻小梨官方发布页'),
+                    subtitle: const Text('ecut.app.ncxiaofeng.top'),
+                    trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+                    onTap: () => launchUrl(
+                      Uri.parse(AppLinks.officialSite),
+                      mode: LaunchMode.externalApplication,
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const IconBadge(
+                      icon: Icons.rocket_launch_outlined,
+                      color: Color(0xFF0EA5E9),
+                      size: 38,
+                    ),
+                    title: const Text('国内高速下载（推荐）'),
+                    subtitle: const Text('dl.ncxiaofeng.top · 腾讯云 COS 直链'),
+                    trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+                    onTap: () => launchUrl(
+                      Uri.parse(AppLinks.fastDownload),
+                      mode: LaunchMode.externalApplication,
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const IconBadge(
                       icon: Icons.menu_book_outlined,
                       color: Color(0xFF3B82F6),
                       size: 38,
                     ),
                     title: const Text('iOS 自签与 7 天续签指南'),
                     subtitle: const Text(
-                      'SideStore / Sideloadly / AltStore 安装说明',
+                      '站内免翻墙 · SideStore / Sideloadly / AltStore',
                     ),
                     trailing: const Icon(Icons.open_in_new_rounded, size: 18),
                     onTap: () => launchUrl(

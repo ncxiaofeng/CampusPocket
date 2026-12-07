@@ -5,6 +5,8 @@ package com.ecut.campuspocket.data
  */
 object AppLinks {
 
+    const val OFFICIAL_SITE = "https://ecut.app.ncxiaofeng.top"
+    const val FAST_DOWNLOAD = "https://dl.ncxiaofeng.top"
     const val GITHUB_REPO = "https://github.com/ncxiaofeng/CampusPocket"
     const val GITHUB_RELEASES = "https://github.com/ncxiaofeng/CampusPocket/releases"
     const val GITHUB_LATEST_RELEASE_API =
