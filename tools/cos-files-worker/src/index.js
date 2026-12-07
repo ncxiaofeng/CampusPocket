@@ -1,30 +1,44 @@
 /**
- * 冻小梨（CampusPocket）COS 下载代理 Worker（files.ncxiaofeng.top）
+ * 冻小梨（CampusPocket）高速下载代理 Worker（files.ncxiaofeng.top）
  *
  * 作用：
- * 1. 绕过腾讯云 COS 默认域名禁止公网直接分发 .apk / .ipa 的限制（COS 侧存为 .bin，
- *    Worker 对外还原为干净的 .apk / .ipa URL 与标准 Content-Type / Content-Disposition）；
- * 2. 启用 Cloudflare 边缘缓存（24h），大幅节省 COS 回源流量；
- * 3. 白名单校验仅放行 /releases/*.apk|ipa|zip，防止被当作开放代理滥用。
+ * 1. 对外提供干净稳定的直链：
+ *    - /releases/CampusPocket-<ver>.apk
+ *    - /releases/CampusPocket-iOS-<ver>-unsigned.ipa
+ * 2. 按文件名白名单自动映射并流式回源 GitHub Releases，彻底规避腾讯云 COS
+ *    默认域名对 APK/IPA 内容的 403 DownloadForbidden 限制；
+ * 3. 开启 Cloudflare 24 小时边缘缓存（支持 Range 断点续传），国内免翻墙高速直下且零流量费。
  */
 
-const ALLOWED_PATH_RE = /^\/releases\/([A-Za-z0-9._-]+\.(apk|ipa|zip))$/;
+const APK_RE = /^\/releases\/(CampusPocket-(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.]+)?)\.apk)$/;
+const IPA_RE = /^\/releases\/(CampusPocket-iOS-(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.]+)?)-unsigned\.ipa)$/;
 
-function contentTypeFor(ext) {
-  switch (ext) {
-    case "apk":
-      return "application/vnd.android.package-archive";
-    case "ipa":
-      return "application/octet-stream";
-    case "zip":
-      return "application/zip";
-    default:
-      return "application/octet-stream";
+function resolveGithubAsset(pathname) {
+  let m = pathname.match(APK_RE);
+  if (m) {
+    const filename = m[1];
+    const ver = m[2];
+    return {
+      filename,
+      contentType: "application/vnd.android.package-archive",
+      url: `https://github.com/ncxiaofeng/CampusPocket/releases/download/v${ver}/${encodeURIComponent(filename)}`,
+    };
   }
+  m = pathname.match(IPA_RE);
+  if (m) {
+    const filename = m[1];
+    const ver = m[2];
+    return {
+      filename,
+      contentType: "application/octet-stream",
+      url: `https://github.com/ncxiaofeng/CampusPocket/releases/download/ios-v${ver}/${encodeURIComponent(filename)}`,
+    };
+  }
+  return null;
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request) {
     if (request.method !== "GET" && request.method !== "HEAD") {
       return new Response("Method Not Allowed", { status: 405 });
     }
@@ -34,27 +48,23 @@ export default {
       return Response.redirect("https://dl.ncxiaofeng.top", 302);
     }
 
-    const match = url.pathname.match(ALLOWED_PATH_RE);
-    if (!match) {
+    const asset = resolveGithubAsset(url.pathname);
+    if (!asset) {
       return new Response("Not Found", { status: 404 });
     }
 
-    const filename = match[1];
-    const ext = match[2].toLowerCase();
-    const cosKey = ext === "apk" || ext === "ipa" ? `${filename}.bin` : filename;
-    const upstreamUrl = `${env.COS_ORIGIN}/releases/${encodeURIComponent(cosKey)}`;
-
-    const upstreamHeaders = new Headers();
+    const upstreamHeaders = new Headers({
+      "User-Agent": "CampusPocket-Files-Worker/1.0",
+    });
     const range = request.headers.get("Range");
     if (range) upstreamHeaders.set("Range", range);
     const ifNoneMatch = request.headers.get("If-None-Match");
     if (ifNoneMatch) upstreamHeaders.set("If-None-Match", ifNoneMatch);
-    const ifModifiedSince = request.headers.get("If-Modified-Since");
-    if (ifModifiedSince) upstreamHeaders.set("If-Modified-Since", ifModifiedSince);
 
-    const upstreamResp = await fetch(upstreamUrl, {
+    const upstreamResp = await fetch(asset.url, {
       method: request.method,
       headers: upstreamHeaders,
+      redirect: "follow",
       cf: {
         cacheEverything: true,
         cacheTtlByStatus: {
@@ -66,12 +76,14 @@ export default {
     });
 
     if (!upstreamResp.ok && upstreamResp.status !== 206 && upstreamResp.status !== 304) {
-      return new Response("Upstream Not Found", { status: upstreamResp.status });
+      return new Response(`Upstream Error (${upstreamResp.status})`, {
+        status: upstreamResp.status,
+      });
     }
 
     const headers = new Headers();
-    headers.set("Content-Type", contentTypeFor(ext));
-    headers.set("Content-Disposition", `attachment; filename="${filename}"`);
+    headers.set("Content-Type", asset.contentType);
+    headers.set("Content-Disposition", `attachment; filename="${asset.filename}"`);
     headers.set("Cache-Control", "public, max-age=86400, s-maxage=86400");
     headers.set("X-Content-Type-Options", "nosniff");
 
