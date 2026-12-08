@@ -1,4 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">冻小梨</string>
+
+    <!-- ===================== 桌面小组件描述（Android 12+ 小组件选择器展示） ===================== -->
+    <string name="widget_today_schedule_label">今日课表</string>
+    <string name="widget_today_schedule_description">一眼看清当前或下一节课的时间、教室与今日剩余节数；当天有考试时显示绯红角标。</string>
+    <string name="widget_dorm_status_label">宿舍看板</string>
+    <string name="widget_dorm_status_description">宿舍电费余额、预计可用天数与常用洗衣房空闲台数，数据本地缓存秒开。</string>
+
+    <!-- ===================== 布局占位文案（Provider 会覆盖） ===================== -->
+    <string name="widget_today_headline_placeholder">今日课表</string>
+    <string name="widget_today_title_placeholder">正在读取课表…</string>
+    <string name="widget_placeholder_balance">--</string>
+    <string name="widget_laundry_not_synced">洗衣房未同步</string>
+
+    <!-- ===================== 宿舍看板区域标签 ===================== -->
+    <string name="widget_dorm_electricity_label">电费余额</string>
+    <string name="widget_dorm_laundry_label">常用洗衣房</string>
+
+    <!-- ===================== 课表 / 考试导出日历（.ics） ===================== -->
+    <string name="ics_export_entry">导出日历 (.ics)</string>
+    <string name="ics_export_title">导出课表与考试到系统日历</string>
+    <string name="ics_export_description">把本学期剩余课程与考试写入 .ics 文件，可一键导入系统日历或其他日历应用，自动应用放假停课与调休补课规则。</string>
+    <string name="ics_export_action">导出并分享</string>
+    <string name="ics_export_empty">暂无可导出的课程或考试</string>
+    <string name="ics_export_no_app">没有找到可以导入日历的应用</string>
+    <string name="ics_export_share_title">导入课表到日历</string>
+    <string name="ics_export_failed">导出失败：%1$s</string>
+    <string name="ics_export_success">已生成日历文件（%1$d 项：%2$d 节课 / %3$d 场考试）</string>
+
+    <!-- ===================== 闪动校园只读无障碍同步 ===================== -->
+    <string name="shandong_run_accessibility_label">冻小梨 · 闪动校园只读同步</string>
+    <string name="shandong_run_accessibility_description">仅在您打开「闪动校园」跑步页面时只读抄录屏幕已显示的次数与里程，用于更新冻小梨校园跑进度卡。不监听其他应用、不执行自动点击、不做虚拟定位，也不上传任何数据。</string>
 </resources>

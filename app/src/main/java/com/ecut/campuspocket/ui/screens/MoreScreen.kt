@@ -159,14 +159,20 @@ fun MoreScreen(
             MoreItem("卡", TealPrimary, "校园卡", "余额与消费流水", null) { onNavigate(Routes.CAMPUS_CARD) },
             MoreItem("洗", CourseBlue, "U净洗衣", "查询洗衣机空闲状态", null) { onNavigate(Routes.LAUNDRY) },
             MoreItem("水", CourseTeal, "慧生活798", "余额 / 设备 / 一键启动", null) { onNavigate(Routes.WATER) },
-            MoreItem("跑", CourseRose, "阳光跑记录", "闪动校园跑步数据（只读）", null) { onNavigate(Routes.RUN) }
+            MoreItem(
+                "跑",
+                CourseRose,
+                "校园跑进度",
+                "本地打卡与目标跟踪 · 闪动校园只读同步（预留）",
+                null
+            ) { onNavigate(Routes.RUN) }
         ),
         "其他" to listOf(
             MoreItem(
                 "醒",
                 TealPrimary,
                 "通知与实况胶囊",
-                "课程提醒 · 设备空闲 · 电费预警 · 流体云/超级岛适配",
+                "课程提醒 · 出分提醒 · 设备空闲 · 电费预警 · 流体云/超级岛适配",
                 "设置"
             ) { showAlertSettings = true },
             MoreItem(
@@ -376,6 +382,8 @@ private fun AlertPreferencesSheet(onDismiss: () -> Unit) {
     var elecLowOn by remember { mutableStateOf(prefs.electricityLowAlertEnabled) }
     var elecThreshold by remember { mutableFloatStateOf(prefs.electricityLowThresholdYuan) }
     var capsuleOn by remember { mutableStateOf(prefs.liveCapsuleEnabled) }
+    var gradeOn by remember { mutableStateOf(prefs.gradeReminders) }
+    var campusRunCardOn by remember { mutableStateOf(prefs.campusRunCardEnabled) }
 
     val notifPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -482,6 +490,44 @@ private fun AlertPreferencesSheet(onDismiss: () -> Unit) {
                     if (!it) {
                         LiveUpdateManager.cancelActiveCourseCountdown(context.applicationContext)
                     }
+                }
+            )
+
+            // 5. 教务新成绩出分提醒
+            AlertSwitchRow(
+                title = "新成绩出分提醒",
+                subtitle = "后台每 2 小时静默检查一次教务，有新科目出分时通知",
+                checked = gradeOn,
+                onCheckedChange = {
+                    gradeOn = it
+                    prefs.gradeReminders = it
+                    if (it) {
+                        // 重新开启时清掉基线标记：否则用户在别的设备上已出分的科目
+                        // 会一直被当成「非新增」而永远不提醒。
+                        // 但已登记的去重集合保留，避免重复弹同一门课。
+                        prefs.gradeAlertsSeeded = false
+                    }
+                    CampusAlertWorker.ensureScheduled(context)
+                }
+            )
+
+            // 6. 首页「校园跑进度卡」显示开关
+            // 关掉后首页那一整块 LazyColumn item 都不进组合，因此不占任何空间。
+            Spacer(Modifier.height(4.dp))
+            ThinDivider()
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "首页显示",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+            AlertSwitchRow(
+                title = "首页显示校园跑进度卡",
+                subtitle = "已完成次数 / 里程进度 / 距截止天数，与「每周至少需跑几次」；关闭后首页不留空位",
+                checked = campusRunCardOn,
+                onCheckedChange = {
+                    campusRunCardOn = it
+                    prefs.campusRunCardEnabled = it
                 }
             )
 

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    考试角标的绯红胶囊背景。
+
+    颜色与 App 内考试高亮（`ScheduleScreen.ExamHighlightColor = 0xFFD93848`、
+    实况胶囊 `COLOR_EXAM_CRIMSON`）保持一致，形成「红色 = 考试」的稳定语义。
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/widget_exam_badge_bg" />
+    <corners android:radius="9dp" />
+</shape>

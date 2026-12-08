@@ -36,7 +36,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.DirectionsRun
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Home
@@ -132,6 +131,7 @@ import com.ecut.campuspocket.network.SessionRecoveryResult
 import com.ecut.campuspocket.ui.screens.AboutScreen
 import com.ecut.campuspocket.ui.screens.AutoLoginScreen
 import com.ecut.campuspocket.ui.screens.CampusCardScreen
+import com.ecut.campuspocket.ui.screens.CampusRunScreen
 import com.ecut.campuspocket.ui.screens.ChaoxingScreen
 import com.ecut.campuspocket.ui.screens.CampusWebPageScreen
 import com.ecut.campuspocket.ui.screens.WebAutoLoginMode
@@ -529,6 +529,7 @@ fun CampusPocketRoot(
                     onOpenZhihuishu = { navController.navigate(Routes.ZHIHUISHU) },
                     onOpenHuiLife = { navController.navigate(Routes.WATER) },
                     onOpenUjing = { navController.navigate(Routes.LAUNDRY) },
+                    onOpenCampusRun = { navController.navigate(Routes.RUN) },
                     onOpenHyperWeather = { navController.navigate(Routes.HYPER_WEATHER) },
                     // 顶部通栏横幅已下沉到 TodayHeader 的玻璃胶囊：
                     // 已认证 + 代理就绪时首页不再有绿条，网络入口只剩这里的轻量玻璃菜单。
@@ -830,12 +831,7 @@ fun CampusPocketRoot(
                 )
             }
             composable(Routes.RUN) {
-                PlaceholderScreen(
-                    title = "阳光跑记录",
-                    icon = Icons.AutoMirrored.Outlined.DirectionsRun,
-                    description = "只读展示闪动校园跑步记录，不提供任何自动打卡能力。",
-                    onBack = { navController.popBackStack() }
-                )
+                CampusRunScreen(onBack = { navController.popBackStack() })
             }
             composable(Routes.PRIVACY) {
                 PlaceholderScreen(

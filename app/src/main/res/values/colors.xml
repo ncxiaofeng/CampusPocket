@@ -2,4 +2,26 @@
 <resources>
     <color name="app_background">#E7F7F3</color>
     <color name="ic_launcher_background">#0B7C74</color>
+
+    <!-- ===================== 桌面小组件（浅色模式） ===================== -->
+    <!-- 半透明白：桌面壁纸微透，同时保证文字有足够对比度（白底黑字约 15:1） -->
+    <color name="widget_surface">#F2FFFFFF</color>
+    <color name="widget_surface_stroke">#33FFFFFF</color>
+
+    <!-- 正文 / 次要文字：与 App 内 TextPrimary / TextSecondary 同源，保证跨界面观感一致 -->
+    <color name="widget_text_primary">#10201E</color>
+    <color name="widget_text_secondary">#4F615D</color>
+
+    <!-- 品牌青绿强调（与 Theme 的 TealPrimary 一致） -->
+    <color name="widget_accent_teal">#0B7C74</color>
+
+    <!-- 电费余额：正常深墨绿、耗尽绯红，深浅色模式各有一套 -->
+    <color name="widget_dorm_balance">#0B7C74</color>
+    <color name="widget_dorm_balance_alert">#B3261E</color>
+
+    <!-- 考试角标：绯红底 + 白字（与 ScheduleScreen 考试高亮同色） -->
+    <color name="widget_exam_badge_bg">#D93848</color>
+    <color name="widget_exam_badge_text">#FFFFFF</color>
+
+    <color name="widget_divider">#1F0B7C74</color>
 </resources>

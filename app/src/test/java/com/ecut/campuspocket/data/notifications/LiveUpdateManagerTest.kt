@@ -556,6 +556,153 @@ class LiveUpdateManagerTest {
         assertEquals(20260706, LiveUpdateManager.TICK_REQUEST_CODE)
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // 阶段边界闹钟（双闹钟拆分）：开课 / 下课准点触发，与常规 60 秒进度刷新分离
+    // ---------------------------------------------------------------------------------------------
+
+    @Test
+    fun boundaryRequestCodeIsDistinctFromTickRequestCode() {
+        // 两类闹钟必须使用不同 requestCode，否则常规刷新会覆盖边界闹钟，
+        // 导致开课那一次准点刷新被 60 秒步进吃掉，胶囊卡在 00:00 不切「正在上课」
+        assertEquals(20260707, LiveUpdateManager.BOUNDARY_REQUEST_CODE)
+        assertTrue(LiveUpdateManager.BOUNDARY_REQUEST_CODE != LiveUpdateManager.TICK_REQUEST_CODE)
+    }
+
+    @Test
+    fun boundaryHitsStartPlusOneSecondBeforeCourseStarts() {
+        val now = 1_700_000_000_000L
+        val start = now + 20 * 60_000L
+        val end = start + 45 * 60_000L
+
+        // 课前：无论距离开课还有多久，边界闹钟都直接钉在开课准点后 1 秒
+        assertEquals(
+            start + 1_000L,
+            LiveUpdateManager.computeNextBoundaryTriggerAt(
+                startMillis = start,
+                endMillis = end,
+                nowMillis = now
+            )
+        )
+    }
+
+    @Test
+    fun boundaryHitsEndPlusOneSecondWhileInClass() {
+        val now = 1_700_000_000_000L
+        val start = now - 10 * 60_000L
+        val end = now + 35 * 60_000L
+
+        // 课中：下一次边界是下课，准点后 1 秒撤下胶囊
+        assertEquals(
+            end + 1_000L,
+            LiveUpdateManager.computeNextBoundaryTriggerAt(
+                startMillis = start,
+                endMillis = end,
+                nowMillis = now
+            )
+        )
+    }
+
+    @Test
+    fun boundaryReturnsNullAfterCourseEnded() {
+        val now = 1_700_000_000_000L
+        val start = now - 60 * 60_000L
+        val end = now - 15 * 60_000L
+
+        // 已下课：不再有任何边界可等，应返回 null 让调用方收尾
+        assertNull(
+            LiveUpdateManager.computeNextBoundaryTriggerAt(
+                startMillis = start,
+                endMillis = end,
+                nowMillis = now
+            )
+        )
+        // 恰好卡在下课时刻（now == end）同样视为已无边界
+        assertNull(
+            LiveUpdateManager.computeNextBoundaryTriggerAt(
+                startMillis = start,
+                endMillis = now,
+                nowMillis = now
+            )
+        )
+    }
+
+    @Test
+    fun boundaryReturnsNullForIllegalInterval() {
+        val now = 1_700_000_000_000L
+
+        // 零长度区间
+        assertNull(
+            LiveUpdateManager.computeNextBoundaryTriggerAt(
+                startMillis = now,
+                endMillis = now,
+                nowMillis = now
+            )
+        )
+        // 区间倒挂
+        assertNull(
+            LiveUpdateManager.computeNextBoundaryTriggerAt(
+                startMillis = now,
+                endMillis = now - 60_000L,
+                nowMillis = now
+            )
+        )
+        // 缺快照（end == start == 0）
+        assertNull(
+            LiveUpdateManager.computeNextBoundaryTriggerAt(
+                startMillis = 0L,
+                endMillis = 0L,
+                nowMillis = now
+            )
+        )
+    }
+
+    @Test
+    fun boundaryIgnoresSixtySecondStepAndStaysOnExactEdge() {
+        val now = 1_700_000_000_000L
+        val start = now + 30_000L
+        val end = start + 45 * 60_000L
+
+        // 边界函数不带 60 秒步进：即便距离开课只有 30 秒，也仍钉在 start + 1s
+        val boundaryAt = requireNotNull(
+            LiveUpdateManager.computeNextBoundaryTriggerAt(start, end, now)
+        )
+        assertEquals(start + 1_000L, boundaryAt)
+        // 与旧 tick 计算在「贴边界」场景下取值一致，说明拆分不改变准点语义
+        assertEquals(
+            LiveUpdateManager.computeNextProgressTickTriggerAt(start, end, now),
+            boundaryAt
+        )
+    }
+
+    @Test
+    fun regularTickIsSuppressedWhenBoundaryIsLessThanOneStepAway() {
+        val now = 1_700_000_000_000L
+        val start = now + 30_000L
+        val end = start + 45 * 60_000L
+
+        val boundaryAt = requireNotNull(
+            LiveUpdateManager.computeNextBoundaryTriggerAt(start, end, now)
+        )
+        // 调度条件：nowMillis + PROGRESS_TICK_INTERVAL_MS < boundaryTriggerAt 才排常规 tick
+        val shouldScheduleTick =
+            now + LiveUpdateManager.PROGRESS_TICK_INTERVAL_MS < boundaryAt
+        assertFalse(shouldScheduleTick)
+    }
+
+    @Test
+    fun regularTickIsScheduledWhenBoundaryIsMoreThanOneStepAway() {
+        val now = 1_700_000_000_000L
+        val start = now + 20 * 60_000L
+        val end = start + 45 * 60_000L
+
+        val boundaryAt = requireNotNull(
+            LiveUpdateManager.computeNextBoundaryTriggerAt(start, end, now)
+        )
+        // 距开课还有 20 分钟：常规 60 秒刷新与边界闹钟同时存在，且 tick 更早触发
+        assertTrue(now + LiveUpdateManager.PROGRESS_TICK_INTERVAL_MS < boundaryAt)
+        assertEquals(now + LiveUpdateManager.PROGRESS_TICK_INTERVAL_MS, now + 60_000L)
+    }
+
     @Test
     fun reusesSameNotificationIdAcrossEveryTick() {
         // 每分钟重推必须复用同一个 notificationId，配合 setOnlyAlertOnce(true) 才不会重复响铃震动

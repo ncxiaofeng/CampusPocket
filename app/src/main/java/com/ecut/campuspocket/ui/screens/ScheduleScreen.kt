@@ -66,9 +66,11 @@ import com.ecut.campuspocket.ui.components.AddOrEditExamDialog
 import com.ecut.campuspocket.ui.components.AddScheduleEntryDialog
 import com.ecut.campuspocket.ui.components.CourseBlock
 import com.ecut.campuspocket.ui.components.HolidayAdjustmentDialog
+import com.ecut.campuspocket.ui.components.IcsExportDialog
 import com.ecut.campuspocket.ui.components.ScheduleGrid
 import com.ecut.campuspocket.ui.components.SmartImportReviewDialog
 import com.ecut.campuspocket.ui.components.liquidGlassBottomBarContentInset
+import com.ecut.campuspocket.ui.components.readCourseLeadMinutes
 import com.ecut.campuspocket.ui.theme.ErrorRed
 import com.ecut.campuspocket.ui.theme.ScheduleBlue
 import com.ecut.campuspocket.ui.theme.ScheduleGreen
@@ -114,6 +116,7 @@ fun ScheduleScreen(
     var showAddExamDialog by remember { mutableStateOf(false) }
     var editingExam by remember { mutableStateOf<ExamEntity?>(null) }
     var showHolidayDialog by remember { mutableStateOf(false) }
+    var showIcsExportDialog by remember { mutableStateOf(false) }
     var reviewPayload by remember { mutableStateOf<Pair<String, String>?>(null) } // (sourceLabel, rawText)
     var ocrLoading by remember { mutableStateOf(false) }
 
@@ -445,7 +448,18 @@ fun ScheduleScreen(
             },
             onAddCourse = { showAddCourseDialog = true },
             onAddExam = { showAddExamDialog = true },
-            onHolidayAdjust = { showHolidayDialog = true }
+            onHolidayAdjust = { showHolidayDialog = true },
+            onExportCalendar = { showIcsExportDialog = true }
+        )
+    }
+
+    if (showIcsExportDialog) {
+        IcsExportDialog(
+            courses = entities,
+            exams = examEntities,
+            adjustments = adjustments,
+            courseLeadMinutes = remember { readCourseLeadMinutes() },
+            onDismiss = { showIcsExportDialog = false }
         )
     }
 

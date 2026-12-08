@@ -13,6 +13,7 @@ import com.ecut.campuspocket.AppContainer
 import com.ecut.campuspocket.data.ClassTimes
 import com.ecut.campuspocket.data.local.CourseEntity
 import com.ecut.campuspocket.data.local.ExamEntity
+import com.ecut.campuspocket.data.notifications.LiveCapsulePlanner
 import com.ecut.campuspocket.data.notifications.LiveUpdateManager
 import com.ecut.campuspocket.data.repository.ExamRepository
 import com.ecut.campuspocket.data.repository.JwSyncManager
@@ -26,6 +27,7 @@ import com.ecut.campuspocket.data.schedule.ScheduleAdjustments
 import com.ecut.campuspocket.data.schedule.ScheduleDayAdjustment
 import com.ecut.campuspocket.data.schedule.ScheduleExamFusion
 import com.ecut.campuspocket.network.SessionExpiredException
+import com.ecut.campuspocket.widget.WidgetRefresher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
@@ -119,6 +121,27 @@ class ScheduleViewModel(
     ) {
         val active = uiState.activeCourse?.course
         val today = LocalDate.now()
+        val nowMillis = System.currentTimeMillis()
+        val zone = ZoneId.systemDefault()
+        // 与后台 CampusAlertWorker 共用同一份「课前提前量」偏好，避免前后台触发窗口不一致
+        val leadMinutes = AppContainer.preferences.courseRemindLeadMinutes
+
+        // ---- 考试优先：与后台巡检走同一个纯函数，避免「前台显示考试、后台却刷回课程」----
+        // 考试与普通课程共用学业实况位（GROUP_COURSE_LIVE + 同一对闹钟），
+        // 因此只要命中临考 / 进行中的考试，就必须提前返回，绝不再落到下面的课程分支。
+        val examSelection = LiveCapsulePlanner.selectExamLive(
+            exams = exams.value,
+            nowMillis = nowMillis,
+            zone = zone
+        )
+        if (examSelection != null) {
+            LiveUpdateManager.postCourseCountdown(
+                context = context.applicationContext,
+                request = LiveCapsulePlanner.toCourseRequest(examSelection),
+                nowMillis = nowMillis
+            )
+            return
+        }
 
         // 触发前二次拦截：若当天已配置放假停课（REST）或课程已被调休移除，立即撤下实况通知
         val adjMap = adjustments.value.associateBy { it.targetDate }
@@ -140,7 +163,6 @@ class ScheduleViewModel(
                 val endClock = ClassTimes.endTime(endPeriod) ?: return
                 val startTime = runCatching { LocalTime.parse(startClock) }.getOrNull() ?: return
                 val endTime = runCatching { LocalTime.parse(endClock) }.getOrNull() ?: return
-                val zone = ZoneId.systemDefault()
                 val startMillis = LocalDateTime.of(today, startTime).atZone(zone).toInstant().toEpochMilli()
                 val endMillis = LocalDateTime.of(today, endTime).atZone(zone).toInstant().toEpochMilli()
                 val room = listOf(active.campus, active.room).filter { it.isNotBlank() }.joinToString(" ")
@@ -155,20 +177,20 @@ class ScheduleViewModel(
                         endClock = endClock,
                         startMillis = startMillis,
                         endMillis = endMillis,
-                        leadMinutes = 30,
+                        leadMinutes = leadMinutes,
                         minutesLeft = 0,
                         isInClass = true
                     )
                 )
             }
-            uiState.minutesUntilNext != null && uiState.minutesUntilNext in 0..30 && active != null -> {
+            uiState.minutesUntilNext != null &&
+                uiState.minutesUntilNext in 0..leadMinutes && active != null -> {
                 val startPeriod = active.startPeriod.takeIf { it > 0 } ?: ((active.startSlot - 1) * 2 + 1)
                 val endPeriod = active.endPeriod.takeIf { it > 0 } ?: (startPeriod + (active.slotSpan * 2) - 1)
                 val startClock = ClassTimes.startTime(startPeriod) ?: return
                 val endClock = ClassTimes.endTime(endPeriod) ?: ""
                 val startTime = runCatching { LocalTime.parse(startClock) }.getOrNull() ?: return
                 val endTime = runCatching { LocalTime.parse(endClock) }.getOrNull() ?: startTime.plusMinutes(45)
-                val zone = ZoneId.systemDefault()
                 val startMillis = LocalDateTime.of(today, startTime).atZone(zone).toInstant().toEpochMilli()
                 val endMillis = LocalDateTime.of(today, endTime).atZone(zone).toInstant().toEpochMilli()
                 val room = listOf(active.campus, active.room).filter { it.isNotBlank() }.joinToString(" ")
@@ -183,7 +205,7 @@ class ScheduleViewModel(
                         endClock = endClock,
                         startMillis = startMillis,
                         endMillis = endMillis,
-                        leadMinutes = 30,
+                        leadMinutes = leadMinutes,
                         minutesLeft = uiState.minutesUntilNext,
                         isInClass = false
                     )
@@ -212,7 +234,11 @@ class ScheduleViewModel(
             needsLogin = false
             val result = syncManager.syncSchedule()
             result.fold(
-                onSuccess = { count -> message = "已同步 $count 个课程块" },
+                onSuccess = { count ->
+                    message = "已同步 $count 个课程块"
+                    // 课表是 4×2 桌面小组件的唯一数据源，同步完立刻让桌面跟上
+                    WidgetRefresher.refreshTodayScheduleFromContainer()
+                },
                 onFailure = { error ->
                     needsLogin = error is SessionExpiredException
                     message = if (needsLogin) {
@@ -251,6 +277,7 @@ class ScheduleViewModel(
             )
             repository.upsertCustomCourse(entity)
             message = if (id == 0L) "已添加自定义课程「${entity.title}」" else "已更新自定义课程「${entity.title}」"
+            WidgetRefresher.refreshTodayScheduleFromContainer()
         }
     }
 
@@ -258,6 +285,7 @@ class ScheduleViewModel(
         viewModelScope.launch {
             repository.deleteCourse(id)
             message = "已删除该自定义课程"
+            WidgetRefresher.refreshTodayScheduleFromContainer()
         }
     }
 
@@ -292,6 +320,7 @@ class ScheduleViewModel(
             } else {
                 "已更新自定义考试「${entity.courseName}」"
             }
+            WidgetRefresher.refreshTodayScheduleFromContainer()
         }
     }
 
@@ -299,6 +328,7 @@ class ScheduleViewModel(
         viewModelScope.launch {
             examRepository.deleteExam(key)
             message = "已删除该自定义考试"
+            WidgetRefresher.refreshTodayScheduleFromContainer()
         }
     }
 
@@ -345,6 +375,7 @@ class ScheduleViewModel(
                 if (examCount > 0) add("$examCount 场考试")
             }
             message = "审核确认完成，已加入 ${parts.joinToString("、")}"
+            WidgetRefresher.refreshTodayScheduleFromContainer()
         }
     }
 
@@ -360,12 +391,15 @@ class ScheduleViewModel(
         } else {
             "已设置 $targetDate 调休补上 $sourceDate 课表"
         }
+        // 调休规则会直接改变「今天上哪天的课」，桌面小组件必须同步重算
+        WidgetRefresher.refreshTodayScheduleFromContainer()
     }
 
     fun saveRestRangeAdjustment(startDate: String, endDate: String, label: String) {
         val count = adjustmentStore.upsertRestRange(startDate, endDate, label)
         if (count > 0) {
             message = "已设置 $count 天放假停课"
+            WidgetRefresher.refreshTodayScheduleFromContainer()
         }
     }
 
@@ -373,16 +407,19 @@ class ScheduleViewModel(
         if (rules.isEmpty()) return
         adjustmentStore.upsertAll(rules)
         message = "已应用 ${rules.size} 条节假日调休规则"
+        WidgetRefresher.refreshTodayScheduleFromContainer()
     }
 
     fun deleteAdjustment(targetDate: String) {
         adjustmentStore.delete(targetDate)
         message = "已撤销 $targetDate 的调休设置"
+        WidgetRefresher.refreshTodayScheduleFromContainer()
     }
 
     fun clearAllAdjustments() {
         adjustmentStore.clearAll()
         message = "已清空全部节假日调休规则"
+        WidgetRefresher.refreshTodayScheduleFromContainer()
     }
 
     fun showNotice(text: String) {

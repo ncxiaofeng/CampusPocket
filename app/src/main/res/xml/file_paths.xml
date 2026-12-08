@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    FileProvider 暴露的唯一目录：`cacheDir/exports/`。
+
+    使用 `cache-path` 而不是 `files-path`：
+    - 导出的 `.ics` 是一次性产物，不需要长期保留；
+    - 放在缓存目录能被系统在存储紧张时自动清理，避免每导出一次就永久占一份空间。
+
+    `name="exports"` 与 `path="exports/"` 必须与
+    `IcsExporter.EXPORT_DIR_NAME` 严格一致，否则
+    `FileProvider.getUriForFile` 会抛 IllegalArgumentException
+    （表现为「点导出没反应 + 日志里一行 crash」）。
+-->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path
+        name="exports"
+        path="exports/" />
+</paths>

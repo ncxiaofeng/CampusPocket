@@ -1,0 +1,126 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    4×2 今日课表小组件布局。
+
+    信息层级（从上到下）：
+    1. 状态短标签（上课中 / 即将上课 / 今日无课 / 已结束）—— 一眼判断「现在要不要走」；
+    2. 课程名（粗体大字号，maxLines=2 兼顾长课名）；
+    3. 时段 + 教室（同一行，教室过长时省略号截断）；
+    4. 底部一行：今日剩余节数 / 右侧绯红考试角标（当天有考试时显示）。
+
+    **RemoteViews 兼容性约束**（这几条踩过坑，改动时务必保留）：
+    - 只能用 RemoteViews 白名单里的控件（LinearLayout / FrameLayout / TextView / ImageView
+      等）。`Space`、`ConstraintLayout`、`View` 都不在白名单内，用它们在部分厂商启动器上
+      会直接 inflation 失败、整块小组件显示成「加载中」；
+    - 因此这里用**重量（layout_weight）**而不是 `Space` 来做左右/上下撑开：
+      标题行占用剩余宽度把角标推到右侧，课程区占用剩余高度把底部文案压到底边。
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_today_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_bg"
+    android:orientation="vertical"
+    android:paddingStart="14dp"
+    android:paddingEnd="14dp"
+    android:paddingTop="10dp"
+    android:paddingBottom="10dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+
+        <TextView
+            android:id="@+id/widget_today_headline"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="@string/widget_today_headline_placeholder"
+            android:textSize="11sp"
+            android:textStyle="bold"
+            android:textColor="@color/widget_accent_teal"
+            android:maxLines="1"
+            android:ellipsize="end" />
+
+        <TextView
+            android:id="@+id/widget_today_exam_badge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/widget_exam_badge_bg"
+            android:paddingStart="7dp"
+            android:paddingEnd="7dp"
+            android:paddingTop="2dp"
+            android:paddingBottom="2dp"
+            android:textColor="@color/widget_exam_badge_text"
+            android:textSize="10sp"
+            android:textStyle="bold"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <!--
+        课程区占用剩余高度（layout_height=0dp + weight=1），
+        这样即便用户把小组件往下拉高，底部「剩余节数」也会贴在底边，
+        而不是浮在半空中显得布局松散。
+    -->
+    <LinearLayout
+        android:id="@+id/widget_today_course_area"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:layout_marginTop="3dp"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/widget_today_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/widget_today_title_placeholder"
+            android:textSize="17sp"
+            android:textStyle="bold"
+            android:textColor="@color/widget_text_primary"
+            android:maxLines="2"
+            android:ellipsize="end" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <TextView
+                android:id="@+id/widget_today_time"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textSize="11sp"
+                android:textColor="@color/widget_accent_teal"
+                android:maxLines="1"
+                android:ellipsize="end" />
+
+            <TextView
+                android:id="@+id/widget_today_location"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="8dp"
+                android:textSize="11sp"
+                android:textColor="@color/widget_text_secondary"
+                android:maxLines="1"
+                android:ellipsize="end" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/widget_today_remaining"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:textSize="10sp"
+        android:textColor="@color/widget_text_secondary"
+        android:maxLines="1"
+        android:ellipsize="end" />
+</LinearLayout>

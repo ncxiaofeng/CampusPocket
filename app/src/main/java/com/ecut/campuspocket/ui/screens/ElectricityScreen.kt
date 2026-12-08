@@ -40,6 +40,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.ecut.campuspocket.data.electricity.ElectricityForecast
 import com.ecut.campuspocket.data.repository.ElectricityDay
 import com.ecut.campuspocket.ui.components.AppCard
 import com.ecut.campuspocket.ui.components.IconBadge
@@ -65,6 +66,7 @@ fun ElectricityScreen(
     viewModel: ElectricityViewModel = viewModel(factory = ElectricityViewModel.Factory)
 ) {
     val days by viewModel.days.collectAsStateWithLifecycle()
+    val forecast by viewModel.forecast.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var range by rememberSaveable { mutableIntStateOf(7) }
     var awaitingLogin by rememberSaveable { mutableStateOf(false) }
@@ -206,7 +208,8 @@ fun ElectricityScreen(
                 BalanceCard(
                     balance = latestBalanceDay?.balance,
                     updatedAt = latestBalanceDay?.updatedAt,
-                    yesterday = yesterday
+                    yesterday = yesterday,
+                    forecastText = ElectricityForecast.formatSummary(forecast)
                 )
             }
 
@@ -327,7 +330,12 @@ fun ElectricityScreen(
 }
 
 @Composable
-private fun BalanceCard(balance: Double?, updatedAt: Long?, yesterday: ElectricityDay?) {
+private fun BalanceCard(
+    balance: Double?,
+    updatedAt: Long?,
+    yesterday: ElectricityDay?,
+    forecastText: String? = null
+) {
     AppCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -355,6 +363,34 @@ private fun BalanceCard(balance: Double?, updatedAt: Long?, yesterday: Electrici
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                // 预测文案：样本不足（forecastText == null）时整行不渲染，不占位、不留空行。
+                if (forecastText != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier
+                                .size(5.dp)
+                                .background(
+                                    if (balance != null && balance <= 0.0) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        ChartPrimary
+                                    },
+                                    RoundedCornerShape(3.dp)
+                                )
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = forecastText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (balance != null && balance <= 0.0) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            }
+                        )
+                    }
+                }
                 if (updatedAt != null) {
                     Spacer(Modifier.height(2.dp))
                     Text(

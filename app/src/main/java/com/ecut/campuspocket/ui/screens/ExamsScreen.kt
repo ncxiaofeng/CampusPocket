@@ -30,6 +30,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,9 +53,11 @@ import com.ecut.campuspocket.ui.components.AddOrEditExamDialog
 import com.ecut.campuspocket.ui.components.AddScheduleEntryDialog
 import com.ecut.campuspocket.ui.components.AppCard
 import com.ecut.campuspocket.ui.components.IconBadge
+import com.ecut.campuspocket.ui.components.IcsExportDialog
 import com.ecut.campuspocket.ui.components.SectionHeader
 import com.ecut.campuspocket.ui.components.SmartImportReviewDialog
 import com.ecut.campuspocket.ui.components.ThinDivider
+import com.ecut.campuspocket.ui.components.readCourseLeadMinutes
 import com.ecut.campuspocket.ui.theme.CourseRose
 import com.ecut.campuspocket.ui.theme.ErrorRed
 import com.ecut.campuspocket.ui.theme.TealPrimary
@@ -74,6 +77,9 @@ fun ExamsScreen(
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val exams by viewModel.exams.collectAsStateWithLifecycle()
+    // 导出 .ics 需要课程 + 调休规则：考试页与课表页导出的是同一份「合一日历」
+    val scheduleCourses by viewModel.courses.collectAsStateWithLifecycle()
+    val scheduleAdjustments by viewModel.adjustments.collectAsStateWithLifecycle()
     val today = remember { LocalDate.now() }
     val todayIso = remember(today) { today.toString() }
     val upcoming = remember(exams, todayIso) {
@@ -88,6 +94,13 @@ fun ExamsScreen(
     var editingExam by remember { mutableStateOf<ExamEntity?>(null) }
     var reviewPayload by remember { mutableStateOf<Pair<String, String>?>(null) }
     var ocrLoading by remember { mutableStateOf(false) }
+    var showIcsExportDialog by remember { mutableStateOf(false) }
+
+    // 考试数据变化时同步一次学业实况位：考试当天进入本页可见即让绯红胶囊就位，
+    // 不必等 15 分钟一次的后台巡检。纯本地只读，开关与去抖都在 ViewModel 内部处理。
+    LaunchedEffect(exams) {
+        viewModel.syncLiveUpdate(context)
+    }
 
     val pickImageLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -259,7 +272,18 @@ fun ExamsScreen(
             onAddCourse = {
                 viewModel.showNotice("可在「课表」页右上角 + 添加自定义课程，或直接粘贴文本智能识别")
             },
-            onAddExam = { showAddExamDialog = true }
+            onAddExam = { showAddExamDialog = true },
+            onExportCalendar = { showIcsExportDialog = true }
+        )
+    }
+
+    if (showIcsExportDialog) {
+        IcsExportDialog(
+            courses = scheduleCourses,
+            exams = exams,
+            adjustments = scheduleAdjustments,
+            courseLeadMinutes = remember { readCourseLeadMinutes() },
+            onDismiss = { showIcsExportDialog = false }
         )
     }
 

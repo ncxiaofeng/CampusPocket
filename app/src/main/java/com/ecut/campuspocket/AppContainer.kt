@@ -28,6 +28,8 @@ import com.ecut.campuspocket.data.repository.ScheduleRepository
 import com.ecut.campuspocket.data.repository.UjingRepository
 import com.ecut.campuspocket.data.repository.XgwxElectricityRepository
 import com.ecut.campuspocket.data.repository.ZhihuishuRepository
+import com.ecut.campuspocket.data.running.CampusRunRemoteSource
+import com.ecut.campuspocket.data.running.CampusRunRepository
 import com.ecut.campuspocket.data.schedule.ScheduleAdjustmentStore
 import com.ecut.campuspocket.network.CampusCookieJar
 import com.ecut.campuspocket.network.CampusEndpoints
@@ -118,6 +120,34 @@ object AppContainer {
 
     val scheduleAdjustments: ScheduleAdjustmentStore by lazy {
         ScheduleAdjustmentStore(requireContext())
+    }
+
+    /**
+     * 校园跑**只读**远端数据源扩展口（预留闪动校园协议）。
+     *
+     * 拿到协议后把实现注入这里即可启用只读同步；当前为 null，
+     * [CampusRunRepository.syncFromRemote] 会安全返回「尚未接入」提示。
+     * 这里刻意只暴露只读入口：App 不提供、也不会接入任何自动打卡 / 代跑 / 写回第三方服务器的能力。
+     */
+    @Volatile
+    var campusRunRemoteSource: CampusRunRemoteSource? = null
+
+    /**
+     * 校园跑（阳光跑）本地进度卡仓库。
+     *
+     * 数据全部落在独立 SharedPreferences（JSON），不进 Room、不改数据库版本，
+     * 因此与教务 / 电费等业务数据完全隔离，升级也不会触发迁移。
+     *
+     * 远端数据源用 provider 形式晚绑定：将来注入 [campusRunRemoteSource] 后，
+     * 下一次只读同步立刻生效，无需重建仓库。
+     */
+    val campusRunRepository: CampusRunRepository by lazy {
+        // 具名传参：`remoteSourceProvider` 不是最后一个参数，
+        // 用尾随 lambda 会被编译器绑定到 `now: () -> Long` 上。
+        CampusRunRepository(
+            context = requireContext(),
+            remoteSourceProvider = { campusRunRemoteSource }
+        )
     }
 
     val electricityRepository: ElectricityRepository by lazy {

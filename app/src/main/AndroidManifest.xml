@@ -12,10 +12,18 @@
     <!-- Android 16+ Live Updates (Promoted Ongoing) 实况通知声明（兼容 OPPO 流体云 / 荣耀灵动胶囊标准路径） -->
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <!--
-        课程实况进度条每 60 秒重推一次所需的精确闹钟能力（Android 12+）。
-        未获授权时 LiveUpdateManager 会自动降级为免权限的 setAndAllowWhileIdle，功能不受影响。
+        课程实况的阶段边界（开课 / 下课）与常规 60 秒进度刷新所需的精确闹钟能力。
+
+        - USE_EXACT_ALARM（Android 13+ / API 33+）：自分发（sideload / 自建分发）安装默认授予，
+          无需任何运行时弹窗即可使用精确闹钟；这是本应用「到点准点切正在上课」的关键前提。
+        - SCHEDULE_EXACT_ALARM 保留到 API 32，覆盖 Android 12 / 12L 上尚无 USE_EXACT_ALARM 的机型。
+        两者同时声明时系统按平台版本自动择一，未获授权时 LiveUpdateManager 会自动降级为
+        免权限的 setAndAllowWhileIdle / set，功能不受影响，只是触发时间可能被系统合并延迟。
     -->
-    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission
+        android:name="android.permission.SCHEDULE_EXACT_ALARM"
+        android:maxSdkVersion="32" />
     <!-- 仅用于扫描慧生活798设备二维码；图片只在本地识别，不上传 -->
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- 智慧树贴边悬浮挂课：悬浮窗 + specialUse 前台服务常驻播放 -->
@@ -32,6 +40,8 @@
         <package android:name="com.sangfor.vpn" />
         <package android:name="com.sangfor.sdp" />
         <package android:name="com.sangfor.trustclient" />
+        <!-- 仅用于校园跑页一键跳转闪动校园 App，不读取其私有目录或数据库 -->
+        <package android:name="com.huachenjie.shandong_school" />
     </queries>
 
     <application
@@ -78,13 +88,92 @@
         </service>
 
         <!--
-            实况通知进度条推进的轻量内部接收器：由 AlarmManager.setAndAllowWhileIdle 每 5 分钟
-            及开课 / 下课边界拉起，重建通知以推进 ProgressStyle 静态进度条并在下课时准点撤下。
+            闪动校园只读无障碍同步服务：
+            - 通过 packageNames 严格限定仅监听 com.huachenjie.shandong_school；
+            - canPerformGestures=false，只读取已渲染的跑步次数与里程文本，不做任何点击或虚拟定位；
+            - 必须由用户在系统「无障碍」设置中主动开启。
+        -->
+        <service
+            android:name=".service.ShandongRunAccessibilityService"
+            android:exported="false"
+            android:label="@string/shandong_run_accessibility_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/shandong_run_accessibility_service" />
+        </service>
+
+        <!--
+            实况通知进度推进的轻量内部接收器：由 AlarmManager 的**两类**闹钟拉起——
+             1) 常规进度刷新：每 60 秒一次（普通 setExact / set），按分钟推进 ProgressStyle 静态进度条；
+             2) 阶段边界闹钟：仅在开课 / 下课两个时间点准点触发（setExactAndAllowWhileIdle），
+                到点立刻切换「即将上课 → 正在上课」或撤下胶囊。
+            两类闹钟共用本接收器与同一套 extras 快照，仅靠 PendingIntent requestCode 区分。
             刻意不声明任何 intent-filter：仅接受本应用显式广播，exported=false，无需特殊权限。
         -->
         <receiver
             android:name=".data.notifications.LiveUpdateTickReceiver"
             android:exported="false" />
+
+        <!--
+            课表 / 考试导出 `.ics` 的共享出口。
+
+            `androidx.core.content.FileProvider`（来自已有的 core-ktx，无需新增依赖）：
+            - `authorities` 用 `${applicationId}.fileprovider`，与
+              `IcsExporter.prepareShareIntent` 里拼的 authority 完全一致；
+            - `exported="false"`：只有通过 `FLAG_GRANT_READ_URI_PERMISSION` 临时授权的
+              接收方应用才能读，其它应用无法枚举/读取缓存目录；
+            - `grantUriPermissions="true"`：授权机制的前提，漏了会导致日历应用
+              拿到 content:// 却读不出内容（导入静默失败）。
+
+            暴露范围由 `res/xml/file_paths.xml` 限定为 `cacheDir/exports/` 一个目录，
+            不暴露数据库、凭据或任何其它文件。
+        -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+        <!--
+            4×2「今日课表」桌面小组件。
+
+            `exported="true"` 是 `APPWIDGET_UPDATE` 广播能被系统（launcher）投递的前提，
+            否则小组件永远不会收到刷新回调；接收者自身不读取任何敏感数据。
+        -->
+        <receiver
+            android:name=".widget.TodayScheduleWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_today_schedule_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/appwidget_today_schedule" />
+        </receiver>
+
+        <!--
+            4×1「宿舍看板」桌面小组件。
+        -->
+        <receiver
+            android:name=".widget.DormStatusWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_dorm_status_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/appwidget_dorm_status" />
+        </receiver>
     </application>
 
 </manifest>

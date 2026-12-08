@@ -81,8 +81,8 @@ class CampusAppState extends ChangeNotifier {
     updateChecker = UpdateChecker(httpClient);
   }
 
-  static const String appVersion = '0.7.7';
-  static const int appBuildNumber = 24;
+  static const String appVersion = '0.7.8';
+  static const int appBuildNumber = 25;
 
   static const String _kCoursesCache = 'cp_cache_courses_v1';
   static const String _kGradesCache = 'cp_cache_grades_v1';

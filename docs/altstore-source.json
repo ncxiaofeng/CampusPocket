@@ -17,6 +17,14 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "0.7.8",
+          "date": "2026-12-08",
+          "localizedDescription": "双端版本号对齐 v0.7.8 (25)；Android 端采用 USE_EXACT_ALARM 与边界/进度双闹钟拆分彻底修复上课实况到点卡 00:00 问题，新增 U净洗衣全程与考试当天绯红实况胶囊、宿舍电费预计可用天数、教务出分主动提醒、成绩页 GPA 模拟计算器、课表/考试 .ics 日历导出、原生 4×2/4×1 桌面小组件及校园跑进度卡（含闪动校园只读无障碍同步）。",
+          "downloadURL": "https://github.com/ncxiaofeng/CampusPocket/releases/download/ios-v0.7.8/CampusPocket-iOS-0.7.8-unsigned.ipa",
+          "size": 0,
+          "minOSVersion": "15.0"
+        },
+        {
           "version": "0.7.7",
           "date": "2026-12-07",
           "localizedDescription": "双端版本号对齐 v0.7.7 (24)；Android 端修复实况通知点击落课表后无法切回首页与页面叠加、修复课程实况进度条 60 秒按分钟推进，并重构天气数据层为三层免 Key 兜底 + 缓存先行 + 误报纠偏架构。",

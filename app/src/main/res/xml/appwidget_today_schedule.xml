@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    4×2 今日课表小组件元数据。
+
+    尺寸换算依据（Android 12+ 推荐值）：
+    - `targetCellWidth` / `targetCellHeight` 是给系统排版用的「格数」，
+      4×2 分别写 4 与 2；
+    - `minWidth` / `minHeight` 是老版本（Android 11 及以下）的兜底，按
+      每格 70dp 估算：4 格 = 280dp，2 格 = 140dp。两者都要给，
+      否则部分启动器会把小组件塞进 2×2 导致文字被裁。
+    - `updatePeriodMillis=1800000`（30 分钟）：系统允许的最小值。
+      课程状态切换的实时性由 `WidgetRefresher` 在数据变化时主动刷新保证，
+      周期刷新只作为「用户一整天没打开 App」时的兜底。
+    - `resizeMode="horizontal|vertical"`：允许自由拉伸，布局里所有文字都带
+      `maxLines` + `ellipsize`，拉伸/压缩都不会截断成半行。
+-->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/widget_today_schedule_description"
+    android:initialLayout="@layout/widget_today_schedule"
+    android:minWidth="280dp"
+    android:minHeight="140dp"
+    android:minResizeWidth="180dp"
+    android:minResizeHeight="70dp"
+    android:previewLayout="@layout/widget_today_schedule"
+    android:resizeMode="horizontal|vertical"
+    android:targetCellWidth="4"
+    android:targetCellHeight="2"
+    android:updatePeriodMillis="1800000"
+    android:widgetCategory="home_screen" />

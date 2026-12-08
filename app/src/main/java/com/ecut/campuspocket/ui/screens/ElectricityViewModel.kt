@@ -9,14 +9,18 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.ecut.campuspocket.AppContainer
+import com.ecut.campuspocket.data.electricity.ElectricityForecast
 import com.ecut.campuspocket.data.repository.ElectricityDay
 import com.ecut.campuspocket.data.repository.XgwxElectricityRepository
 import com.ecut.campuspocket.network.SessionExpiredException
 import com.ecut.campuspocket.network.SessionRecoveryResult
+import com.ecut.campuspocket.widget.WidgetRefresher
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 
 class ElectricityViewModel(
     private val repository: XgwxElectricityRepository
@@ -27,6 +31,20 @@ class ElectricityViewModel(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),
             initialValue = emptyList()
+        )
+
+    /**
+     * 「预计可用天数」预测。
+     *
+     * 纯派生自 [days]（不额外请求、不写库、不开第二个数据库订阅）；样本不足时
+     * [ElectricityForecast.estimate] 返回 `null`，UI 侧据此**完全隐藏**该行文案而不占位。
+     */
+    val forecast: StateFlow<ElectricityForecast.Forecast?> = days
+        .map { ElectricityForecast.estimate(it, LocalDate.now()) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = null
         )
 
     var isSyncing by mutableStateOf(false)
@@ -66,6 +84,8 @@ class ElectricityViewModel(
                 }
             }
             isSyncing = false
+            // 首页静默刷新同样会写入新的电费采样：桌面看板也要跟上（否则会显示旧余额）
+            WidgetRefresher.refreshDormStatusFromContainer()
         }
     }
 
@@ -130,6 +150,8 @@ class ElectricityViewModel(
         lastSuccessAt = System.currentTimeMillis()
         val balance = snapshot.balance?.let { "¥%.2f".format(it) } ?: "--"
         message = "已同步 ${snapshot.houseLabel} · 电表余额 $balance"
+        // 4×1 桌面看板的余额与「预计可用天数」都来自本地电费采样，落库后立刻刷新
+        WidgetRefresher.refreshDormStatusFromContainer()
     }
 
     fun clearMessage() {

@@ -4,6 +4,24 @@ import android.content.Context
 import java.util.UUID
 
 /**
+ * 常用洗衣房「上一次成功拉取」的轻量快照。
+ *
+ * 只保留 4×1 宿舍看板需要的四个标量：楼栋名、空闲台数、总台数、写入时间。
+ * 刻意不缓存设备明细 / 洗护程序：那些数据体积大、易过期，且桌面小组件根本不展示。
+ *
+ * @property storeName 洗衣房（楼栋）名称，可能为空串（接口没给名字时）。
+ * @property idleCount 空闲设备台数（含所有设备类型之和）。
+ * @property totalCount 设备总台数；0 表示接口没给，此时不该展示「满载」。
+ * @property updatedAt 快照写入时间戳（毫秒）；0 表示从未同步过。
+ */
+data class LaundryCacheSnapshot(
+    val storeName: String,
+    val idleCount: Int,
+    val totalCount: Int,
+    val updatedAt: Long
+)
+
+/**
  * 轻量本地设置与提醒去重记录。
  *
  * 凭据/密码不放在这里：会话 Cookie 在 SQLCipher 库里，密码在 [CredentialVault]。
@@ -48,10 +66,45 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_ELECTRICITY_LOW_ALERT, true)
         set(value) = prefs.edit().putBoolean(KEY_ELECTRICITY_LOW_ALERT, value).apply()
 
+    /** 教务「新成绩出分」主动提醒开关（默认开）。 */
+    var gradeReminders: Boolean
+        get() = prefs.getBoolean(KEY_GRADE_REMINDERS, true)
+        set(value) = prefs.edit().putBoolean(KEY_GRADE_REMINDERS, value).apply()
+
+    /**
+     * 上次静默检查成绩的时间戳（毫秒），用于 2 小时冷却。
+     *
+     * 冷却的意义：出分高峰往往集中在期末两三天，15 分钟一轮巡检若每次都打教务接口，
+     * 既浪费流量也容易被教务限流 / 触发风控。
+     */
+    var gradeCheckLastAt: Long
+        get() = prefs.getLong(KEY_GRADE_CHECK_LAST_AT, 0L)
+        set(value) = prefs.edit().putLong(KEY_GRADE_CHECK_LAST_AT, value).apply()
+
+    /**
+     * 是否已经为出分提醒建立过「存量基线」。
+     *
+     * 首次开启提醒（或老用户升级到本版本）时本机可能已缓存一整个学期的成绩；
+     * 若不先登记基线，第一次巡检会把十几门旧成绩全部当成「新出分」弹一遍。
+     */
+    var gradeAlertsSeeded: Boolean
+        get() = prefs.getBoolean(KEY_GRADE_ALERTS_SEEDED, false)
+        set(value) = prefs.edit().putBoolean(KEY_GRADE_ALERTS_SEEDED, value).apply()
+
     /** 宿舍电费预警阈值（元，默认 20 元）。 */
     var electricityLowThresholdYuan: Float
         get() = prefs.getFloat(KEY_ELECTRICITY_LOW_THRESHOLD, 20f).coerceIn(1f, 200f)
         set(value) = prefs.edit().putFloat(KEY_ELECTRICITY_LOW_THRESHOLD, value.coerceIn(1f, 200f)).apply()
+
+    /**
+     * 首页是否显示「校园跑进度卡」（默认开）。
+     *
+     * 关闭时首页必须**完全不占空间**：不渲染空卡片，也不补一个占位 Spacer。
+     * 开关本身的口径放在「更多 → 通知与实况胶囊」设置面板里，随时可重新打开。
+     */
+    var campusRunCardEnabled: Boolean
+        get() = prefs.getBoolean(KEY_CAMPUS_RUN_CARD_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_CAMPUS_RUN_CARD_ENABLED, value).apply()
 
     /** 启用多品牌实况胶囊 / 流体云 / 超级岛倒计时通知模式（默认开）。 */
     var liveCapsuleEnabled: Boolean
@@ -67,6 +120,182 @@ class AppPreferences(context: Context) {
     var lastUjingStoreWasFull: Boolean
         get() = prefs.getBoolean(KEY_LAST_UJING_FULL, false)
         set(value) = prefs.edit().putBoolean(KEY_LAST_UJING_FULL, value).apply()
+
+    /**
+     * U净洗衣订单「首次观测到的最大总时长」轻缓存（`orderId -> 秒`）。
+     *
+     * ## 为什么需要它
+     *
+     * U净 接口只给 `remainSeconds` / 预计结束时间，**不给**总时长。而实况胶囊的进度条需要
+     * `(now - start) / (end - start)`：没有总长就只能每轮现推 `start = now`，进度永远为 0；
+     * 若用「当前剩余秒数」反推 `start = finish - remain`，后端剩余秒数的取整抖动、
+     * 两次轮询之间的时间漂移都会让推算起点往返跳动，进度条会**看得见地往回退**。
+     *
+     * 因此这里按 `orderId` 记录「历次观测到的最大剩余秒数」作为该单的总时长下界：
+     * - 第一次观测到某单时，当前剩余秒数就是最接近真实总时长的值（订单刚开始时最大）；
+     * - 后续轮询剩余只会变小，取 `max(旧值, 新观测)` 保证总时长只增不减 →
+     *   `start = finish - total` 只会往前移 → 进度**单调递增不回退**。
+     *
+     * 缓存上限 [LAUNDRY_TOTAL_CACHE_MAX] 条，超出时按插入顺序淘汰最旧的键，
+     * 避免 SharedPreferences 随订单数无限增长。订单在完成态提醒后可由调用方经
+     * [forgetLaundryTotalSeconds] 清理。
+     */
+    @Synchronized
+    fun observeLaundryTotalSeconds(orderId: Long, observedTotalSeconds: Int): Int {
+        if (orderId <= 0L) return observedTotalSeconds.coerceAtLeast(0)
+        val key = orderId.toString()
+        val current = readLaundryTotalMap()
+        val previous = current[key] ?: 0
+        // 只增不减：保证 startMillis 只往前移，进度条严格单调
+        val merged = maxOf(previous, observedTotalSeconds.coerceAtLeast(0))
+        if (merged == previous && key in current) return merged
+        if (merged <= 0) {
+            // 观测不到任何有效剩余时间：不写入，避免缓存里塞进无意义的 0
+            if (key in current) {
+                val cleaned = LinkedHashMap(current).apply { remove(key) }
+                writeLaundryTotalMap(cleaned)
+            }
+            return 0
+        }
+        val updated = LinkedHashMap(current)
+        // 先删再放：让该 orderId 成为「最近使用」，淘汰时优先清掉更久没碰的单
+        updated.remove(key)
+        updated[key] = merged
+        while (updated.size > LAUNDRY_TOTAL_CACHE_MAX) {
+            val oldest = updated.keys.firstOrNull() ?: break
+            updated.remove(oldest)
+        }
+        writeLaundryTotalMap(updated)
+        return merged
+    }
+
+    /** 订单结束 / 会话失效时清理该单缓存，避免不同用户复用同一 orderId 时串味。 */
+    @Synchronized
+    fun forgetLaundryTotalSeconds(orderId: Long) {
+        if (orderId <= 0L) return
+        val current = readLaundryTotalMap()
+        if (orderId.toString() !in current) return
+        val updated = LinkedHashMap(current)
+        updated.remove(orderId.toString())
+        writeLaundryTotalMap(updated)
+    }
+
+    /** 清空整份洗衣总时长缓存（退出登录 / 切换账号时调用）。 */
+    @Synchronized
+    fun clearLaundryTotalSeconds() {
+        prefs.edit().remove(KEY_LAUNDRY_TOTAL_SECONDS).apply()
+    }
+
+    private fun readLaundryTotalMap(): Map<String, Int> {
+        val raw = prefs.getString(KEY_LAUNDRY_TOTAL_SECONDS, null).orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val json = org.json.JSONObject(raw)
+            buildMap {
+                val keys = json.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = json.optInt(k, 0)
+                    if (k.isNotBlank() && v > 0) put(k, v)
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun writeLaundryTotalMap(map: Map<String, Int>) {
+        val json = org.json.JSONObject()
+        map.forEach { (k, v) ->
+            if (k.isNotBlank() && v > 0) json.put(k, v)
+        }
+        prefs.edit().putString(KEY_LAUNDRY_TOTAL_SECONDS, json.toString()).apply()
+    }
+
+    /**
+     * 最近一次「常用洗衣房」快照，供 4×1 宿舍看板小组件**纯本地秒渲染**。
+     *
+     * ## 为什么必须缓存而不是让小组件去查
+     *
+     * 小组件的 `onUpdate` 只给很短的时间窗（`goAsync` 也有上限），而查常用洗衣房要先
+     * `historyOrders` 反查楼栋、再打一次 `storeInfo`，在没有会话 / 校园网不通时
+     * 会直接超时。把「上一次成功拿到的空闲台数」留在 SharedPreferences 里，
+     * 桌面就能像本地面板一样立刻出内容，网络失败也不影响观感。
+     *
+     * 三字段分开存而不是塞一个 JSON：读写都是标量，跨版本向前兼容最省事
+     * （新增字段不会让旧数据解析失败）。
+     */
+    var laundrySnapshotStoreName: String
+        get() = prefs.getString(KEY_LAUNDRY_SNAPSHOT_STORE, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_LAUNDRY_SNAPSHOT_STORE, value.trim()).apply()
+
+    var laundrySnapshotIdleCount: Int
+        get() = prefs.getInt(KEY_LAUNDRY_SNAPSHOT_IDLE, 0).coerceAtLeast(0)
+        set(value) = prefs.edit().putInt(KEY_LAUNDRY_SNAPSHOT_IDLE, value.coerceAtLeast(0)).apply()
+
+    var laundrySnapshotTotalCount: Int
+        get() = prefs.getInt(KEY_LAUNDRY_SNAPSHOT_TOTAL, 0).coerceAtLeast(0)
+        set(value) = prefs.edit().putInt(KEY_LAUNDRY_SNAPSHOT_TOTAL, value.coerceAtLeast(0)).apply()
+
+    /** 快照写入时间戳（毫秒）；0 表示从未同步过。 */
+    var laundrySnapshotUpdatedAt: Long
+        get() = prefs.getLong(KEY_LAUNDRY_SNAPSHOT_UPDATED_AT, 0L)
+        set(value) = prefs.edit().putLong(KEY_LAUNDRY_SNAPSHOT_UPDATED_AT, value).apply()
+
+    /**
+     * 读取洗衣房快照。从未同步过时返回 `null`，交由调用方展示「洗衣房未同步」，
+     * 而不是渲染成「0 台空闲 / 满载」这种会误导用户的结论。
+     */
+    fun readLaundrySnapshot(): LaundryCacheSnapshot? {
+        val updatedAt = laundrySnapshotUpdatedAt
+        if (updatedAt <= 0L) return null
+        return LaundryCacheSnapshot(
+            storeName = laundrySnapshotStoreName,
+            idleCount = laundrySnapshotIdleCount,
+            totalCount = laundrySnapshotTotalCount,
+            updatedAt = updatedAt
+        )
+    }
+
+    /**
+     * 写入洗衣房快照；重复写入同一份数据时跳过（避免每次巡检都触发一次磁盘写）。
+     */
+    @Synchronized
+    fun saveLaundrySnapshot(
+        storeName: String,
+        idleCount: Int,
+        totalCount: Int,
+        updatedAt: Long = System.currentTimeMillis()
+    ) {
+        val cleanName = storeName.trim()
+        val idle = idleCount.coerceAtLeast(0)
+        val total = totalCount.coerceAtLeast(0)
+        val previous = readLaundrySnapshot()
+        if (previous != null &&
+            previous.storeName == cleanName &&
+            previous.idleCount == idle &&
+            previous.totalCount == total
+        ) {
+            // 内容没变时不刷新 updatedAt：小组件据此能看出「这份快照确实是旧的」，
+            // 但也不会因为读取到相同数值就误以为刚刚联网成功过。
+            return
+        }
+        prefs.edit()
+            .putString(KEY_LAUNDRY_SNAPSHOT_STORE, cleanName)
+            .putInt(KEY_LAUNDRY_SNAPSHOT_IDLE, idle)
+            .putInt(KEY_LAUNDRY_SNAPSHOT_TOTAL, total)
+            .putLong(KEY_LAUNDRY_SNAPSHOT_UPDATED_AT, updatedAt)
+            .apply()
+    }
+
+    /** 退出登录 / 切换账号时清空非本人的洗衣房快照。 */
+    @Synchronized
+    fun clearLaundrySnapshot() {
+        prefs.edit()
+            .remove(KEY_LAUNDRY_SNAPSHOT_STORE)
+            .remove(KEY_LAUNDRY_SNAPSHOT_IDLE)
+            .remove(KEY_LAUNDRY_SNAPSHOT_TOTAL)
+            .remove(KEY_LAUNDRY_SNAPSHOT_UPDATED_AT)
+            .apply()
+    }
 
     /** 学习通稳定设备标识，用于官方 UA 与接口识别。 */
     val chaoxingUniqueId: String
@@ -227,6 +456,17 @@ class AppPreferences(context: Context) {
         prefs.edit().remove("$KEY_NOTIFIED_PREFIX$bucket").apply()
     }
 
+    /**
+     * 读取某个桶里已登记的条目集合。
+     *
+     * 出分提醒需要一次性把整个桶读出来交给 [com.ecut.campuspocket.data.grades.GradeAlertDiff]
+     * 做去重判断，而不是对每条成绩逐个 `markNotified` 试探 —— 后者的副作用是
+     * 「试探即登记」，会把本轮注定不推送的成绩也一起写进已通知集合。
+     */
+    @Synchronized
+    fun notifiedKeys(bucket: String): Set<String> =
+        prefs.getStringSet("$KEY_NOTIFIED_PREFIX$bucket", emptySet()).orEmpty().toSet()
+
     companion object {
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
         private const val KEY_AUTO_LOGIN = "auto_login"
@@ -237,7 +477,11 @@ class AppPreferences(context: Context) {
         private const val KEY_DEVICE_IDLE_REMINDERS = "device_idle_reminders"
         private const val KEY_ELECTRICITY_LOW_ALERT = "electricity_low_alert"
         private const val KEY_ELECTRICITY_LOW_THRESHOLD = "electricity_low_threshold"
+        private const val KEY_GRADE_REMINDERS = "grade_reminders"
+        private const val KEY_GRADE_CHECK_LAST_AT = "grade_check_last_at"
+        private const val KEY_GRADE_ALERTS_SEEDED = "grade_alerts_seeded"
         private const val KEY_LIVE_CAPSULE_ENABLED = "live_capsule_enabled"
+        private const val KEY_CAMPUS_RUN_CARD_ENABLED = "campus_run_card_enabled"
         private const val KEY_LAST_BUSY_HUILIFE = "last_busy_huilife_devices"
         private const val KEY_LAST_UJING_FULL = "last_ujing_store_full"
         private const val KEY_CHAOXING_UNIQUE_ID = "chaoxing_unique_id"
@@ -250,5 +494,22 @@ class AppPreferences(context: Context) {
         private const val KEY_HUILIFE_DEVICE_DETAILS = "huilife_device_details"
         private const val KEY_HUILIFE_CUSTOM_NAMES = "huilife_custom_device_names"
         private const val KEY_NOTIFIED_PREFIX = "notified_"
+
+        /** 4×1 宿舍看板小组件的常用洗衣房快照（分散的标量键，便于向前兼容）。 */
+        private const val KEY_LAUNDRY_SNAPSHOT_STORE = "laundry_snapshot_store_name"
+        private const val KEY_LAUNDRY_SNAPSHOT_IDLE = "laundry_snapshot_idle_count"
+        private const val KEY_LAUNDRY_SNAPSHOT_TOTAL = "laundry_snapshot_total_count"
+        private const val KEY_LAUNDRY_SNAPSHOT_UPDATED_AT = "laundry_snapshot_updated_at"
+
+        /** U净洗衣订单「首次观测到的最大总时长」轻缓存键（`orderId -> 秒` 的 JSON）。 */
+        private const val KEY_LAUNDRY_TOTAL_SECONDS = "ujing_laundry_total_seconds"
+
+        /**
+         * 洗衣总时长缓存条目上限。
+         *
+         * 单次洗衣通常只有 1–2 笔进行中订单，这里留 16 条足以覆盖「登录后连续洗了几次」
+         * 的窗口，同时保证 SharedPreferences 里的 JSON 永远很小、读取开销可忽略。
+         */
+        private const val LAUNDRY_TOTAL_CACHE_MAX = 16
     }
 }

@@ -57,6 +57,9 @@ private val dayLabels = listOf("周一", "周二", "周三", "周四", "周五",
 
 /**
  * 点击「+」后的快捷菜单：剪贴板智能识别 / 截图离线识别 / 手动添加课程 / 手动添加考试。
+ *
+ * @param onExportCalendar 非 null 时额外展示「导出日历 (.ics)」入口；
+ *   课表页与考试页共用本弹窗，因此两处都能从这里一键导出。
  */
 @Composable
 fun AddScheduleEntryDialog(
@@ -65,7 +68,8 @@ fun AddScheduleEntryDialog(
     onImportScreenshot: () -> Unit,
     onAddCourse: () -> Unit,
     onAddExam: () -> Unit,
-    onHolidayAdjust: (() -> Unit)? = null
+    onHolidayAdjust: (() -> Unit)? = null,
+    onExportCalendar: (() -> Unit)? = null
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -124,6 +128,17 @@ fun AddScheduleEntryDialog(
                         onClick = {
                             onDismiss()
                             onHolidayAdjust()
+                        }
+                    )
+                }
+                if (onExportCalendar != null) {
+                    ActionOptionRow(
+                        badge = "历",
+                        title = "导出日历 (.ics)",
+                        subtitle = "把本学期剩余课程与考试写入日历文件，可导入系统日历或其他日历应用",
+                        onClick = {
+                            onDismiss()
+                            onExportCalendar()
                         }
                     )
                 }

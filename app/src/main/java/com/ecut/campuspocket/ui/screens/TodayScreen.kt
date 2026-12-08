@@ -268,6 +268,7 @@ fun TodayScreen(
     onOpenUjing: () -> Unit = {},
     onOpenHyperWeather: () -> Unit = {},
     onOpenVpnPortal: () -> Unit = {},
+    onOpenCampusRun: () -> Unit = {},
     modifier: Modifier = Modifier,
     vpnAuthenticated: Boolean = false,
     scheduleViewModel: ScheduleViewModel = viewModel(factory = ScheduleViewModel.Factory),
@@ -277,7 +278,8 @@ fun TodayScreen(
     chaoxingViewModel: ChaoxingViewModel = viewModel(factory = ChaoxingViewModel.Factory),
     zhihuishuViewModel: ZhihuishuViewModel = viewModel(factory = ZhihuishuViewModel.Factory),
     huiLifeViewModel: HuiLifeViewModel = viewModel(factory = HuiLifeViewModel.Factory),
-    ujingViewModel: UjingViewModel = viewModel(factory = UjingViewModel.Factory)
+    ujingViewModel: UjingViewModel = viewModel(factory = UjingViewModel.Factory),
+    campusRunViewModel: CampusRunViewModel = viewModel(factory = CampusRunViewModel.Factory)
 ) {
     // 关键（跨午夜 / 跨课时止血）：`today` 与 `nowTime` 必须是可变状态，并在 ON_RESUME 时刷新。
     // 之前用 `remember { LocalDate.now() }` 固化，App 隔夜挂在后台再回到前台时仍停留在昨天：
@@ -301,6 +303,7 @@ fun TodayScreen(
     val countdownUiState by scheduleViewModel.todayCountdownUiState.collectAsStateWithLifecycle()
     val adjustmentsByDate = remember(adjustments) { adjustments.associateBy { it.targetDate } }
     val electricityDays by electricityViewModel.days.collectAsStateWithLifecycle()
+    val electricityForecast by electricityViewModel.forecast.collectAsStateWithLifecycle()
     val configVersion by AppContainer.runtimeConfig.version.collectAsStateWithLifecycle()
     val electricityConfigured = remember(configVersion) {
         AppContainer.runtimeConfig.get().hasElectricity
@@ -342,6 +345,20 @@ fun TodayScreen(
     val networkState by CampusNetworkStatus.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    // 校园跑进度卡：卡片开关读取本地偏好；关闭时下方那个 `item {}` 整块不渲染
+    // （不是渲染一个空 AppCard + Spacer），因此首页不会多出任何空隙。
+    // 这里用 mutableState + ON_RESUME 重新读一次，保证在「更多」里切开关后回来立刻生效。
+    var campusRunCardEnabled by remember {
+        mutableStateOf(AppContainer.preferences.campusRunCardEnabled)
+    }
+    val campusRunState by campusRunViewModel.state.collectAsStateWithLifecycle()
+    val campusRunStats = remember(campusRunState.goal, campusRunState.records, today) {
+        com.ecut.campuspocket.data.running.CampusRunCalculator.calculate(
+            goal = campusRunState.goal,
+            records = campusRunState.records,
+            today = today
+        )
+    }
     // 切回首页时的错峰静默刷新任务槽：只保留最后一次，避免快速来回切 Tab 时任务堆积。
     // 用普通可变字段（非 Compose State）持有 Job，任务替换不会触发任何重组。
     val resumeRefreshSlot = remember { ResumeRefreshSlot() }
@@ -402,6 +419,9 @@ fun TodayScreen(
         val currentDate = LocalDate.now()
         if (currentDate != today) today = currentDate
         nowTime = LocalTime.now()
+        // 校园跑卡片开关是在「更多」页改的：回到首页时同步一次，
+        // 保证关掉后立刻消失（且不留任何占位空间），打开后立刻出现。
+        campusRunCardEnabled = AppContainer.preferences.campusRunCardEnabled
         // 错峰刷新：切回首页时如果同步触发十几个 ViewModel 的静默刷新，
         // 会正好砸在「切 Tab 首帧布局 + 底栏滑块弹簧动画」的关键帧窗口里（120Hz 下直接掉帧）。
         // 因此统一延后 180ms；并先取消上一次尚未跑完的刷新任务，避免快速来回切 Tab 时任务堆积。
@@ -554,12 +574,29 @@ fun TodayScreen(
             )
         }
 
+        // 校园跑进度卡：`campusRunCardEnabled` 为 false 时**整块 item 都不进 LazyColumn**，
+        // 因此不会留下空卡片、空盒子或额外 Spacer，首页也没有多出来的 item 间距。
+        if (campusRunCardEnabled) {
+            item(key = "campus_run") {
+                CampusRunHomeCard(
+                    stats = campusRunStats,
+                    targetCount = campusRunState.goal.targetCount,
+                    targetDistanceKm = campusRunState.goal.targetDistanceKm,
+                    onOpenDetail = onOpenCampusRun,
+                    // +1 只写本机一条记录（默认里程），绝不向第三方提交任何内容。
+                    onQuickAdd = { campusRunViewModel.addManualRun() }
+                )
+            }
+        }
+
         if (electricityConfigured) {
             item {
                 ElectricitySection(
                     yesterday = yesterdayDay,
                     latestBalance = latestBalanceDay?.balance,
                     latestBalanceAt = latestBalanceDay?.updatedAt,
+                    forecastText = com.ecut.campuspocket.data.electricity.ElectricityForecast
+                        .formatShort(electricityForecast),
                     chartLabels = chartLabels,
                     chartValues = chartValues,
                     hasChartData = hasChartData,
@@ -2068,6 +2105,7 @@ private fun ElectricitySection(
     chartLabels: List<String>,
     chartValues: List<Float>,
     hasChartData: Boolean,
+    forecastText: String? = null,
     onOpenElectricity: () -> Unit
 ) {
     AppCard(onClick = onOpenElectricity) {
@@ -2107,6 +2145,31 @@ private fun ElectricitySection(
                     accent = WarningAmber,
                     modifier = Modifier.weight(1f)
                 )
+            }
+            // 预计可用天数：样本不足（forecastText == null）时整块不渲染，首页卡片高度不变。
+            if (forecastText != null) {
+                val lowBalance = latestBalance != null && latestBalance <= 0.0
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    StatusDot(
+                        color = if (lowBalance) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                        size = 5.dp
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = forecastText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (lowBalance) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        }
+                    )
+                }
             }
             if (hasChartData) {
                 Spacer(Modifier.height(14.dp))

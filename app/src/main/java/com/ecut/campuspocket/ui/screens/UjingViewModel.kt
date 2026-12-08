@@ -11,6 +11,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.ecut.campuspocket.AppContainer
 import com.ecut.campuspocket.data.location.CoordinateConverter
 import com.ecut.campuspocket.data.location.DeviceLocationProvider
+import com.ecut.campuspocket.data.notifications.LiveUpdateManager
 import com.ecut.campuspocket.data.remote.ujing.UJING_CAMPUSES
 import com.ecut.campuspocket.data.remote.ujing.UjingCampus
 import com.ecut.campuspocket.data.remote.ujing.UjingOrder
@@ -20,6 +21,7 @@ import com.ecut.campuspocket.data.remote.ujing.UjingStoreInfo
 import com.ecut.campuspocket.data.remote.ujing.UjingStoreRef
 import com.ecut.campuspocket.data.repository.UjingRepository
 import com.ecut.campuspocket.network.SessionExpiredException
+import com.ecut.campuspocket.widget.WidgetRefresher
 import kotlinx.coroutines.launch
 
 class UjingViewModel(
@@ -237,6 +239,7 @@ class UjingViewModel(
                     errors += "进行中订单：${error.message ?: "读取失败"}"
                     runningOrders
                 }
+                syncLaundryCapsule(runningOrders)
                 val fetchedStores = try {
                     repository.nearbyStores(queryLat, queryLng)
                 } catch (error: SessionExpiredException) {
@@ -305,14 +308,17 @@ class UjingViewModel(
                 hasSession = active
                 if (!active) {
                     runningOrders = emptyList()
+                    syncLaundryCapsule(emptyList())
                     return@launch
                 }
                 runningOrders = repository.runningOrders()
+                syncLaundryCapsule(runningOrders)
                 needsLogin = false
             } catch (_: SessionExpiredException) {
                 needsLogin = true
                 hasSession = false
                 runningOrders = emptyList()
+                syncLaundryCapsule(emptyList())
             } catch (_: Exception) {
                 // 静默轮询不打断用户当前页面
             } finally {
@@ -334,11 +340,13 @@ class UjingViewModel(
                 hasSession = active
                 if (!active) {
                     runningOrders = emptyList()
+                    syncLaundryCapsule(emptyList())
                     return@launch
                 }
                 runningOrders = runCatching { repository.runningOrders() }
                     .onFailure { if (it is SessionExpiredException) throw it }
                     .getOrDefault(runningOrders)
+                syncLaundryCapsule(runningOrders)
                 needsLogin = false
 
                 val now = System.currentTimeMillis()
@@ -382,6 +390,7 @@ class UjingViewModel(
                     if (info != null) {
                         storeInfo = info
                         lastHomeStoreRefreshAt = now
+                        cacheStoreSnapshot(info)
                         val primaryTag = info.devices.firstOrNull { it.deviceTypeId == 2 }
                             ?: info.devices.firstOrNull()
                         if (primaryTag != null) {
@@ -410,6 +419,7 @@ class UjingViewModel(
             try {
                 val info = repository.storeInfo(store.id)
                 storeInfo = info
+                cacheStoreSnapshot(info, fallbackName = store.name)
                 val tag = info.devices.firstOrNull { it.deviceTypeId == 2 }
                     ?: info.devices.firstOrNull()
                 if (tag != null) {
@@ -420,6 +430,7 @@ class UjingViewModel(
                 }
                 if (refreshOrders) {
                     runningOrders = repository.runningOrders()
+                    syncLaundryCapsule(runningOrders)
                     historyOrders = repository.historyOrders()
                 }
             } catch (error: SessionExpiredException) {
@@ -452,6 +463,31 @@ class UjingViewModel(
         }.getOrNull()
     }
 
+    /**
+     * 把最新拿到的洗衣房状态写进 `AppPreferences` 的轻量快照，并刷新 4×1 宿舍看板。
+     *
+     * 为什么单独抽一个函数而不是在两处各写一遍：`refreshHomeSummarySilently` 与
+     * `selectStore` 都会拿到 `UjingStoreInfo`，漏掉任意一处就会出现
+     * 「打开了洗衣房页、桌面看板却还显示未同步」的观感不一致。
+     *
+     * 空闲台数取所有设备类型的 `idle` 之和（「还有几个位置能洗」才是用户关心的），
+     * 总台数取所有设备类型的 `total` 之和，与 `CampusAlertWorker` 的满/空判定口径一致。
+     */
+    private fun cacheStoreSnapshot(info: UjingStoreInfo, fallbackName: String = "") {
+        runCatching {
+            val prefs = AppContainer.preferences
+            val idle = info.devices.sumOf { it.idle }
+            val total = info.devices.sumOf { it.total }
+            prefs.saveLaundrySnapshot(
+                storeName = info.storeName.ifBlank { fallbackName },
+                idleCount = idle,
+                totalCount = total
+            )
+        }
+        // 快照写入后立刻让桌面看板重绘（纯本地读取，不联网）
+        WidgetRefresher.refreshDormStatusFromContainer()
+    }
+
     fun logout() {
         viewModelScope.launch {
             repository.logout()
@@ -465,6 +501,37 @@ class UjingViewModel(
             historyOrders = emptyList()
             recentStores = emptyList()
             message = null
+            // 退出登录：撤下洗衣胶囊并清空总时长缓存，避免换账号后 orderId 串味
+            runCatching { AppContainer.applicationContext }.getOrNull()?.let { ctx ->
+                runCatching { LiveUpdateManager.cancelLaundryCountdown(ctx, sweepGroup = true) }
+            }
+            runCatching { AppContainer.preferences.clearLaundryTotalSeconds() }
+            runCatching { AppContainer.preferences.clearLaundrySnapshot() }
+            // 换账号 / 退出登录：桌面看板的洗衣房信息属于上一位用户，必须一起清掉
+            WidgetRefresher.refreshDormStatusFromContainer()
+        }
+    }
+
+    /**
+     * 把最新一次拉取到的进行中订单同步到洗衣实况胶囊。
+     *
+     * 走 `AppContainer.applicationContext` 直接触发，因此不需要 UI 层额外传 Context，
+     * 也不会因为页面切换 / 重建而漏推。开关与去抖都由
+     * [LiveUpdateManager.syncLaundryCapsuleFromOrders] 内部统一处理：
+     * - 未开开关 → 撤下；
+     * - 无进行中订单 → 撤下 ongoing 胶囊但保留已发出的一次性取衣提醒；
+     * - 有进行中订单 → 推送 / 覆盖同一条胶囊（进度单调递增）。
+     */
+    private fun syncLaundryCapsule(orders: List<UjingOrder>) {
+        val context = runCatching { AppContainer.applicationContext }.getOrNull() ?: return
+        val prefs = runCatching { AppContainer.preferences }.getOrNull() ?: return
+        runCatching {
+            LiveUpdateManager.syncLaundryCapsuleFromOrders(
+                context = context,
+                orders = orders,
+                remindersEnabled = prefs.deviceIdleReminders,
+                liveCapsuleEnabled = prefs.liveCapsuleEnabled
+            )
         }
     }
 
