@@ -1,6 +1,7 @@
 package com.ecut.campuspocket.ui.components
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
@@ -40,7 +41,7 @@ fun AppUpdateDialog(
                 )
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    text = "蓝奏云提取码：${AppLinks.LANZOU_FOLDER_PWD}",
+                    text = "推荐走国内高速直链（dl.ncxiaofeng.top）；蓝奏云提取码：${AppLinks.LANZOU_FOLDER_PWD}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -49,23 +50,35 @@ fun AppUpdateDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    onOpenUrl(info.apkDownloadUrl ?: info.releasePageUrl)
+                    onOpenUrl(AppLinks.FAST_DOWNLOAD)
                     onDismiss()
                 },
-                shape = RoundedCornerShape(12.dp)
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
             ) {
-                Text(if (info.apkDownloadUrl != null) "GitHub 下载" else "打开发布页")
+                Text("国内高速下载", maxLines = 1, softWrap = false)
             }
         },
         dismissButton = {
             Row {
                 TextButton(
                     onClick = {
+                        onOpenUrl(info.apkDownloadUrl ?: info.releasePageUrl)
+                        onDismiss()
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                ) { Text("GitHub", maxLines = 1, softWrap = false) }
+                TextButton(
+                    onClick = {
                         onOpenUrl(AppLinks.LANZOU_FOLDER)
                         onDismiss()
-                    }
-                ) { Text("蓝奏云下载") }
-                TextButton(onClick = onDismiss) { Text("稍后") }
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                ) { Text("蓝奏云", maxLines = 1, softWrap = false) }
+                TextButton(
+                    onClick = onDismiss,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                ) { Text("稍后", maxLines = 1, softWrap = false) }
             }
         }
     )

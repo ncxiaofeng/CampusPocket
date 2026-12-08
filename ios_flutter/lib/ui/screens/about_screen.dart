@@ -55,7 +55,7 @@ class _AboutScreenState extends State<AboutScreen> {
                 onPressed: () => Navigator.of(ctx).pop(),
                 child: const Text('稍后'),
               ),
-              FilledButton(
+              TextButton(
                 onPressed: () {
                   Navigator.of(ctx).pop();
                   launchUrl(
@@ -63,7 +63,17 @@ class _AboutScreenState extends State<AboutScreen> {
                     mode: LaunchMode.externalApplication,
                   );
                 },
-                child: const Text('前往下载 IPA'),
+                child: const Text('GitHub IPA'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  Navigator.of(ctx).pop();
+                  launchUrl(
+                    Uri.parse(AppLinks.fastDownload),
+                    mode: LaunchMode.externalApplication,
+                  );
+                },
+                child: const Text('国内高速下载'),
               ),
             ],
           ),
