@@ -76,6 +76,22 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!--
+                官网「返回冻小梨 App」按钮的回跳入口（cp_claim v2）：
+                `campuspocket://claim?code=XXXX-XXXX`。
+
+                - 只接受 scheme `campuspocket` + host `claim`，不注册 http(s) App Links，
+                  所以任意网站都无法用普通链接直接唤起本 App 的领取流程；
+                - 回跳只携带**领取码**（8 位短码，非密钥、非配置内容），
+                  解密用的临时 ECDH 私钥始终只存在于 App 进程内存；
+                - 与 launcher 的 intent-filter 分开声明，避免影响桌面入口的默认行为。
+            -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="campuspocket" android:host="claim" />
+            </intent-filter>
         </activity>
 
         <service

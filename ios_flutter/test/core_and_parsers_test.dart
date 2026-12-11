@@ -6,6 +6,7 @@ import 'package:campuspocket_ios/core/campus_endpoints.dart';
 import 'package:campuspocket_ios/core/coordinate_converter.dart';
 import 'package:campuspocket_ios/core/semester_config.dart';
 import 'package:campuspocket_ios/data/auth_repository.dart';
+import 'package:campuspocket_ios/data/claim_code.dart';
 import 'package:campuspocket_ios/data/models.dart';
 import 'package:campuspocket_ios/data/runtime_config.dart';
 import 'package:campuspocket_ios/data/secure_vault.dart';
@@ -235,8 +236,8 @@ void main() {
     });
   });
 
-  group('高级配置与一次性远程安全配置码', () {
-    test('解析 key=value 与 JSON 短键并校验远程白名单防 SSRF', () {
+  group('高级配置：本地文本导入与 cp_claim v2 领取码', () {
+    test('解析 key=value 与 JSON 短键；旧版 COS 预签名 v1 载荷不再被接受', () {
       final m1 = RuntimeConfigTextParser.parse(
         'electricity.operator.pwd=pwd1\nujing.hmac.key=key2\nhuilife.app.sign.salt=salt3',
       );
@@ -248,30 +249,32 @@ void main() {
       expect(m2[RuntimeConfigTextParser.keyElectricity], 'abc');
       expect(m2[RuntimeConfigTextParser.keyHuiLife], 'xyz');
 
-      // 合法腾讯云 COS /claim/ 预签名
-      final okClaim = RemoteConfigClaimParser.parse(jsonEncode({
+      // 旧版 cp_claim v1（腾讯云 COS 预签名 + DELETE）已彻底移除：
+      // 文本导入器认不出它，领取码规范化也不会把 URL 当码。
+      final legacyV1 = jsonEncode({
         'cp_claim': 1,
         'm': 'once',
         'g': 'https://bucket-123.cos.ap-shanghai.myqcloud.com/claim/abc.json?q-signature=0123456789abcdef0123456789abcdef01234567',
         'ds': 'abcdef0123456789abcdef0123456789abcdef01',
-      }));
-      expect(okClaim, isNotNull);
-      expect(okClaim!.mode, RemoteClaimMode.once);
-      expect(okClaim.deleteUrl, contains('abcdef0123456789abcdef0123456789abcdef01'));
-
-      // 恶意 HTTP 或非白名单域名必须拦截
+      });
+      expect(RuntimeConfigTextParser.parse(legacyV1), isEmpty);
+      expect(ClaimCode.normalize(legacyV1), isNull);
       expect(
-        RemoteConfigClaimParser.parse(jsonEncode({
-          'cp_claim': 1,
-          'g': 'http://172.20.130.13/claim/a?q-signature=123',
-        })),
+        ClaimDeepLink.parse(
+          'https://bucket-123.cos.ap-shanghai.myqcloud.com/claim/abc.json',
+        ),
         isNull,
       );
+
+      // v2 领取码：8 位短码 + campuspocket://claim 深链。
+      expect(ClaimCode.normalize('abcd-efgh'), 'ABCDEFGH');
       expect(
-        RemoteConfigClaimParser.parse(jsonEncode({
-          'cp_claim': 1,
-          'g': 'https://evil.com/claim/a?q-signature=123',
-        })),
+        ClaimDeepLink.parse('campuspocket://claim?code=ABCD-EFGH')?.code,
+        'ABCDEFGH',
+      );
+      expect(ClaimDeepLink.parse('campuspocket://claim'), isNotNull);
+      expect(
+        ClaimDeepLink.parse('https://evil.com/claim?code=ABCD-EFGH'),
         isNull,
       );
     });

@@ -1,10 +1,11 @@
 import 'dart:convert';
-import 'dart:io';
 
-import '../network/campus_http_client.dart';
 import 'secure_vault.dart';
 
 /// 运行期第三方参数配置（绝不内置在 IPA 或公开代码中，仅保存在本机 Keychain）。
+///
+/// 获取方式：`cp_claim` v2「从官网安全获取配置」（见 `claim_client.dart`）
+/// 或手动粘贴 `key=value`。旧版 COS 预签名 `cp_claim` v1 解析与 DELETE 已彻底移除。
 class RuntimeConfig {
   final String electricityOperatorPwd;
   final String ujingHmacKey;
@@ -101,6 +102,8 @@ class RuntimeConfigStore {
 }
 
 /// 解析三行 `key=value` 或 JSON `{"e","u","h"}` 批量配置文本。
+///
+/// 只处理本地明文粘贴；远程配置码走 `cp_claim` v2，不再在这里出现。
 class RuntimeConfigTextParser {
   static const String keyElectricity = 'electricity.operator.pwd';
   static const String keyUjing = 'ujing.hmac.key';
@@ -148,144 +151,4 @@ class RuntimeConfigTextParser {
         keyHuiLife || 'h' => keyHuiLife,
         _ => null,
       };
-}
-
-enum RemoteClaimMode { once, group }
-
-class RemoteConfigClaim {
-  final String getUrl;
-  final String? deleteUrl;
-  final RemoteClaimMode mode;
-  final int expiresAtEpochSec;
-
-  const RemoteConfigClaim({
-    required this.getUrl,
-    required this.deleteUrl,
-    required this.mode,
-    this.expiresAtEpochSec = 0,
-  });
-}
-
-class RemoteClaimOutcome {
-  final Map<String, String> values;
-  final RemoteClaimMode mode;
-  final bool burned;
-
-  const RemoteClaimOutcome({
-    required this.values,
-    required this.mode,
-    required this.burned,
-  });
-}
-
-/// 一次性 / 限时远程安全配置码解析器（严格白名单防 SSRF）。
-class RemoteConfigClaimParser {
-  static RemoteConfigClaim? parse(String raw) {
-    final text = raw.trim();
-    if (!text.startsWith('{')) return null;
-    try {
-      final obj = jsonDecode(text);
-      if (obj is! Map<String, dynamic>) return null;
-      if (obj['cp_claim'] != 1) return null;
-
-      final getUrl = '${obj['g'] ?? ''}'.trim();
-      if (!isAllowedClaimUrl(getUrl)) return null;
-
-      final modeText = '${obj['m'] ?? ''}'.trim().toLowerCase();
-      final mode =
-          modeText == 'group' ? RemoteClaimMode.group : RemoteClaimMode.once;
-      final exp = (obj['exp'] is num)
-          ? (obj['exp'] as num).toInt()
-          : int.tryParse('${obj['exp'] ?? ''}') ?? 0;
-
-      final explicitDel = '${obj['d'] ?? ''}'.trim();
-      final delSig = '${obj['ds'] ?? ''}'.trim();
-      String? deleteUrl;
-      if (mode == RemoteClaimMode.once) {
-        if (explicitDel.isNotEmpty && isAllowedClaimUrl(explicitDel)) {
-          deleteUrl = explicitDel;
-        } else if (RegExp(r'^[0-9a-fA-F]{40}$').hasMatch(delSig)) {
-          deleteUrl = deriveDeleteUrl(getUrl, delSig);
-        }
-      }
-      return RemoteConfigClaim(
-        getUrl: getUrl,
-        deleteUrl: deleteUrl,
-        mode: mode,
-        expiresAtEpochSec: exp,
-      );
-    } catch (_) {
-      return null;
-    }
-  }
-
-  static bool isAllowedClaimUrl(String url) {
-    final uri = Uri.tryParse(url);
-    if (uri == null || uri.scheme.toLowerCase() != 'https') return false;
-    final host = uri.host.toLowerCase();
-    if (!host.endsWith('.myqcloud.com') || host.length <= '.myqcloud.com'.length) {
-      return false;
-    }
-    if (!uri.path.startsWith('/claim/')) return false;
-    final sig = uri.queryParameters['q-signature'];
-    return sig != null && sig.trim().isNotEmpty;
-  }
-
-  static String? deriveDeleteUrl(String getUrl, String deleteSig) {
-    final uri = Uri.tryParse(getUrl);
-    if (uri == null) return null;
-    final sig = uri.queryParameters['q-signature'];
-    if (sig == null || sig.trim().isEmpty) return null;
-    final params = Map<String, String>.from(uri.queryParameters);
-    params['q-signature'] = deleteSig;
-    return uri.replace(queryParameters: params).toString();
-  }
-}
-
-class RemoteConfigClaimClient {
-  RemoteConfigClaimClient(this._httpClient);
-
-  static const int _maxBodyBytes = 4096;
-  final CampusHttpClient _httpClient;
-
-  Future<RemoteClaimOutcome> claim(RemoteConfigClaim claim) async {
-    final resp = await _httpClient.get(
-      claim.getUrl,
-      followRedirects: false,
-      useCookies: false,
-    );
-    if (resp.statusCode == 404) {
-      throw const HttpException('该配置码已被领取或已失效');
-    }
-    if (resp.statusCode == 403) {
-      throw const HttpException('该配置码已过期或无访问权限，请向分享者重新获取');
-    }
-    if (!resp.isSuccessful) {
-      throw HttpException('配置码拉取失败（HTTP ${resp.statusCode}）');
-    }
-    if (utf8.encode(resp.body).length > _maxBodyBytes) {
-      throw const HttpException('配置码内容异常（体积超限）');
-    }
-    final values = RuntimeConfigTextParser.parse(resp.body);
-    if (values.isEmpty) {
-      throw const HttpException('配置码内没有识别到有效参数');
-    }
-    var burned = false;
-    if (claim.mode == RemoteClaimMode.once &&
-        claim.deleteUrl != null &&
-        claim.deleteUrl!.isNotEmpty) {
-      try {
-        final del = await _httpClient.delete(
-          claim.deleteUrl!,
-          useCookies: false,
-        );
-        burned = del.isSuccessful || del.statusCode == 404;
-      } catch (_) {}
-    }
-    return RemoteClaimOutcome(
-      values: values,
-      mode: claim.mode,
-      burned: burned,
-    );
-  }
 }

@@ -14,6 +14,8 @@ import 'core/schedule_exam_fusion.dart';
 import 'core/schedule_text_parser.dart';
 import 'core/semester_config.dart';
 import 'data/auth_repository.dart';
+import 'data/claim_client.dart';
+import 'data/claim_device_key.dart';
 import 'data/models.dart';
 import 'data/platform_bridges.dart';
 import 'data/runtime_config.dart';
@@ -48,7 +50,11 @@ class CampusAppState extends ChangeNotifier {
       httpClient: httpClient,
       authRepository: authRepository,
     );
-    remoteClaimClient = RemoteConfigClaimClient(httpClient);
+    remoteClaimClient = CpClaimV2Client(
+      transport: CampusHttpClaimTransport(httpClient),
+      deviceKeyStore: claimDeviceKeyStore,
+      platform: 'ios',
+    );
     jwAdapter = JwAdapter(
       httpClient: httpClient,
       ssoManager: ssoManager,
@@ -109,7 +115,11 @@ class CampusAppState extends ChangeNotifier {
   late final CampusNetworkStatus networkStatus;
   late final CasSsoManager ssoManager;
   late final CasAutoLogin casAutoLogin;
-  late final RemoteConfigClaimClient remoteClaimClient;
+
+  /// `cp_claim` v2 官网安全领取：设备签名密钥（Keychain）→ 客户端 → 本次会话（仅内存）。
+  late final ClaimDeviceKeyStore claimDeviceKeyStore = ClaimDeviceKeyStore(_vault);
+  final ClaimSessionStore claimSessions = ClaimSessionStore();
+  late final CpClaimV2Client remoteClaimClient;
   late final JwAdapter jwAdapter;
   late final CampusCardClient cardClient;
   late final ElectricityClient electricityClient;
@@ -1276,6 +1286,67 @@ class CampusAppState extends ChangeNotifier {
   }
 
   // ---- 高级配置 & 自动登录 ----
+
+  /// 当前仍有效的本机领取会话（临时 ECDH 私钥只存内存，过期即销毁）。
+  ActiveClaimSession? get activeClaimSession => claimSessions.current;
+
+  /// 向官网申请本机领取码（`POST /api/claim/init`）。
+  ///
+  /// 每次都会生成新的临时 ECDH 密钥对；会话只保存在内存，进程结束即失效。
+  Future<ActiveClaimSession> startClaim() async {
+    final session = await remoteClaimClient.initClaim();
+    claimSessions.put(session);
+    notifyListeners();
+    return session;
+  }
+
+  /// 拉取并解密官网配置信封（`POST /api/claim/fetch`）。
+  ///
+  /// pending 时返回 `ready == false`，由页面提示「等待官网验证完成」；
+  /// ready 时把非空字段写入 Keychain 并标记 sealedFields。
+  Future<ClaimFetchResult> pullClaim(ActiveClaimSession session) async {
+    final result = await remoteClaimClient.fetchClaim(session);
+    if (!result.ready) {
+      notifyListeners();
+      return result;
+    }
+    claimSessions.clear();
+    final previous = runtimeConfig;
+    var e = previous.electricityOperatorPwd;
+    var u = previous.ujingHmacKey;
+    var h = previous.huilifeAppSignSalt;
+    final sealed = Set<String>.from(previous.sealedFields);
+    final electricity = result.values[RuntimeConfigTextParser.keyElectricity];
+    if (electricity != null) {
+      e = electricity;
+      sealed.add('e');
+    }
+    final ujing = result.values[RuntimeConfigTextParser.keyUjing];
+    if (ujing != null) {
+      u = ujing;
+      sealed.add('u');
+    }
+    final huilife = result.values[RuntimeConfigTextParser.keyHuiLife];
+    if (huilife != null) {
+      h = huilife;
+      sealed.add('h');
+    }
+    await updateRuntimeConfig(
+      RuntimeConfig(
+        electricityOperatorPwd: e,
+        ujingHmacKey: u,
+        huilifeAppSignSalt: h,
+        sealedFields: sealed,
+      ),
+    );
+    return result;
+  }
+
+  /// 取消本次领取：立刻销毁临时密钥。
+  void cancelClaim() {
+    claimSessions.clear();
+    notifyListeners();
+  }
 
   Future<void> updateRuntimeConfig(RuntimeConfig config) async {
     await runtimeConfigStore.update(config);

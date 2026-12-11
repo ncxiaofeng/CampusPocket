@@ -1,10 +1,8 @@
 package com.ecut.campuspocket.ui.screens
 
-import android.Manifest
-import android.content.pm.PackageManager
+import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -30,7 +28,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -48,31 +49,39 @@ import androidx.compose.ui.unit.sp
 import com.ecut.campuspocket.AppContainer
 import com.ecut.campuspocket.data.AppLinks
 import com.ecut.campuspocket.data.ElectricityLinkParser
-import com.ecut.campuspocket.data.RemoteClaimMode
-import com.ecut.campuspocket.data.RemoteConfigClaim
-import com.ecut.campuspocket.data.RemoteConfigClaimParser
 import com.ecut.campuspocket.data.RuntimeConfig
 import com.ecut.campuspocket.data.RuntimeConfigTextParser
+import com.ecut.campuspocket.data.claim.ActiveClaimSession
+import com.ecut.campuspocket.data.claim.ClaimCode
+import com.ecut.campuspocket.data.claim.ClaimException
+import com.ecut.campuspocket.data.claim.ClaimFetchResult
 import com.ecut.campuspocket.ui.components.AppCard
 import com.ecut.campuspocket.ui.components.IconBadge
 import com.ecut.campuspocket.ui.theme.ErrorRed
 import com.ecut.campuspocket.ui.theme.TealPrimary
 import com.ecut.campuspocket.ui.theme.WarningAmber
-import io.github.g00fy2.quickie.QRResult
-import io.github.g00fy2.quickie.ScanCustomCode
-import io.github.g00fy2.quickie.config.BarcodeFormat
-import io.github.g00fy2.quickie.config.ScannerConfig
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
  * 运行期第三方参数。APK 不再内嵌这些值，升级覆盖安装也不会丢。
+ *
+ * 获取方式只剩两条：
+ * 1. 「从官网安全获取配置」——`cp_claim` v2 设备绑定加密签发（推荐）；
+ * 2. 手动输入 / 粘贴 `key=value`（高级用户兜底）。
+ *
+ * 旧版 COS 预签名 `cp_claim` v1（扫码 / 粘贴 JSON 载荷 + 阅后即焚 DELETE）已彻底移除。
  */
 @Composable
 fun RuntimeConfigScreen(
     onBack: () -> Unit,
+    /** 官网 `campuspocket://claim?code=...` 回跳携带的领取码（可为空）。 */
+    initialClaimCode: String = "",
     modifier: Modifier = Modifier
 ) {
     val store = AppContainer.runtimeConfig
+    val claimClient = AppContainer.claimClient
+    val claimSessions = AppContainer.claimSessionStore
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val initial = remember { store.get() }
@@ -81,74 +90,174 @@ fun RuntimeConfigScreen(
     var huilife by remember { mutableStateOf(initial.huilifeAppSignSalt) }
     var sealedFields by remember { mutableStateOf(initial.sealedFields) }
     var reveal by remember { mutableStateOf(false) }
-    var claiming by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+
+    var claimSession by remember { mutableStateOf(claimSessions.current()) }
+    var claimBusy by remember { mutableStateOf(false) }
+    var claimMessage by remember { mutableStateOf<String?>(null) }
+    var claimRemainingSec by remember { mutableLongStateOf(0L) }
     val context = LocalContext.current
 
-    fun claimRemoteConfig(claim: RemoteConfigClaim, source: String) {
-        if (claiming) return
-        claiming = true
-        message = "正在安全拉取配置码…"
+    // 倒计时：只用于「有效期剩余 mm:ss」提示，不参与任何密钥生命周期决策。
+    LaunchedEffect(claimSession) {
+        while (true) {
+            val session = claimSession ?: break
+            val remaining = session.expiresAtEpochSec - System.currentTimeMillis() / 1000L
+            claimRemainingSec = remaining.coerceAtLeast(0L)
+            if (remaining <= 0L) {
+                claimSessions.clear()
+                claimSession = null
+                claimMessage = "领取码已过期，请重新获取本机领取码"
+                break
+            }
+            delay(1_000L)
+        }
+    }
+
+    fun applyClaimValues(result: ClaimFetchResult.Ready, source: String) {
+        val current = store.get()
+        var nextElectricity = current.electricityOperatorPwd
+        var nextUjing = current.ujingHmacKey
+        var nextHuilife = current.huilifeAppSignSalt
+        val nextSealed = current.sealedFields.toMutableSet()
+        val importedLabels = mutableListOf<String>()
+
+        result.values[RuntimeConfigTextParser.KEY_ELECTRICITY]?.let {
+            nextElectricity = it
+            nextSealed.add("e")
+            importedLabels.add("电费")
+        }
+        result.values[RuntimeConfigTextParser.KEY_UJING]?.let {
+            nextUjing = it
+            nextSealed.add("u")
+            importedLabels.add("U净")
+        }
+        result.values[RuntimeConfigTextParser.KEY_HUILIFE]?.let {
+            nextHuilife = it
+            nextSealed.add("h")
+            importedLabels.add("798设备控制")
+        }
+
+        val merged = RuntimeConfig(
+            electricityOperatorPwd = nextElectricity,
+            ujingHmacKey = nextUjing,
+            huilifeAppSignSalt = nextHuilife,
+            sealedFields = nextSealed
+        )
+        runCatching { store.update(merged) }.fold(
+            onSuccess = {
+                electricity = merged.electricityOperatorPwd
+                ujing = merged.ujingHmacKey
+                huilife = merged.huilifeAppSignSalt
+                sealedFields = store.get().sealedFields
+                val items = importedLabels.joinToString("、")
+                claimMessage = "已从${source}导入（${items}），本机已加密锁定，返回即可生效"
+            },
+            onFailure = { error ->
+                claimMessage = "配置已解密，但本机加密保存失败：${error.message ?: "Keystore 不可用"}"
+            }
+        )
+    }
+
+    fun pullClaim(session: ActiveClaimSession, source: String) {
+        if (claimBusy) return
+        claimBusy = true
+        claimMessage = "正在向官网拉取并解密配置…"
         scope.launch {
             try {
-                AppContainer.remoteConfigClaimClient.claim(claim).fold(
-                    onSuccess = { outcome ->
-                        val current = store.get()
-                        var nextElectricity = current.electricityOperatorPwd
-                        var nextUjing = current.ujingHmacKey
-                        var nextHuilife = current.huilifeAppSignSalt
-                        val nextSealed = current.sealedFields.toMutableSet()
-                        val importedLabels = mutableListOf<String>()
+                when (val result = claimClient.fetchClaim(session)) {
+                    is ClaimFetchResult.Pending ->
+                        claimMessage = "等待官网验证完成，请先在网页提交兑换码"
 
-                        outcome.values[RuntimeConfigTextParser.KEY_ELECTRICITY]?.let {
-                            nextElectricity = it
-                            nextSealed.add("e")
-                            importedLabels.add("电费")
-                        }
-                        outcome.values[RuntimeConfigTextParser.KEY_UJING]?.let {
-                            nextUjing = it
-                            nextSealed.add("u")
-                            importedLabels.add("U净")
-                        }
-                        outcome.values[RuntimeConfigTextParser.KEY_HUILIFE]?.let {
-                            nextHuilife = it
-                            nextSealed.add("h")
-                            importedLabels.add("798设备控制")
-                        }
-
-                        val merged = RuntimeConfig(
-                            electricityOperatorPwd = nextElectricity,
-                            ujingHmacKey = nextUjing,
-                            huilifeAppSignSalt = nextHuilife,
-                            sealedFields = nextSealed
-                        )
-                        runCatching { store.update(merged) }.fold(
-                            onSuccess = {
-                                electricity = merged.electricityOperatorPwd
-                                ujing = merged.ujingHmacKey
-                                huilife = merged.huilifeAppSignSalt
-                                sealedFields = store.get().sealedFields
-                                val items = importedLabels.joinToString("、")
-                                message = when {
-                                    outcome.mode == RemoteClaimMode.ONCE && outcome.burned ->
-                                        "已从${source}安全导入（${items}）并销毁云端一次性凭证，返回即可生效"
-                                    outcome.mode == RemoteClaimMode.ONCE ->
-                                        "已从${source}安全导入（${items}），本机已加密锁定，返回即可生效"
-                                    else ->
-                                        "已从${source}安全导入（${items}，限时配置码），本机已加密锁定，返回即可生效"
-                                }
-                            },
-                            onFailure = { err ->
-                                message = "配置拉取成功，但本机加密保存失败：${err.message ?: "Keystore 不可用"}"
-                            }
-                        )
-                    },
-                    onFailure = { err ->
-                        message = err.message ?: "配置码拉取失败，请检查网络后重试"
+                    is ClaimFetchResult.Ready -> {
+                        applyClaimValues(result, source)
+                        // 已完成：临时会话（含已销毁的临时私钥引用）立刻从内存容器摘除。
+                        claimSessions.clear()
+                        claimSession = null
+                        claimRemainingSec = 0L
                     }
-                )
+                }
+            } catch (error: ClaimException) {
+                claimMessage = error.message ?: "拉取配置失败，请稍后重试"
+                if (error.httpStatus == 404) {
+                    // 会话已过期 / 已被领取：本机临时密钥留着也没用了。
+                    claimSessions.clear()
+                    claimSession = null
+                }
+            } catch (error: Exception) {
+                claimMessage = "拉取配置失败：${error.message ?: "未知错误"}"
             } finally {
-                claiming = false
+                claimBusy = false
+            }
+        }
+    }
+
+    fun startClaim() {
+        if (claimBusy) return
+        claimBusy = true
+        claimMessage = "正在向官网申请本机领取码…"
+        scope.launch {
+            try {
+                val session = claimClient.initClaim()
+                claimSessions.put(session)
+                claimSession = session
+                claimRemainingSec = (session.expiresAtEpochSec - System.currentTimeMillis() / 1000L)
+                    .coerceAtLeast(0L)
+                claimMessage = "请复制下方领取码，点击「打开官网验证」后在网页提交兑换码"
+            } catch (error: ClaimException) {
+                claimMessage = error.message ?: "领取码申请失败，请稍后重试"
+            } catch (error: Exception) {
+                claimMessage = "领取码申请失败：${error.message ?: "未知错误"}"
+            } finally {
+                claimBusy = false
+            }
+        }
+    }
+
+    fun cancelClaim() {
+        claimSessions.clear()
+        claimSession = null
+        claimMessage = "已取消本次领取，临时密钥已清除"
+    }
+
+    fun copyClaimCode(session: ActiveClaimSession) {
+        clipboard.setText(AnnotatedString(ClaimCode.format(session.code)))
+        Toast.makeText(context, "领取码已复制", Toast.LENGTH_SHORT).show()
+    }
+
+    fun openClaimPage(session: ActiveClaimSession) {
+        val opened = runCatching {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(session.claimUrl))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }.isSuccess
+        if (!opened) {
+            claimMessage = "没有找到可用浏览器，请手动访问 ${session.claimUrl}"
+        }
+    }
+
+    // 官网验证完成 → 深链回跳：同一进程内临时私钥仍在，自动拉取一次。
+    LaunchedEffect(initialClaimCode) {
+        if (initialClaimCode.isBlank()) return@LaunchedEffect
+        val normalizedCode = ClaimCode.normalize(initialClaimCode)
+        val session = claimSessions.current()
+        when {
+            session != null && normalizedCode != null &&
+                ClaimCode.normalize(session.code) == normalizedCode -> {
+                claimSession = session
+                pullClaim(session, "官网回跳")
+            }
+
+            session != null -> {
+                claimSession = session
+                claimMessage = "官网回跳的领取码与本次会话不一致；请确认网页上提交的是当前领取码"
+            }
+
+            else -> {
+                claimMessage = "已从官网返回，但本机的临时密钥已随进程结束清除；" +
+                    "出于安全必须重新获取本机领取码"
             }
         }
     }
@@ -156,11 +265,6 @@ fun RuntimeConfigScreen(
     fun applyConfigText(text: String, source: String) {
         if (text.isBlank()) {
             message = "${source}内容为空"
-            return
-        }
-        val remoteClaim = RemoteConfigClaimParser.parse(text)
-        if (remoteClaim != null) {
-            claimRemoteConfig(remoteClaim, source)
             return
         }
         val values = RuntimeConfigTextParser.parse(text)
@@ -183,7 +287,7 @@ fun RuntimeConfigScreen(
         }
         sealedFields = nextSealed
         message = if (found == 0) {
-            "没有识别到配置内容；支持安全配置码、key=value 或 JSON"
+            "没有识别到配置内容；支持 key=value 或 JSON（远程配置码请用上方「从官网安全获取配置」）"
         } else {
             "已从${source}导入 $found 项，检查后点保存"
         }
@@ -191,48 +295,6 @@ fun RuntimeConfigScreen(
 
     fun importFromClipboard() {
         applyConfigText(clipboard.getText()?.text.orEmpty(), "剪贴板")
-    }
-
-    val scanner = rememberLauncherForActivityResult(ScanCustomCode()) { result ->
-        when (result) {
-            is QRResult.QRSuccess -> {
-                val raw = result.content.rawValue.orEmpty()
-                applyConfigText(raw, "二维码")
-            }
-
-            is QRResult.QRError -> Toast.makeText(
-                context,
-                "扫码失败：${result.exception.localizedMessage ?: "请调整距离后重试"}",
-                Toast.LENGTH_LONG
-            ).show()
-
-            QRResult.QRMissingPermission -> Toast.makeText(
-                context,
-                "需要相机权限才能扫码",
-                Toast.LENGTH_LONG
-            ).show()
-
-            QRResult.QRUserCanceled -> Unit
-        }
-    }
-    val cameraPermission = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            scanner.launch(configScanner())
-        } else {
-            Toast.makeText(context, "需要相机权限才能扫码", Toast.LENGTH_LONG).show()
-        }
-    }
-
-    fun launchConfigScan() {
-        if (context.checkSelfPermission(Manifest.permission.CAMERA) ==
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            scanner.launch(configScanner())
-        } else {
-            cameraPermission.launch(Manifest.permission.CAMERA)
-        }
     }
 
     fun importElectricityLink() {
@@ -248,6 +310,8 @@ fun RuntimeConfigScreen(
     }
 
     fun save() {
+        if (saving) return
+        saving = true
         runCatching {
             val updated = RuntimeConfig(
                 electricityOperatorPwd = electricity.trim(),
@@ -261,6 +325,7 @@ fun RuntimeConfigScreen(
             onSuccess = { message = "已加密保存，返回后重新同步即可" },
             onFailure = { message = "保存失败：${it.message ?: "Keystore 不可用"}" }
         )
+        saving = false
     }
 
     Column(
@@ -326,6 +391,121 @@ fun RuntimeConfigScreen(
             item {
                 AppCard {
                     Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconBadge(text = "码", color = TealPrimary, size = 36.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "从官网安全获取配置",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    "设备绑定加密签发（cp_claim v2），官网只下发密文信封",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "1）点「获取本机领取码」生成 8 位设备短码；" +
+                                "2）点「打开官网验证」在网页提交兑换码；" +
+                                "3）回到本页点「已完成验证，拉取配置」（从网页回跳会自动触发）。" +
+                                "配置以 AES-256-GCM 密文传输，只有本机临时密钥能解开。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(10.dp))
+
+                        val session = claimSession
+                        if (session == null) {
+                            Button(
+                                onClick = { startClaim() },
+                                enabled = !claimBusy,
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("获取本机领取码") }
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        color = TealPrimary.copy(alpha = 0.08f),
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                            ) {
+                                Text(
+                                    "设备领取码",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        ClaimCode.format(session.code),
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = TealPrimary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(
+                                        onClick = { copyClaimCode(session) },
+                                        contentPadding = PaddingValues(horizontal = 8.dp)
+                                    ) { Text("复制") }
+                                }
+                                Text(
+                                    "有效期剩余 ${formatClaimRemaining(claimRemainingSec)}（过期需重新获取）",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedButton(
+                                    onClick = { openClaimPage(session) },
+                                    enabled = !claimBusy,
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("打开官网验证") }
+                                Button(
+                                    onClick = { pullClaim(session, "官网安全配置") },
+                                    enabled = !claimBusy,
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("已完成验证，拉取配置") }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (claimBusy) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                }
+                                TextButton(
+                                    onClick = { cancelClaim() },
+                                    enabled = !claimBusy,
+                                    contentPadding = PaddingValues(horizontal = 0.dp)
+                                ) { Text("取消本次领取", color = ErrorRed) }
+                            }
+                        }
+
+                        claimMessage?.let { text ->
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                AppCard {
+                    Column {
                         Text("电费 · operatorPwd", style = MaterialTheme.typography.titleSmall)
                         Spacer(Modifier.height(8.dp))
                         if ("e" in sealedFields && electricity.isNotBlank()) {
@@ -333,7 +513,7 @@ fun RuntimeConfigScreen(
                                 onClear = {
                                     electricity = ""
                                     sealedFields = sealedFields - "e"
-                                    message = "已清除电费配置，点「保存配置」生效或重新扫码导入"
+                                    message = "已清除电费配置，点「保存配置」生效或重新获取安全配置"
                                 }
                             )
                         } else {
@@ -362,7 +542,7 @@ fun RuntimeConfigScreen(
                         Spacer(Modifier.height(8.dp))
                         TextButton(
                             onClick = { importElectricityLink() },
-                            enabled = !claiming,
+                            enabled = !claimBusy,
                             contentPadding = PaddingValues(horizontal = 0.dp)
                         ) { Text("从剪贴板链接导入（需含 operatorPwd）") }
                     }
@@ -426,33 +606,14 @@ fun RuntimeConfigScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
                         onClick = { save() },
-                        enabled = !claiming,
+                        enabled = !saving && !claimBusy,
                         modifier = Modifier.weight(1f)
                     ) { Text("保存配置") }
                     TextButton(
                         onClick = { importFromClipboard() },
-                        enabled = !claiming,
+                        enabled = !claimBusy,
                         contentPadding = PaddingValues(horizontal = 10.dp)
                     ) { Text("从剪贴板导入") }
-                }
-            }
-
-            item {
-                OutlinedButton(
-                    onClick = { launchConfigScan() },
-                    enabled = !claiming,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    if (claiming) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("正在安全拉取配置码…")
-                    } else {
-                        Text("扫码导入配置（支持一次性 / 限时安全码）")
-                    }
                 }
             }
 
@@ -476,9 +637,9 @@ fun RuntimeConfigScreen(
                 AppCard(containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.05f)) {
                     Column {
                         Text(
-                            "支持扫描分享者生成的一次性（阅后即焚）或限时安全配置二维码；" +
-                                "扫码后将自动加密保存到本机并锁定防明文查看，无法二次转发。" +
-                                "如需获取配置码或反馈问题，可加入 QQ 交流群 ${AppLinks.QQ_GROUP_NUMBER}。",
+                            "安全说明：官网不保存本机设备私钥，配置明文只以 AES-256-GCM 密文形式" +
+                                "下发一次；一次性兑换码在服务端原子核销，信封被拉取后立即失效。" +
+                                "如需获取兑换码或反馈问题，可加入 QQ 交流群 ${AppLinks.QQ_GROUP_NUMBER}。",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -508,7 +669,7 @@ fun RuntimeConfigScreen(
                         sealedFields = emptySet()
                         message = "已清空本机保存的三项配置"
                     },
-                    enabled = !claiming,
+                    enabled = !claimBusy,
                     contentPadding = PaddingValues(0.dp)
                 ) { Text("清空已保存配置", color = ErrorRed) }
             }
@@ -516,12 +677,11 @@ fun RuntimeConfigScreen(
     }
 }
 
-private fun configScanner(): ScannerConfig = ScannerConfig.build {
-    setBarcodeFormats(listOf(BarcodeFormat.QR_CODE))
-    setHapticSuccessFeedback(true)
-    setShowTorchToggle(true)
-    setShowCloseButton(true)
-    setKeepScreenOn(true)
+private fun formatClaimRemaining(seconds: Long): String {
+    val safe = seconds.coerceAtLeast(0L)
+    val minutes = safe / 60
+    val rest = safe % 60
+    return "${minutes}分${rest.toString().padStart(2, '0')}秒"
 }
 
 @Composable

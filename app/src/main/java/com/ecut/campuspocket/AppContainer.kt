@@ -3,8 +3,12 @@ package com.ecut.campuspocket
 import android.content.Context
 import com.ecut.campuspocket.data.AppPreferences
 import com.ecut.campuspocket.data.CredentialVault
-import com.ecut.campuspocket.data.RemoteConfigClaimClient
 import com.ecut.campuspocket.data.RuntimeConfigStore
+import com.ecut.campuspocket.data.claim.AndroidClaimDeviceKeyStore
+import com.ecut.campuspocket.data.claim.ClaimSessionStore
+import com.ecut.campuspocket.data.claim.CpClaimV2Client
+import com.ecut.campuspocket.data.claim.DEFAULT_CLAIM_BASE_URL
+import com.ecut.campuspocket.data.claim.OkHttpClaimTransport
 import com.ecut.campuspocket.data.local.CampusDatabase
 import com.ecut.campuspocket.data.location.DeviceLocationProvider
 import com.ecut.campuspocket.data.remote.ElectricitySource
@@ -82,14 +86,33 @@ object AppContainer {
         RuntimeConfigStore(requireContext())
     }
 
-    /** 远程一次性 / 限时配置二维码拉取与阅后即焚客户端；不携带校内 Cookie 且禁止重定向。 */
-    val remoteConfigClaimClient: RemoteConfigClaimClient by lazy {
-        RemoteConfigClaimClient(
-            baseHttpClient.newBuilder()
-                .cookieJar(okhttp3.CookieJar.NO_COOKIES)
-                .followRedirects(false)
-                .followSslRedirects(false)
-                .build()
+    /**
+     * `cp_claim` v2 设备签名密钥：优先 Android Keystore 内的 EC P-256 私钥，
+     * 不可用时降级为「Keystore AES 加密后存 SharedPreferences」的软件密钥。
+     */
+    val claimDeviceKey: AndroidClaimDeviceKeyStore by lazy {
+        AndroidClaimDeviceKeyStore(requireContext())
+    }
+
+    /** 本次领取会话（临时 ECDH 私钥只存内存，进程结束即失效）。 */
+    val claimSessionStore: ClaimSessionStore = ClaimSessionStore()
+
+    /**
+     * 官网安全领取客户端：只走 `/api/claim/init` 与 `/api/claim/fetch`，
+     * 不携带校内 Cookie、不跟随重定向、不调用任何 DELETE 销毁接口。
+     */
+    val claimClient: CpClaimV2Client by lazy {
+        CpClaimV2Client(
+            transport = OkHttpClaimTransport(
+                baseHttpClient.newBuilder()
+                    .cookieJar(okhttp3.CookieJar.NO_COOKIES)
+                    .followRedirects(false)
+                    .followSslRedirects(false)
+                    .build()
+            ),
+            deviceKey = claimDeviceKey,
+            baseUrl = DEFAULT_CLAIM_BASE_URL,
+            platform = "android"
         )
     }
 

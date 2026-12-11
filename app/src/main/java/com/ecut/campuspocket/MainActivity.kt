@@ -5,6 +5,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import com.ecut.campuspocket.data.claim.ClaimDeepLink
 import com.ecut.campuspocket.navigation.sanitizeIncomingRoute
 import com.ecut.campuspocket.navigation.shouldConsumeRouteOnCreate
 import com.ecut.campuspocket.ui.CampusPocketRoot
@@ -57,6 +58,16 @@ class MainActivity : ComponentActivity() {
      */
     private val openRouteEvents = openRouteChannel.receiveAsFlow()
 
+    /**
+     * 官网 `campuspocket://claim?code=XXXX-XXXX` 深链的一次性事件流。
+     *
+     * 只传「领取码」（可为空串，表示官网默认的「返回 App」按钮），**不含任何密钥**；
+     * 真正的解密私钥永远只在 App 进程内存里，从不经过 URL / 剪贴板 / 剪贴板历史。
+     */
+    private val claimLinkChannel = Channel<String>(Channel.CONFLATED)
+
+    private val claimLinkEvents = claimLinkChannel.receiveAsFlow()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -64,6 +75,7 @@ class MainActivity : ComponentActivity() {
         val incoming = sanitizeIncomingRoute(intent?.getStringExtra(EXTRA_OPEN_ROUTE))
         // 重建场景下先把上一位「已消费目标」接回来，供下面的去重判定使用。
         lastConsumedRoute = savedInstanceState?.getString(STATE_LAST_CONSUMED_ROUTE)
+        lastConsumedClaimLink = savedInstanceState?.getString(STATE_LAST_CONSUMED_CLAIM)
 
         if (shouldConsumeRouteOnCreate(
                 hasSavedInstanceState = savedInstanceState != null,
@@ -77,9 +89,18 @@ class MainActivity : ComponentActivity() {
             intent?.removeExtra(EXTRA_OPEN_ROUTE)
         }
 
+        // 领取码深链同样是一次性事件：Activity 重建时系统会重投递同一个 Intent，
+        // 若不按「上次已消费的 URL」去重，转屏就会重复导航并重复发起 fetch。
+        val claimLink = intent?.dataString?.takeIf { ClaimDeepLink.parse(it) != null }
+        if (claimLink != null && claimLink != lastConsumedClaimLink) {
+            consumeClaimLink(claimLink)
+        } else if (claimLink != null) {
+            intent?.data = null
+        }
+
         setContent {
             CampusPocketTheme {
-                CampusPocketRoot(openRouteEvents = openRouteEvents)
+                CampusPocketRoot(openRouteEvents = openRouteEvents, claimLinkEvents = claimLinkEvents)
             }
         }
     }
@@ -90,6 +111,7 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         // Activity 已存活，这是一次真正的「新点击」，无条件消费。
         consumeRouteFrom(intent)
+        intent.dataString?.takeIf { ClaimDeepLink.parse(it) != null }?.let { consumeClaimLink(it) }
     }
 
     /**
@@ -99,10 +121,14 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         lastConsumedRoute?.let { outState.putString(STATE_LAST_CONSUMED_ROUTE, it) }
+        lastConsumedClaimLink?.let { outState.putString(STATE_LAST_CONSUMED_CLAIM, it) }
     }
 
     /** 最近一次已生效的落点路由（仅用于重建后去重，不参与任何 UI 决策）。 */
     private var lastConsumedRoute: String? = null
+
+    /** 最近一次已消费的领取码深链（仅用于重建后去重）。 */
+    private var lastConsumedClaimLink: String? = null
 
     /**
      * 从 [source] 里取出一次落点路由并立刻擦除 Extra。
@@ -121,10 +147,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** 从 [rawUrl] 取出领取码并投递一次（空串 = 官网默认「返回 App」按钮，无码）。 */
+    private fun consumeClaimLink(rawUrl: String) {
+        val request = ClaimDeepLink.parse(rawUrl) ?: return
+        lastConsumedClaimLink = rawUrl
+        // 擦掉深链数据：本实例内不可能被第二次读取（重建场景由 lastConsumedClaimLink 兜底）。
+        intent?.let { it.data = null }
+        claimLinkChannel.trySend(request.code.orEmpty())
+    }
+
     companion object {
         const val EXTRA_OPEN_ROUTE = "open_route"
 
         /** 保存「上次消费过的落点」，用于重建后识别系统重投递的历史 Intent。 */
         private const val STATE_LAST_CONSUMED_ROUTE = "state_last_consumed_route"
+
+        /** 保存「上次消费过的领取码深链」，作用同上。 */
+        private const val STATE_LAST_CONSUMED_CLAIM = "state_last_consumed_claim"
     }
 }

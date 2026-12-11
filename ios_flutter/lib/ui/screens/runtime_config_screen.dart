@@ -1,13 +1,23 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../app_state.dart';
 import '../../core/app_links.dart';
-import '../../data/platform_bridges.dart';
+import '../../data/claim_client.dart';
+import '../../data/claim_code.dart';
 import '../../data/runtime_config.dart';
 import '../theme/glass_theme.dart';
 
-/// 高级配置页：运行期第三方参数管理（剪贴板导入 / 扫码导入 / 一次性安全配置码 + 防明文锁定）。
+/// 高级配置页：运行期第三方参数管理。
+///
+/// 获取方式只剩两条：
+/// 1. 「从官网安全获取配置」——`cp_claim` v2 设备绑定加密签发（推荐）；
+/// 2. 手动粘贴 `key=value`（高级用户兜底）。
+///
+/// 旧版 COS 预签名 `cp_claim` v1（扫码 / 粘贴 JSON 载荷 + 阅后即焚 DELETE）已彻底移除。
 class RuntimeConfigScreen extends StatefulWidget {
   final CampusAppState appState;
 
@@ -25,10 +35,18 @@ class _RuntimeConfigScreenState extends State<RuntimeConfigScreen> {
   bool _busy = false;
   String? _message;
 
+  ActiveClaimSession? _claimSession;
+  bool _claimBusy = false;
+  String? _claimMessage;
+  int _claimRemainingSec = 0;
+  Timer? _claimTicker;
+
   @override
   void initState() {
     super.initState();
     _syncControllers();
+    _claimSession = widget.appState.activeClaimSession;
+    _startClaimTicker();
   }
 
   void _syncControllers() {
@@ -38,45 +56,158 @@ class _RuntimeConfigScreenState extends State<RuntimeConfigScreen> {
     _huiCtrl.text = cfg.isSealed('h') ? '' : cfg.huilifeAppSignSalt;
   }
 
+  void _startClaimTicker() {
+    _claimTicker?.cancel();
+    final session = _claimSession;
+    if (session == null) return;
+    _claimRemainingSec = _secondsLeft(session);
+    _claimTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+      final current = _claimSession;
+      if (current == null) return;
+      final left = _secondsLeft(current);
+      if (left <= 0) {
+        widget.appState.cancelClaim();
+        _claimTicker?.cancel();
+        if (mounted) {
+          setState(() {
+            _claimSession = null;
+            _claimRemainingSec = 0;
+            _claimMessage = '领取码已过期，请重新获取本机领取码';
+          });
+        }
+        return;
+      }
+      if (mounted) setState(() => _claimRemainingSec = left);
+    });
+  }
+
+  int _secondsLeft(ActiveClaimSession session) {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    return session.expiresAtEpochSec - now;
+  }
+
   @override
   void dispose() {
+    _claimTicker?.cancel();
     _elecCtrl.dispose();
     _ujingCtrl.dispose();
     _huiCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _importFromText(String raw, {bool markSealed = false}) async {
-    final claim = RemoteConfigClaimParser.parse(raw);
-    if (claim != null) {
+  Future<void> _startClaim() async {
+    if (_claimBusy) return;
+    setState(() {
+      _claimBusy = true;
+      _claimMessage = '正在向官网申请本机领取码…';
+    });
+    try {
+      final session = await widget.appState.startClaim();
+      if (!mounted) return;
       setState(() {
-        _busy = true;
-        _message = '正在通过安全白名单拉取远程配置码…';
+        _claimSession = session;
+        _claimMessage = '请复制下方领取码，点击「打开官网验证」后在网页提交兑换码';
       });
-      try {
-        final outcome = await widget.appState.remoteClaimClient.claim(claim);
-        await _applyMap(outcome.values, markSealed: true);
-        if (mounted) {
-          setState(() {
-            _message = outcome.mode == RemoteClaimMode.once
-                ? '一次性安全配置码已导入并锁定明文${outcome.burned ? '（云端已阅后即焚销毁）' : ''}'
-                : '限时安全配置码已导入并锁定明文';
-          });
-        }
-      } catch (e) {
-        if (mounted) setState(() => _message = '远程配置码拉取失败：$e');
-      } finally {
-        if (mounted) setState(() => _busy = false);
-      }
+      _startClaimTicker();
+    } on ClaimException catch (e) {
+      if (mounted) setState(() => _claimMessage = e.message);
+    } catch (e) {
+      if (mounted) setState(() => _claimMessage = '领取码申请失败：$e');
+    } finally {
+      if (mounted) setState(() => _claimBusy = false);
+    }
+  }
+
+  Future<void> _pullClaim() async {
+    final session = _claimSession ?? widget.appState.activeClaimSession;
+    if (session == null) {
+      setState(() => _claimMessage = '请先点「获取本机领取码」发起一次领取');
       return;
     }
+    if (_claimBusy) return;
+    setState(() {
+      _claimBusy = true;
+      _claimMessage = '正在向官网拉取并解密配置…';
+    });
+    try {
+      final result = await widget.appState.pullClaim(session);
+      if (!mounted) return;
+      if (!result.ready) {
+        setState(() => _claimMessage = '等待官网验证完成，请先在网页提交兑换码');
+        return;
+      }
+      _claimTicker?.cancel();
+      final labels = <String>[
+        if (result.sealedFields.contains('e')) '电费',
+        if (result.sealedFields.contains('u')) 'U净',
+        if (result.sealedFields.contains('h')) '798设备控制',
+      ].join('、');
+      setState(() {
+        _claimSession = null;
+        _claimRemainingSec = 0;
+        _claimMessage = '已从官网安全配置导入（$labels），本机 Keychain 已加密锁定';
+        _message = '配置已生效，返回即可使用';
+      });
+      _syncControllers();
+    } on ClaimException catch (e) {
+      if (!mounted) return;
+      setState(() => _claimMessage = e.message);
+      if (e.httpStatus == 404) {
+        widget.appState.cancelClaim();
+        _claimTicker?.cancel();
+        setState(() {
+          _claimSession = null;
+          _claimRemainingSec = 0;
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _claimMessage = '拉取配置失败：$e');
+    } finally {
+      if (mounted) setState(() => _claimBusy = false);
+    }
+  }
 
+  void _cancelClaim() {
+    widget.appState.cancelClaim();
+    _claimTicker?.cancel();
+    setState(() {
+      _claimSession = null;
+      _claimRemainingSec = 0;
+      _claimMessage = '已取消本次领取，临时密钥已清除';
+    });
+  }
+
+  Future<void> _copyClaimCode() async {
+    final session = _claimSession;
+    if (session == null) return;
+    await Clipboard.setData(ClipboardData(text: ClaimCode.format(session.code)));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('领取码已复制')),
+    );
+  }
+
+  Future<void> _openClaimUrl() async {
+    final session = _claimSession;
+    if (session == null) return;
+    final ok = await launchUrl(
+      Uri.parse(session.claimUrl),
+      mode: LaunchMode.externalApplication,
+    );
+    if (!ok && mounted) {
+      setState(() => _claimMessage = '没有找到可用浏览器，请手动访问 ${session.claimUrl}');
+    }
+  }
+
+  Future<void> _importFromText(String raw) async {
     final parsed = RuntimeConfigTextParser.parse(raw);
     if (parsed.isEmpty) {
-      setState(() => _message = '未识别到有效配置（支持 key=value、JSON 或安全配置码）');
+      setState(
+        () => _message = '未识别到有效配置（仅支持 key=value / JSON；远程配置码请用「从官网安全获取配置」）',
+      );
       return;
     }
-    await _applyMap(parsed, markSealed: markSealed);
+    await _applyMap(parsed, markSealed: false);
     if (mounted) {
       setState(() => _message = '已加密保存 ${parsed.length} 项参数到本机 Keychain');
     }
@@ -122,12 +253,6 @@ class _RuntimeConfigScreenState extends State<RuntimeConfigScreen> {
       return;
     }
     await _importFromText(text);
-  }
-
-  Future<void> _scanQr() async {
-    final raw = await QrScannerBridge.scanQr(title: '扫描高级配置二维码');
-    if (raw == null || !mounted) return;
-    await _importFromText(raw);
   }
 
   Future<void> _saveManual() async {
@@ -177,8 +302,84 @@ class _RuntimeConfigScreenState extends State<RuntimeConfigScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      Row(
+                        children: [
+                          const IconBadge(
+                            icon: Icons.verified_user_outlined,
+                            color: GlassColors.primary,
+                            size: 40,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  '从官网安全获取配置',
+                                  style: TextStyle(
+                                    fontSize: 15.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                Text(
+                                  '设备绑定加密签发（cp_claim v2），官网只下发密文信封',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: GlassColors.muted(context),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        '1）点「获取本机领取码」生成 8 位设备短码；'
+                        '2）点「打开官网验证」在网页提交兑换码；'
+                        '3）回到本页点「已完成验证，拉取配置」。'
+                        '配置以 AES-256-GCM 密文传输，只有本机临时密钥能解开。',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: GlassColors.muted(context),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      if (_claimSession == null)
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: GlassColors.primary,
+                            ),
+                            onPressed: _claimBusy ? null : _startClaim,
+                            icon: const Icon(Icons.qr_code_2_rounded, size: 18),
+                            label: const Text('获取本机领取码'),
+                          ),
+                        )
+                      else
+                        _claimCodePanel(_claimSession!),
+                      if (_claimMessage != null) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          _claimMessage!,
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: GlassColors.primary,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                GlassCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
                       const Text(
-                        '快捷导入（仅存本机 Keychain）',
+                        '手动 / 剪贴板导入（仅存本机 Keychain）',
                         style: TextStyle(
                           fontSize: 15.5,
                           fontWeight: FontWeight.w700,
@@ -186,7 +387,8 @@ class _RuntimeConfigScreenState extends State<RuntimeConfigScreen> {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        'U净洗衣与慧生活798 查询已免配置可用；宿舍电费与 798 设备启停需在此导入运行期参数。支持普通配置二维码与一次性阅后即焚安全配置码。',
+                        '支持三行 key=value 或 JSON。远程配置码请使用上方「从官网安全获取配置」，'
+                        '旧版扫码 / COS 预签名配置码已下线。',
                         style: TextStyle(
                           fontSize: 12.5,
                           color: GlassColors.muted(context),
@@ -197,15 +399,6 @@ class _RuntimeConfigScreenState extends State<RuntimeConfigScreen> {
                         spacing: 10,
                         runSpacing: 8,
                         children: [
-                          FilledButton.icon(
-                            style: FilledButton.styleFrom(
-                              backgroundColor: GlassColors.primary,
-                            ),
-                            onPressed: _busy ? null : _scanQr,
-                            icon: const Icon(Icons.qr_code_scanner_rounded,
-                                size: 18),
-                            label: const Text('扫码导入配置'),
-                          ),
                           OutlinedButton.icon(
                             onPressed: _busy ? null : _importFromClipboard,
                             icon: const Icon(Icons.content_paste_rounded,
@@ -313,6 +506,95 @@ class _RuntimeConfigScreenState extends State<RuntimeConfigScreen> {
           ),
         );
       },
+    );
+  }
+
+  Widget _claimCodePanel(ActiveClaimSession session) {
+    final minutes = _claimRemainingSec ~/ 60;
+    final seconds = (_claimRemainingSec % 60).toString().padLeft(2, '0');
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            color: GlassColors.primary.withValues(alpha: 0.08),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '设备领取码',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: GlassColors.muted(context),
+                ),
+              ),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      ClaimCode.format(session.code),
+                      style: const TextStyle(
+                        fontSize: 26,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 2,
+                        fontFamily: 'monospace',
+                        color: GlassColors.primary,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: _copyClaimCode,
+                    child: const Text('复制'),
+                  ),
+                ],
+              ),
+              Text(
+                '有效期剩余 $minutes 分 $seconds 秒（过期需重新获取）',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: GlassColors.muted(context),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: _claimBusy ? null : _openClaimUrl,
+                icon: const Icon(Icons.open_in_browser_rounded, size: 18),
+                label: const Text('打开官网验证'),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: GlassColors.primary,
+                ),
+                onPressed: _claimBusy ? null : _pullClaim,
+                child: _claimBusy
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('已完成验证，拉取配置'),
+              ),
+            ),
+          ],
+        ),
+        TextButton(
+          onPressed: _claimBusy ? null : _cancelClaim,
+          child: const Text('取消本次领取'),
+        ),
+      ],
     );
   }
 

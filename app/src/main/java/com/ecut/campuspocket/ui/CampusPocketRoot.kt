@@ -221,7 +221,14 @@ fun CampusPocketRoot(
      * 负责擦掉 Intent 里的 Extra。Compose 重组、配置变更、`ON_RESUME` 都不会
      * 让同一条事件重新发出，因此不可能把已经回到首页的用户再拽去课表页。
      */
-    openRouteEvents: Flow<String> = emptyFlow()
+    openRouteEvents: Flow<String> = emptyFlow(),
+    /**
+     * 官网验证成功后 `campuspocket://claim?code=...` 回跳的一次性事件流。
+     *
+     * 空串表示官网默认「返回 App」按钮（没有带码），同样落到「高级配置」页，
+     * 由页面提示用户重新获取本机领取码。回跳事件绝不携带任何密钥。
+     */
+    claimLinkEvents: Flow<String> = emptyFlow()
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -320,6 +327,21 @@ fun CampusPocketRoot(
             } else {
                 navController.navigate(target.route) { launchSingleTop = true }
             }
+        }
+    }
+
+    // 官网验证完成后的深链回跳：直接落到「高级配置」并带上领取码。
+    //
+    // 领取码只用于「对齐本次会话 + 自动触发一次 fetch」，页面上永远不会展示
+    // 任何密钥；若进程已被回收（临时 ECDH 私钥随之销毁），页面会提示重新获取。
+    LaunchedEffect(claimLinkEvents) {
+        claimLinkEvents.collect { claimCode ->
+            val route = if (claimCode.isBlank()) {
+                Routes.ADVANCED_CONFIG
+            } else {
+                Routes.ADVANCED_CONFIG + "?claimCode=" + Uri.encode(claimCode)
+            }
+            navController.navigate(route) { launchSingleTop = true }
         }
     }
 
@@ -648,7 +670,7 @@ fun CampusPocketRoot(
                     MissingConfigScreen(
                         title = "宿舍电费登录",
                         message = "学校宿舍缴费系统在冷启动会话时校验 operatorPwd，公开版不内置该参数。" +
-                            "你可以直接用今日校园查电费，或在「高级配置」里填写 / 扫码导入。",
+                            "你可以直接用今日校园查电费，或在「高级配置」里填写 / 从官网安全获取配置。",
                         onOpenConfig = { navController.navigate(Routes.ADVANCED_CONFIG) },
                         onBack = { navController.popBackStack() }
                     )
@@ -847,8 +869,15 @@ fun CampusPocketRoot(
                     onOpenPrivacy = { navController.navigate(Routes.PRIVACY) }
                 )
             }
-            composable(Routes.ADVANCED_CONFIG) {
-                RuntimeConfigScreen(onBack = { navController.popBackStack() })
+            composable(
+                // 可选查询参数：其它调用点仍可直接 navigate("advanced_config")。
+                route = Routes.ADVANCED_CONFIG + "?claimCode={claimCode}",
+                arguments = listOf(navArgument("claimCode") { defaultValue = "" })
+            ) { entry ->
+                RuntimeConfigScreen(
+                    onBack = { navController.popBackStack() },
+                    initialClaimCode = entry.arguments?.getString("claimCode").orEmpty()
+                )
             }
             composable(Routes.AUTO_LOGIN) {
                 AutoLoginScreen(onBack = { navController.popBackStack() })

@@ -1,0 +1,92 @@
+{
+  "_说明": "加课/考试智能识别黄金样本。input 是模拟 OCR 后（按行重组）送入 ScheduleTextParser.parse 的文本，或 Excel 展开后的行文本；expected 是人工确认的期望草稿。规则：同一场考试涉及多个考场/教室时，拆成多条草稿（每个考场一条）。仅断言 expected 中列出的字段。不含任何学号/姓名等个人信息。",
+  "cases": [
+    {
+      "id": "c1-table-no-header",
+      "source": "表格截图，无表头",
+      "referenceDate": "2026-12-11",
+      "input": "2026/12/9 2420501Z-2 周三3-4节 14 3-622 数字图像处理\n2026/12/9 2420503-4 周三3-4节 14 3-623 数字图像处理",
+      "expected": [
+        {"kind": "EXAM", "title": "数字图像处理", "examDate": "2026-12-09", "startPeriod": 3, "endPeriod": 4, "room": "3-622"},
+        {"kind": "EXAM", "title": "数字图像处理", "examDate": "2026-12-09", "startPeriod": 3, "endPeriod": 4, "room": "3-623"}
+      ]
+    },
+    {
+      "id": "c2-foreign-lang-merged-cell",
+      "source": "外传学院日语考试安排，单元格内含「教学周第15周（12月21日）周日5-6节 14：00—15：40」，两个校区分表，教室写成 3-阶13 / 阶一",
+      "referenceDate": "2026-12-11",
+      "input": "外传学院2025-2026学年第一学期《大学日语III》安排（南昌校区）\n考试时间 年级 考试班级 考试课程 人数 地点 任课老师\n教学周第15周\n（12月21日）\n周日5-6节\n14：00—15：40 24级大外学生（南昌） 24级1-2班 大学日语Ⅲ 73 3-阶13 刘艳绒\n教学周第15周\n（12月21日）\n周日5-6节\n14：00—15：40 24级大外学生（南昌） 24级2-3班 大学日语Ⅲ 72 3-阶14 于智颖\n\n外传学院2025-2026学年第一学期《大学日语III》安排（抚州校区）\n考试时间 年级 考试班级 考试课程 人数 地点 任课老师\n教学周第15周\n（12月21日）\n周日5-6节\n14：00—15：40 24级大外学生（抚州） 24级抚州全校 大学日语Ⅲ 68 阶一 吴丽丽",
+      "expected": [
+        {"kind": "EXAM", "title": "大学日语III", "examDate": "2026-12-21", "startClock": "14:00", "endClock": "15:40", "startPeriod": 5, "endPeriod": 6, "room": "3-阶13", "teacher": "刘艳绒"},
+        {"kind": "EXAM", "title": "大学日语III", "examDate": "2026-12-21", "startClock": "14:00", "endClock": "15:40", "startPeriod": 5, "endPeriod": 6, "room": "3-阶14", "teacher": "于智颖"},
+        {"kind": "EXAM", "title": "大学日语III", "examDate": "2026-12-21", "startClock": "14:00", "endClock": "15:40", "startPeriod": 5, "endPeriod": 6, "room": "阶一", "teacher": "吴丽丽"}
+      ]
+    },
+    {
+      "id": "c3-merged-cells-fill-down",
+      "source": "线性代数期末（Excel 筛选截图）：日期时间课程只在合并单元格中，下面各考场行为空，需要向下填充",
+      "referenceDate": "2025-12-20",
+      "input": "2025-2026学年第一学期线性代数期末考试\n考试时间 考试课程 考场序号 班级 人数 考试地点\n2025-12-30\n星期二\n14:30-16:30 线性代数 18 2424401 28 3-205\n19 2424402 29 3-207\n62 2420502 30 3-413\n63 2420503 30 3-414\n64 2420501Z 39 3-408",
+      "expected": [
+        {"kind": "EXAM", "title": "线性代数", "examDate": "2025-12-30", "startClock": "14:30", "endClock": "16:30", "room": "3-205"},
+        {"kind": "EXAM", "title": "线性代数", "examDate": "2025-12-30", "startClock": "14:30", "endClock": "16:30", "room": "3-207"},
+        {"kind": "EXAM", "title": "线性代数", "examDate": "2025-12-30", "startClock": "14:30", "endClock": "16:30", "room": "3-413"},
+        {"kind": "EXAM", "title": "线性代数", "examDate": "2025-12-30", "startClock": "14:30", "endClock": "16:30", "room": "3-414"},
+        {"kind": "EXAM", "title": "线性代数", "examDate": "2025-12-30", "startClock": "14:30", "endClock": "16:30", "room": "3-408"}
+      ]
+    },
+    {
+      "id": "c4-table-plus-note-two-rooms",
+      "source": "GNSS 原理与应用：表格一行 + 下方 Word 文字拆分两个阶梯教室",
+      "referenceDate": "2026-12-11",
+      "input": "2026/12/17 2420501Z-4 周四7-8节 15 三教阶13、14 GNSS原理与应用（A） 刘海锋 肖根如、帅菲、刘海锋、袁海军 128\n阶13考场：2420501Z，2420502…（39+30=69人）\n阶14考场：2420503，2420504…（29+30=59人）",
+      "expected": [
+        {"kind": "EXAM", "title": "GNSS原理与应用（A）", "examDate": "2026-12-17", "startPeriod": 7, "endPeriod": 8, "room": "三教阶13"},
+        {"kind": "EXAM", "title": "GNSS原理与应用（A）", "examDate": "2026-12-17", "startPeriod": 7, "endPeriod": 8, "room": "三教阶14"}
+      ]
+    },
+    {
+      "id": "c5-two-rooms-in-one-cell",
+      "source": "地理信息系统原理（B）：教室单元格内含两个地点，课程名在 OCR 中被折行断开",
+      "referenceDate": "2026-12-01",
+      "input": "2026/12/2 2420501Z-\n2420502-4 周三3-4节 13 3-602、三教\n阶16 地理信息系统原\n理（B） 李大军、吴静 李大军、吴静、王建强、刘向铜 128",
+      "expected": [
+        {"kind": "EXAM", "title": "地理信息系统原理（B）", "examDate": "2026-12-02", "startPeriod": 3, "endPeriod": 4, "room": "3-602"},
+        {"kind": "EXAM", "title": "地理信息系统原理（B）", "examDate": "2026-12-02", "startPeriod": 3, "endPeriod": 4, "room": "三教阶16"}
+      ]
+    },
+    {
+      "id": "c6-venue-booking-not-exam",
+      "source": "场地借用记录（借用原因：教学使用），既不是考试也不是课表，应不产出任何草稿",
+      "referenceDate": "2026-11-01",
+      "input": "开始日期 结束日期 周次 星期 节次 日期 起始时段 结束时段 场地编号 场地名称 校区 场地类别 楼号 座位数 考试座位数 借用原因\n2026-11-04 2026-11-04 9 星期三 3-4 2026-11-04 10:00:00 11:40:00 阶8 阶8 广兰校园 普通教室 软件楼 198 198 教学使用\n2026-11-04 2026-11-04 9 星期三 3-4 2026-11-04 10:00:00 11:40:00 阶9 阶9 广兰校园 普通教室 软件楼 198 198 教学使用",
+      "expected": []
+    },
+    {
+      "id": "c7-xls-first-sheet-fill-down",
+      "source": "公共理论课期末考试安排表 .xls 第一个 sheet 的前 8 行数据（制表符分隔，时间与课程只在第一行，其余行留空）。第 8 行考试地点为空。",
+      "referenceDate": "2026-06-01",
+      "input": "2025-2026学年第二学期期末考试安排表（第一场）广兰\n考试时间\t考试课程\t考场序号\t班级\t人数\t考试地点\t监考教师\n2026-6-27\n星期六\n9:00-11:00\t概率论与数理统计\t1\t2421901\t35\t3-219\t地星\n\t\t2\t2421402\t30\t3-214\t地星\n\t\t3\t2421001\t27\t3-215\t地星\n\t\t4\t2421002\t26\t3-216\t地星\n\t\t5\t2421003\t26\t3-217\t地星\n\t\t6\t2420901\t30\t3-218\t地星\n\t\t7\t2420804\t21\t3-104\t地星\n\t\t8\t2420902\t30\t\t地星",
+      "expected": [
+        {"kind": "EXAM", "title": "概率论与数理统计", "examDate": "2026-06-27", "startClock": "09:00", "endClock": "11:00", "room": "3-219", "seatNo": ""},
+        {"kind": "EXAM", "title": "概率论与数理统计", "examDate": "2026-06-27", "startClock": "09:00", "endClock": "11:00", "room": "3-214"},
+        {"kind": "EXAM", "title": "概率论与数理统计", "examDate": "2026-06-27", "startClock": "09:00", "endClock": "11:00", "room": "3-215"},
+        {"kind": "EXAM", "title": "概率论与数理统计", "examDate": "2026-06-27", "startClock": "09:00", "endClock": "11:00", "room": "3-216"},
+        {"kind": "EXAM", "title": "概率论与数理统计", "examDate": "2026-06-27", "startClock": "09:00", "endClock": "11:00", "room": "3-217"},
+        {"kind": "EXAM", "title": "概率论与数理统计", "examDate": "2026-06-27", "startClock": "09:00", "endClock": "11:00", "room": "3-218"},
+        {"kind": "EXAM", "title": "概率论与数理统计", "examDate": "2026-06-27", "startClock": "09:00", "endClock": "11:00", "room": "3-104"},
+        {"kind": "EXAM", "title": "概率论与数理统计", "examDate": "2026-06-27", "startClock": "09:00", "endClock": "11:00", "room": ""}
+      ]
+    },
+    {
+      "id": "c8-plain-notice",
+      "source": "班级群文字通知，含日期、周几、周次、节次和两个考场",
+      "referenceDate": "2026-12-11",
+      "input": "《GNSS原理与应用（A）》期末考试通知\n\n时间：\n2026 年 12 月 17 日（周四，第 15 周）第 7—8 节\n\n考场：\n三教阶 13：2420501Z、2420502 班（69 人）\n三教阶 14：2420503、2420504 班（59 人）\n\n要求：\n携带学生证/校园卡/身份证，提前 15 分钟入场；\n诚信考试，违纪必究。\n请相互转告，按时应考。祝大家考试顺利！",
+      "expected": [
+        {"kind": "EXAM", "title": "GNSS原理与应用（A）", "examDate": "2026-12-17", "startPeriod": 7, "endPeriod": 8, "room": "三教阶13"},
+        {"kind": "EXAM", "title": "GNSS原理与应用（A）", "examDate": "2026-12-17", "startPeriod": 7, "endPeriod": 8, "room": "三教阶14"}
+      ]
+    }
+  ]
+}

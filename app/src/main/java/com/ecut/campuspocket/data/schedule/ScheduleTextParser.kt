@@ -84,6 +84,14 @@ object ScheduleTextParser {
             .trim()
         if (normalized.isBlank()) return emptyList()
 
+        // 优先尝试表格结构化阶段：
+        // - 返回 null 表示无法确认是表格，原样回落既有文本解析逻辑；
+        // - 返回空列表表示已确认是借用表/成绩登记表等非考试内容，直接拒绝；
+        // - 表格字段不足时阶段内部只会返回 null，不会伪造数据。
+        ScheduleTableParser.parse(normalized, referenceDate, defaultKindHint)?.let { tableDrafts ->
+            return tableDrafts
+        }
+
         val chunks = splitIntoChunks(normalized, referenceDate)
         val drafts = mutableListOf<ParsedScheduleDraft>()
         for (chunk in chunks) {
@@ -182,6 +190,43 @@ object ScheduleTextParser {
         return tableHeaderKeywords.count { line.contains(it) } >= 2
     }
 
+    /**
+     * 拼接 OCR/表格单元格折行：上一行以汉字结尾、下一行以汉字开头，且下一行不是新的字段锚点时，
+     * 认为这是同一个课程名/教室被折成两行（如「地理信息系统原 / 理（B）」「3-602、三教 / 阶16」）。
+     */
+    private fun mergeWrappedCjkLines(text: String): String {
+        val merged = mutableListOf<String>()
+        for (rawLine in text.lines()) {
+            val line = rawLine.trim()
+            val previous = merged.lastOrNull()
+            if (previous != null && line.isNotEmpty() && shouldMergeWrappedLine(previous, line)) {
+                merged[merged.lastIndex] = previous + line
+            } else {
+                merged.add(line)
+            }
+        }
+        return merged.joinToString("\n")
+    }
+
+    private fun shouldMergeWrappedLine(previous: String, next: String): Boolean {
+        val prev = previous.trimEnd()
+        val follow = next.trimStart()
+        if (prev.isEmpty() || follow.isEmpty()) return false
+        if (!isCjkChar(prev.last()) || !isCjkChar(follow.first())) return false
+        val startsNewField = listOf(
+            "教学周", "第", "星期", "周", "上午", "下午", "晚上", "时间", "日期",
+            "地点", "考场", "教室", "人数", "备注", "监考", "任课", "年级", "班级",
+            "课程", "考试", "请", "要求", "注意", "说明", "携带", "诚信"
+        ).any { follow.startsWith(it) }
+        if (startsNewField) return false
+        if (prev.endsWith("节") || prev.endsWith("周") || prev.endsWith("老师") || prev.endsWith("教师")) {
+            return false
+        }
+        return true
+    }
+
+    private fun isCjkChar(char: Char): Boolean = char.code in 0x4E00..0x9FFF
+
     private fun unclosedParenCount(text: String): Int {
         var count = 0
         for (c in text) {
@@ -211,7 +256,8 @@ object ScheduleTextParser {
         referenceDate: LocalDate,
         defaultKindHint: ParsedItemKind?
     ): List<ParsedScheduleDraft> {
-        val compact = chunk.trim()
+        // OCR/表格单元格折行会把一个课程名或教室拆成两行，这里先做保守的行内拼接
+        val compact = mergeWrappedCjkLines(chunk.trim())
         if (compact.length < 2) return emptyList()
 
         val kind = detectKind(compact, referenceDate, defaultKindHint)
@@ -524,36 +570,149 @@ object ScheduleTextParser {
         return ""
     }
 
+    /**
+     * 教室 token 核心模式（3-602 / 教3-105 / 3教-阶10 / 三教阶13 / 3-阶13 / 阶16 / 阶一 / 实验楼302 / A101）。
+     * 既用于从整段文本中抓取教室，也用于校验显式标签里抓到的内容是否真的是教室。
+     */
+    private const val ROOM_TOKEN_CORE =
+        "(?:\\d{1,2}\\s*[-—]\\s*阶(?:梯)?\\s*[\\d一二三四五六七八九十]{1,3}|" +
+            "(?<!\\d)\\d{1,2}\\s*教\\s*[-—]?\\s*(?:阶(?:梯)?\\s*[\\d一二三四五六七八九十]{0,3}|[A-Za-z]?\\d{2,4})|" +
+            "[一二三四五六七八九十]\\s*教\\s*[-—]?\\s*(?:阶(?:梯)?\\s*[\\d一二三四五六七八九十]{0,3}|[A-Za-z]?\\d{2,4})|" +
+            "教\\s*\\d{1,2}\\s*[-—]?\\s*(?:阶(?:梯)?\\s*[\\d一二三四五六七八九十]{0,3}|[A-Za-z]?\\d{2,4})|" +
+            "(?<![A-Za-z0-9])[A-Za-z]?\\d{1,2}[-—]\\d{3}(?!\\d)|" +
+            "(?:阶(?:梯)?|实验楼|实训楼|地学楼|软件楼|经管楼|文法楼|理工楼|教学楼|综合楼|主楼|核工楼|逸夫楼|机房|体育馆|操场|图书馆)\\s*[A-Za-z0-9\\-—一二三四五六七八九十]{1,10}|" +
+            "(?<![A-Za-z0-9])[A-Za-z]\\d{3,4}(?!\\d))"
+
+    private val roomTokenRegex = Regex(ROOM_TOKEN_CORE)
+
+    private val roomFindRegex = Regex(ROOM_TOKEN_CORE)
+
     private fun extractRooms(text: String, campus: String): List<String> {
-        // 1. 显式标签：地点/考场/教室：xxx（支持顿号分隔多个考场）
-        Regex("(?:考场|地点|教室|课室|位置)\\s*[:：]\\s*([^\\n;；。]+)").find(text)?.let { m ->
-            val raw = m.groupValues[1].trim()
-                .replace(Regex("(?:座[位号]?|老师|教师|时间|日期|备注).*$"), "")
-                .trim()
-            if (raw.isNotBlank()) {
-                val pieces = raw.split(Regex("[、,，/]+"))
-                    .map { completeWrappedRoomNumber(stripCampusPrefix(it.trim(), campus), text) }
-                    .filter { it.length >= 2 }
-                    .distinct()
-                if (pieces.isNotEmpty()) return pieces.take(4)
+        // 显式标签与常规楼号格式都可能出现（表格行 + 下方「阶13考场：…」拆分说明），
+        // 两路结果合并后再按「同一考场保留带楼栋前缀的完整写法」收敛。
+        val labeled = extractLabeledRooms(text, campus)
+        val layout = extractLayoutRooms(text)
+        val combined = (labeled + layout).distinct()
+        if (combined.isEmpty()) return emptyList()
+        return consolidateRooms(combined).take(4)
+    }
+
+    /**
+     * 显式标签（考场/地点/教室：…）分支。
+     *
+     * 支持两种真实排版：
+     * - 标签与教室同一行：`地点：广兰 3-201`；
+     * - 标签单独一行、教室逐行列出：`考场：\n三教阶 13：2420501Z、2420502 班（69 人）`。
+     * 标签后面如果跟的是班级号（如「阶13考场：2420501Z，2420502…」），不会被误当成教室。
+     */
+    private fun extractLabeledRooms(text: String, campus: String): List<String> {
+        val labelRegex = Regex("(?:考场|考试地点|地点|教室|课室|位置)\\s*[:：]\\s*(.*)$")
+        val lines = text.lines()
+        val rooms = mutableListOf<String>()
+        var index = 0
+        while (index < lines.size) {
+            val match = labelRegex.find(lines[index])
+            if (match == null) {
+                index++
+                continue
+            }
+            val tail = match.groupValues[1].trim()
+            if (tail.isNotEmpty() && !looksLikeNonRoomAnnouncement(tail)) {
+                rooms += parseLabeledRoomPieces(tail, campus)
+            }
+            index++
+            while (index < lines.size && lines[index].isNotBlank() && isRoomContinuationLine(lines[index])) {
+                rooms += parseLabeledRoomPieces(lines[index], campus)
+                index++
             }
         }
-        // 2. 常见校园楼号/阶梯教室/实验楼格式（含 3教-阶10 / 3教-阶 / 3教201 / 教3-105 / 3-602 / 阶16 等）
-        val roomRegex = Regex(
-            "(?:(?<!\\d)\\d{1,2}\\s*教\\s*[-—]?\\s*(?:阶梯?\\s*\\d{0,3}|[A-Za-z]?\\d{2,4})|" +
-                "[一二三四五六七八九十]\\s*教\\s*[-—]?\\s*(?:阶梯?\\s*\\d{0,3}|[A-Za-z]?\\d{2,4})|" +
-                "教\\s*\\d{1,2}\\s*[-—]?\\s*(?:阶梯?\\s*\\d{0,3}|[A-Za-z]?\\d{2,4})|" +
-                "(?<![A-Za-z0-9])[A-Za-z]?\\d{1,2}[-—]\\d{3}(?!\\d)|" +
-                "(?:阶梯?|实验楼|实训楼|地学楼|软件楼|经管楼|文法楼|理工楼|教学楼|综合楼|主楼|核工楼|逸夫楼|机房|体育馆|操场|图书馆)\\s*[A-Za-z0-9\\-—]{1,10}|" +
-                "(?<![A-Za-z0-9])[A-Za-z]\\d{3,4}(?!\\d))"
+        return rooms.distinct().take(4)
+    }
+
+    private fun looksLikeNonRoomAnnouncement(text: String): Boolean =
+        text.contains("另行") || text.contains("待定") || text.contains("详见") || text.contains("通知")
+
+    private fun isRoomContinuationLine(line: String): Boolean {
+        val trimmed = line.trim()
+        if (trimmed.isEmpty()) return false
+        val startsNewField = Regex(
+            "^(?:要求|注意|提示|备注|时间|日期|考试时间|监考|教师|老师|座位|学生|请|携带|诚信|说明|其他|课程)"
+        ).containsMatchIn(trimmed)
+        if (startsNewField) return false
+        val head = trimmed.substringBefore('：').substringBefore(':').trim()
+        return looksLikeRoomToken(normalizeRoomToken(head))
+    }
+
+    private fun parseLabeledRoomPieces(raw: String, campus: String): List<String> {
+        var value = raw.trim()
+            .replace(Regex("(?:座[位号]?|老师|教师|监考|时间|日期|备注|人数|班级|考场序号).*$"), "")
+            .trim()
+        value = value.substringBefore('：').substringBefore(':')
+        value = stripCampusPrefix(value, campus)
+        return value.split(Regex("[、,，/]+"))
+            .map { normalizeRoomToken(it) }
+            .filter { looksLikeRoomToken(it) }
+    }
+
+    /**
+     * 常规楼号/阶梯教室/实验楼格式分支（含 3教-阶10 / 3教-阶 / 3教201 / 教3-105 / 3-602 / 3-阶13 / 阶16 / 阶一 等）。
+     * 同时处理「三教阶13、14」这种「后一个编号沿用前一个前缀」的一格多教室写法。
+     */
+    private fun extractLayoutRooms(text: String): List<String> {
+        val found = mutableListOf<String>()
+        roomFindRegex.findAll(text).forEach { match ->
+            val candidate = match.value.replace(Regex("\\s+"), "").trim()
+            if (candidate.isNotBlank() && !Regex("^\\d{1,2}-\\d{1,2}$").matches(candidate)) {
+                found += completeWrappedRoomNumber(candidate, text)
+            }
+        }
+        found += expandRoomListNotation(text)
+        val cleaned = found
+            .map { normalizeRoomToken(it) }
+            .filter { looksLikeRoomToken(it) }
+        return consolidateRooms(cleaned).take(4)
+    }
+
+    /** `三教阶13、14` / `3-阶13、14`：后一个裸编号沿用前一个教室前缀。 */
+    private fun expandRoomListNotation(text: String): List<String> {
+        val regex = Regex(
+            "((?:\\d{1,2}\\s*[-—]\\s*阶(?:梯)?|" +
+                "[一二三四五六七八九十\\d]{1,2}\\s*教\\s*[-—]?\\s*阶?(?:梯)?|" +
+                "阶(?:梯)?)\\s*)(\\d{1,3})\\s*[、,，]\\s*(\\d{1,3})(?!\\d)"
         )
-        return roomRegex.findAll(text)
-            .map { it.value.replace(Regex("\\s+"), "").trim() }
-            .filter { cand -> !Regex("^\\d{1,2}-\\d{1,2}$").matches(cand) }
-            .map { cand -> completeWrappedRoomNumber(cand, text) }
-            .distinct()
-            .take(4)
-            .toList()
+        val expanded = mutableListOf<String>()
+        regex.findAll(text).forEach { match ->
+            val prefix = match.groupValues[1].replace(Regex("\\s+"), "")
+            expanded += prefix + match.groupValues[2]
+            expanded += prefix + match.groupValues[3]
+        }
+        return expanded
+    }
+
+    /**
+     * 同一考场可能同时以「三教阶13」和「阶13」出现（表格行 + 下方拆分说明），
+     * 保留带楼栋前缀的完整写法，避免同一考场被拆成多条草稿。
+     */
+    private fun consolidateRooms(rooms: List<String>): List<String> {
+        val distinct = rooms.distinct()
+        if (distinct.size <= 1) return distinct
+        return distinct.filterNot { room ->
+            distinct.any { other -> other != room && other.length > room.length && other.endsWith(room) }
+        }
+    }
+
+    private fun normalizeRoomToken(raw: String): String {
+        var value = raw.replace(Regex("\\s+"), "")
+        value = value.substringBefore('：').substringBefore(':')
+        value = value.replace(Regex("(?:考场|教室|地点|座位号?|监考|人数)$"), "")
+        return value.trim('、', ',', '，', ';', '；', '-', '—', '(', ')', '（', '）', '.', '…', ' ')
+    }
+
+    private fun looksLikeRoomToken(raw: String): Boolean {
+        val value = raw.replace(Regex("\\s+"), "").trim()
+        if (value.length < 2) return false
+        if (Regex("\\d{6,9}[A-Za-z]?(?:-\\d{1,2})?").matches(value)) return false
+        return roomTokenRegex.matches(value)
     }
 
     /**
@@ -676,6 +835,9 @@ object ScheduleTextParser {
         if (campus.isNotBlank()) s = s.replace(campus, " ")
         for ((kw, _) in campusKeywords) s = s.replace(kw, " ")
 
+        // 含「考场/教室」说明的行不是课程名（如「阶13考场：2420501Z，…」）
+        s = s.lines().filterNot { it.contains("考场") || it.contains("教室") }.joinToString("\n")
+
         val candidate = s.split(Regex("[\\n,，、;；。|｜\\t()（）]+|\\s{2,}"))
             .map {
                 it.trim()
@@ -693,9 +855,19 @@ object ScheduleTextParser {
             }
             .firstOrNull { token ->
                 token.length >= 2 &&
-                    Regex("[\\u4e00-\\u9fa5A-Za-z]").containsMatchIn(token) &&
+                    token.count { isCjkChar(it) } >= 2 &&
                     token !in setOf("考试", "补课", "加课", "调课", "通知", "闭卷", "开卷", "上午", "下午", "晚上")
             }
-        return candidate?.take(32).orEmpty()
+        val base = candidate?.take(32).orEmpty()
+        if (base.isBlank()) return ""
+        // 课程名自带的短括号后缀（如「（A）」「（B）」「（二）」）在分词时会被拆掉，这里补回
+        return appendShortParentheticalSuffix(base, text)
+    }
+
+    private fun appendShortParentheticalSuffix(base: String, text: String): String {
+        val match = Regex(
+            Regex.escape(base) + "\\s*[（(]\\s*([A-Za-z0-9ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ一二三四五六七八九十]{1,4})\\s*[)）]"
+        ).find(text) ?: return base
+        return "$base（${match.groupValues[1]}）".take(32)
     }
 }
