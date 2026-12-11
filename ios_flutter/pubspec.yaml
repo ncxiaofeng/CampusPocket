@@ -2,8 +2,7 @@ name: campuspocket_ios
 description: "冻小梨 iOS 自签版（纯本地、无后端、支持免费 Apple ID 手动自签）"
 publish_to: 'none'
 
-# 双端对齐发布号：0.7.8b (26)；pubspec 遵循 pub semver，iOS tag `ios-v0.7.8b` 构建时由 CI 注入 --build-name=0.7.8b
-version: 0.7.8+26
+version: 0.7.9+27
 
 environment:
   sdk: ^3.13.0

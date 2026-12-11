@@ -100,7 +100,7 @@ class UpdateChecker(
 
     companion object {
 
-        private val ANDROID_TAG_REGEX = Regex("^[vV]?\\d+(?:\\.\\d+)+(?:[-+].+)?$")
+        private val ANDROID_TAG_REGEX = Regex("^[vV]?\\d+(?:\\.\\d+)+[a-zA-Z]?(?:[-+].+)?$")
 
         fun isAndroidReleaseTag(tagName: String): Boolean =
             ANDROID_TAG_REGEX.matches(tagName.trim())
@@ -141,23 +141,30 @@ class UpdateChecker(
             .trim()
 
         /**
-         * 语义化版本比较：1.0.10 > 1.0.9，1.0 == 1.0.0。
+         * 语义化版本比较：1.0.10 > 1.0.9，0.7.8b > 0.7.8，0.7.9 > 0.7.8b，1.0 == 1.0.0。
          * 非数字后缀（-beta）在 normalizeVersion 里已去掉。
          */
         fun isNewer(remote: String, local: String): Boolean {
-            val remoteParts = parseVersion(remote)
-            val localParts = parseVersion(local)
-            if (remoteParts.isEmpty() || localParts.isEmpty()) return false
-            val size = maxOf(remoteParts.size, localParts.size)
+            val remoteVer = parseVersionWithSuffix(remote)
+            val localVer = parseVersionWithSuffix(local)
+            if (remoteVer.first.isEmpty() || localVer.first.isEmpty()) return false
+            val size = maxOf(remoteVer.first.size, localVer.first.size)
             for (index in 0 until size) {
-                val remoteValue = remoteParts.getOrElse(index) { 0 }
-                val localValue = localParts.getOrElse(index) { 0 }
+                val remoteValue = remoteVer.first.getOrElse(index) { 0 }
+                val localValue = localVer.first.getOrElse(index) { 0 }
                 if (remoteValue != localValue) return remoteValue > localValue
             }
-            return false
+            return remoteVer.second > localVer.second
         }
 
-        private fun parseVersion(raw: String): List<Int> =
-            normalizeVersion(raw).split('.').mapNotNull { it.toIntOrNull() }
+        private fun parseVersionWithSuffix(raw: String): Pair<List<Int>, String> {
+            val norm = normalizeVersion(raw)
+            val m = Regex("^(\\d+(?:\\.\\d+)*)([a-zA-Z]?)$").matchEntire(norm)
+            if (m != null) {
+                val nums = m.groupValues[1].split('.').mapNotNull { it.toIntOrNull() }
+                return nums to m.groupValues[2].lowercase()
+            }
+            return norm.split('.').mapNotNull { it.toIntOrNull() } to ""
+        }
     }
 }
