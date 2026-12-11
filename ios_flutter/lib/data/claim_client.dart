@@ -2,8 +2,6 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:cryptography/cryptography.dart';
-
 import '../network/campus_http_client.dart';
 import 'claim_code.dart';
 import 'claim_crypto.dart';
@@ -128,7 +126,7 @@ class ActiveClaimSession {
     required this.expiresAtEpochSec,
     required this.deviceId,
     required this.ephemeralPublicRaw,
-    required EcKeyPair ephemeralKeyPair,
+    required P256KeyPair ephemeralKeyPair,
   }) : _ephemeralKeyPair = ephemeralKeyPair;
 
   final String code;
@@ -137,11 +135,11 @@ class ActiveClaimSession {
   final String deviceId;
   final Uint8List ephemeralPublicRaw;
 
-  EcKeyPair? _ephemeralKeyPair;
+  P256KeyPair? _ephemeralKeyPair;
 
   bool isExpired(int nowEpochSec) => nowEpochSec >= expiresAtEpochSec;
 
-  EcKeyPair get ephemeralKeyPair {
+  P256KeyPair get ephemeralKeyPair {
     final pair = _ephemeralKeyPair;
     if (pair == null) {
       throw const ClaimException('本次领取会话已失效，请重新获取本机领取码');
@@ -222,9 +220,8 @@ class CpClaimV2Client {
   /// 发起领取：生成一次性 ECDH 密钥对 → `POST /api/claim/init`。
   Future<ActiveClaimSession> initClaim() async {
     final deviceKey = await _loadDeviceKey();
-    final ephemeralKeyPair = await CpClaimCrypto.ecdh.newKeyPair();
-    final ephemeralPublic = await ephemeralKeyPair.extractPublicKey();
-    final ephemeralPubRaw = CpClaimCrypto.encodeEcPublicKey(ephemeralPublic);
+    final ephemeralKeyPair = CpClaimCrypto.generateP256KeyPair();
+    final ephemeralPubRaw = CpClaimCrypto.encodeEcPublicKey(ephemeralKeyPair.publicKey);
 
     final devicePub = CpClaimCrypto.base64UrlEncode(deviceKey.publicKeyRaw);
     final ephemeralPub = CpClaimCrypto.base64UrlEncode(ephemeralPubRaw);

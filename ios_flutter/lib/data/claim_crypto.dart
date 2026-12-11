@@ -1,27 +1,26 @@
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
-import 'package:cryptography/cryptography.dart';
+import 'package:pointycastle/export.dart' as pc;
+
+/// P-256 密钥对（纯 Dart PointyCastle，零原生通道依赖）。
+class P256KeyPair {
+  const P256KeyPair({required this.publicKey, required this.privateKey});
+
+  final pc.ECPublicKey publicKey;
+  final pc.ECPrivateKey privateKey;
+}
 
 /// `cp_claim` **v2** 的全部密码学原语（与官网 `functions/api/claim/_lib/crypto.ts` 逐字节互通）。
 ///
 /// 不变量（三端契约，改之前先读官网实现）：
 /// - 曲线：P-256（`secp256r1`）；
-/// - 公钥：65 字节未压缩 SEC1 点 `0x04 || X(32) || Y(32)`，X/Y 大端定长 32 字节，
-///   外层 Base64URL（无 padding）；
+/// - 公钥：65 字节未压缩 SEC1 点 `0x04 || X(32) || Y(32)`，外层 Base64URL（无 padding）；
 /// - 设备指纹：`hex(SHA-256(rawDevicePubBytes))`，64 位小写 hex；
-/// - 签名：ECDSA-P256-SHA256，输出 IEEE P1363 原始 64 字节 `r(32) || s(32)`，
-///   Base64URL（无 padding）。第三方包对 ECDSA 的编码可能是 DER，也可能是 P1363，
-///   这里统一用 [normalizeSignature] 归一化，绝不假设某一种；
+/// - 签名：ECDSA-P256-SHA256（RFC 6979 确定性签名），输出 IEEE P1363 原始 64 字节 `r(32) || s(32)`；
 /// - 端到端加密：ECDH → HKDF-SHA256 → AES-256-GCM（128 bit tag）。
-///
-/// `package:cryptography` 2.x 的 EC 密钥类型是 [EcKeyPair] / [EcPublicKey]
-/// （`EcPublicKey` 只有 `x`、`y` 两个坐标分量，不提供原始点字节），
-/// 因此 65 字节未压缩点统一由 [encodeEcPublicKey] / [decodeEcPublicKey] 编解码。
-///
-/// 依赖 `package:cryptography` 的纯 Dart 实现，因此不依赖 iOS 原生通道，
-/// 可以在任意平台的 `flutter test` 里跑完整加解密。
 class CpClaimCrypto {
   CpClaimCrypto._();
 
@@ -29,33 +28,68 @@ class CpClaimCrypto {
   static const int coordinateBytes = 32;
   static const int signatureBytes = 64;
 
-  /// HKDF info 前缀（官网常量 `HKDF_INFO_PREFIX`）。
   static const String hkdfInfoPrefix = 'campuspocket-claim-v2:';
-
-  /// AES-GCM AAD 前缀（官网常量 `AAD_PREFIX`）。
   static const String aadPrefix = 'cp_claim_v2|';
-
   static const String initSignPrefix = 'init';
   static const String fetchSignPrefix = 'fetch';
 
-  static final Ecdh _ecdh = Ecdh.p256(length: 32);
-  static final Ecdsa _ecdsa = Ecdsa.p256(Sha256());
-  static final AesGcm _aesGcm = AesGcm.with256bits();
-  static final Hkdf _hkdf = Hkdf(hmac: Hmac.sha256(), outputLength: 32);
+  static final pc.ECDomainParameters _p256 = pc.ECCurve_secp256r1();
 
-  static Ecdh get ecdh => _ecdh;
-  static Ecdsa get ecdsa => _ecdsa;
-  static AesGcm get aesGcm => _aesGcm;
-  static Hkdf get hkdf => _hkdf;
+  static pc.ECDomainParameters get p256 => _p256;
+
+  static pc.SecureRandom _newSecureRandom() {
+    final random = pc.FortunaRandom();
+    final seed = Uint8List(32);
+    final dartRandom = Random.secure();
+    for (var i = 0; i < seed.length; i++) {
+      seed[i] = dartRandom.nextInt(256);
+    }
+    random.seed(pc.KeyParameter(seed));
+    return random;
+  }
+
+  /// 生成一对新的 P-256 密钥对（用于设备身份或会话临时 ECDH）。
+  static P256KeyPair generateP256KeyPair() {
+    final gen = pc.ECKeyGenerator()
+      ..init(
+        pc.ParametersWithRandom(
+          pc.ECKeyGeneratorParameters(_p256),
+          _newSecureRandom(),
+        ),
+      );
+    final pair = gen.generateKeyPair();
+    return P256KeyPair(
+      publicKey: pair.publicKey as pc.ECPublicKey,
+      privateKey: pair.privateKey as pc.ECPrivateKey,
+    );
+  }
+
+  /// 从 32 字节大端私钥标量 `d` 确定性恢复 P-256 密钥对（公钥 `Q = G * d`）。
+  static P256KeyPair keyPairFromPrivateScalar(Uint8List dBytes) {
+    if (dBytes.length != coordinateBytes) {
+      throw const FormatException('P-256 私钥标量必须是 32 字节');
+    }
+    final d = bytesToBigInt(dBytes);
+    if (d <= BigInt.zero || d >= _p256.n) {
+      throw const FormatException('P-256 私钥标量越界');
+    }
+    final q = _p256.G * d;
+    if (q == null || q.isInfinity) {
+      throw const FormatException('无法推导有效 P-256 公钥点');
+    }
+    return P256KeyPair(
+      publicKey: pc.ECPublicKey(q, _p256),
+      privateKey: pc.ECPrivateKey(d, _p256),
+    );
+  }
 
   // -------------------------------------------------------------------
-  // Base64URL（无 padding）
+  // Base64URL（无 padding） & BigInt 定长字节
   // -------------------------------------------------------------------
 
   static String base64UrlEncode(List<int> bytes) =>
       base64Url.encode(bytes).replaceAll('=', '');
 
-  /// 解码 Base64URL：只接受 URL 安全字符，容忍尾部 padding；非法返回 null。
   static Uint8List? base64UrlDecode(String? value) {
     final text = (value ?? '').trim();
     if (text.isEmpty || text.length > 4096) return null;
@@ -70,11 +104,30 @@ class CpClaimCrypto {
     }
   }
 
-  // -------------------------------------------------------------------
-  // EC 公钥 <-> 65 字节未压缩 SEC1 点
-  // -------------------------------------------------------------------
+  static BigInt bytesToBigInt(List<int> bytes) {
+    var result = BigInt.zero;
+    for (final byte in bytes) {
+      result = (result << 8) | BigInt.from(byte & 0xFF);
+    }
+    return result;
+  }
 
-  /// 把一个坐标分量规范成大端定长 32 字节（左补 0x00 / 去掉多余前导 0）。
+  static Uint8List bigIntToFixedBytes(BigInt value, int length) {
+    if (value.isNegative) {
+      throw const FormatException('不能编码负数');
+    }
+    final out = Uint8List(length);
+    var v = value;
+    for (var i = length - 1; i >= 0; i--) {
+      out[i] = (v & BigInt.from(0xFF)).toInt();
+      v = v >> 8;
+    }
+    if (v != BigInt.zero) {
+      throw FormatException('整数超出 $length 字节');
+    }
+    return out;
+  }
+
   static Uint8List _fixedCoordinate(List<int> value) {
     var start = 0;
     while (start < value.length - 1 && value[start] == 0) {
@@ -89,40 +142,59 @@ class CpClaimCrypto {
     return out;
   }
 
-  /// `EcPublicKey` → 65 字节未压缩 SEC1 点 `0x04 || X(32) || Y(32)`。
-  static Uint8List encodeEcPublicKey(EcPublicKey key) {
+  // -------------------------------------------------------------------
+  // EC 公钥 <-> 65 字节未压缩 SEC1 点
+  // -------------------------------------------------------------------
+
+  static Uint8List encodeEcPublicKey(pc.ECPublicKey key) {
+    final q = key.Q;
+    if (q == null || q.isInfinity) {
+      throw const FormatException('无效 P-256 公钥点');
+    }
+    final encoded = q.getEncoded(false);
+    if (encoded.length == publicKeyBytes && encoded[0] == 0x04) {
+      return encoded;
+    }
     final out = Uint8List(publicKeyBytes);
     out[0] = 0x04;
-    out.setRange(1, 1 + coordinateBytes, _fixedCoordinate(key.x));
-    out.setRange(
-      1 + coordinateBytes,
-      publicKeyBytes,
-      _fixedCoordinate(key.y),
-    );
+    out.setRange(1, 1 + coordinateBytes, bigIntToFixedBytes(q.x!.toBigInteger()!, coordinateBytes));
+    out.setRange(1 + coordinateBytes, publicKeyBytes, bigIntToFixedBytes(q.y!.toBigInteger()!, coordinateBytes));
     return out;
   }
 
-  /// 65 字节未压缩 SEC1 点 → `EcPublicKey`；长度或首字节非法时抛 [FormatException]。
-  static EcPublicKey decodeEcPublicKey(Uint8List raw) {
+  /// 将原始坐标分量编码为 65 字节未压缩点（兼容短坐标左补零校验）。
+  static Uint8List encodeRawCoordinates(List<int> x, List<int> y) {
+    final out = Uint8List(publicKeyBytes);
+    out[0] = 0x04;
+    out.setRange(1, 1 + coordinateBytes, _fixedCoordinate(x));
+    out.setRange(1 + coordinateBytes, publicKeyBytes, _fixedCoordinate(y));
+    return out;
+  }
+
+  static pc.ECPublicKey decodeEcPublicKey(Uint8List raw) {
     if (raw.length != publicKeyBytes || raw[0] != 0x04) {
       throw const FormatException('P-256 公钥必须是 65 字节未压缩 SEC1 点');
     }
-    return EcPublicKey(
-      x: Uint8List.fromList(raw.sublist(1, 1 + coordinateBytes)),
-      y: Uint8List.fromList(raw.sublist(1 + coordinateBytes, publicKeyBytes)),
-      type: KeyPairType.p256,
-    );
+    try {
+      final q = _p256.curve.decodePoint(raw);
+      if (q == null || q.isInfinity) {
+        throw const FormatException('P-256 公钥点无效');
+      }
+      return pc.ECPublicKey(q, _p256);
+    } on FormatException {
+      rethrow;
+    } catch (_) {
+      throw const FormatException('P-256 公钥点不在曲线上');
+    }
   }
 
   // -------------------------------------------------------------------
   // 设备指纹 / 签名原文
   // -------------------------------------------------------------------
 
-  /// `deviceId = hex(SHA-256(rawDevicePubBytes))`，64 位小写 hex。
   static String deviceId(List<int> rawPublicKey) =>
       crypto.sha256.convert(rawPublicKey).toString();
 
-  /// `init|devicePub|ephemeralPub|ts|nonce`
   static String buildInitSignMessage(
     String devicePub,
     String ephemeralPub,
@@ -131,22 +203,54 @@ class CpClaimCrypto {
   ) =>
       '$initSignPrefix|$devicePub|$ephemeralPub|$ts|$nonce';
 
-  /// `fetch|code|ts|nonce`
   static String buildFetchSignMessage(String code, int ts, String nonce) =>
       '$fetchSignPrefix|$code|$ts|$nonce';
 
-  /// `campuspocket-claim-v2:<code>`
-  static List<int> hkdfInfo(String code) => utf8.encode('$hkdfInfoPrefix$code');
+  static Uint8List hkdfInfo(String code) =>
+      Uint8List.fromList(utf8.encode('$hkdfInfoPrefix$code'));
 
-  /// `cp_claim_v2|<code>|<deviceId>`
-  static List<int> aesGcmAad(String code, String deviceId) =>
-      utf8.encode('$aadPrefix$code|$deviceId');
+  static Uint8List aesGcmAad(String code, String deviceId) =>
+      Uint8List.fromList(utf8.encode('$aadPrefix$code|$deviceId'));
 
   // -------------------------------------------------------------------
-  // 签名编码：DER <-> IEEE P1363
+  // ECDSA-P256-SHA256（IEEE P1363 64 字节）& DER 互转
   // -------------------------------------------------------------------
 
-  /// 把任意来源的 ECDSA 签名归一化成长度 64 的 P1363（`r(32) || s(32)`）。
+  static Uint8List signP1363(pc.ECPrivateKey privateKey, List<int> message) {
+    final signer = pc.ECDSASigner(
+      pc.SHA256Digest(),
+      pc.HMac(pc.SHA256Digest(), 64),
+    )..init(true, pc.PrivateKeyParameter<pc.ECPrivateKey>(privateKey));
+    final sig = signer.generateSignature(Uint8List.fromList(message)) as pc.ECSignature;
+    final out = Uint8List(signatureBytes);
+    out.setRange(0, coordinateBytes, bigIntToFixedBytes(sig.r, coordinateBytes));
+    out.setRange(coordinateBytes, signatureBytes, bigIntToFixedBytes(sig.s, coordinateBytes));
+    return out;
+  }
+
+  static bool verifyP1363(
+    pc.ECPublicKey publicKey,
+    List<int> message,
+    List<int> signature,
+  ) {
+    try {
+      final p1363 = normalizeSignature(signature);
+      final r = bytesToBigInt(p1363.sublist(0, coordinateBytes));
+      final s = bytesToBigInt(p1363.sublist(coordinateBytes));
+      if (r <= BigInt.zero || r >= _p256.n || s <= BigInt.zero || s >= _p256.n) {
+        return false;
+      }
+      final verifier = pc.ECDSASigner(pc.SHA256Digest())
+        ..init(false, pc.PublicKeyParameter<pc.ECPublicKey>(publicKey));
+      return verifier.verifySignature(
+        Uint8List.fromList(message),
+        pc.ECSignature(r, s),
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Uint8List normalizeSignature(List<int> signature) {
     if (signature.length == signatureBytes) {
       return Uint8List.fromList(signature);
@@ -154,7 +258,6 @@ class CpClaimCrypto {
     return derToP1363(signature);
   }
 
-  /// ASN.1 DER `SEQUENCE { INTEGER r, INTEGER s }` → `r(32) || s(32)`。
   static Uint8List derToP1363(List<int> der) {
     final bytes = Uint8List.fromList(der);
     if (bytes.length < 8 || bytes.length > 72 || bytes[0] != 0x30) {
@@ -190,15 +293,10 @@ class CpClaimCrypto {
 
     final out = Uint8List(signatureBytes);
     out.setRange(0, coordinateBytes, _derIntegerToFixed(r, coordinateBytes));
-    out.setRange(
-      coordinateBytes,
-      signatureBytes,
-      _derIntegerToFixed(s, coordinateBytes),
-    );
+    out.setRange(coordinateBytes, signatureBytes, _derIntegerToFixed(s, coordinateBytes));
     return out;
   }
 
-  /// `r(32) || s(32)` → ASN.1 DER `SEQUENCE { INTEGER r, INTEGER s }`。
   static Uint8List p1363ToDer(List<int> signature) {
     if (signature.length != signatureBytes) {
       throw const FormatException('P1363 签名必须是 64 字节');
@@ -256,24 +354,51 @@ class CpClaimCrypto {
     final out = Uint8List(2 + contentLength);
     out[0] = 0x02;
     out[1] = contentLength;
-    out.setRange(
-      2 + (needsSignByte ? 1 : 0),
-      out.length,
-      fixed.sublist(index),
-    );
+    out.setRange(2 + (needsSignByte ? 1 : 0), out.length, fixed.sublist(index));
     return out;
   }
 
   // -------------------------------------------------------------------
-  // 端到端解密
+  // ECDH + HKDF-SHA256 + AES-256-GCM 端到端加解密
   // -------------------------------------------------------------------
 
-  /// 用内存中的临时 ECDH 私钥解开官网返回的信封，返回明文 JSON 字节。
-  ///
-  /// 任何篡改（code / deviceId / ct / iv / salt / 换私钥）都会在 HKDF 或 GCM tag
-  /// 校验处失败并抛异常，调用方应把它当成「必须重新领取」处理。
+  static Uint8List ecdhSharedSecret(
+    pc.ECPrivateKey privateKey,
+    pc.ECPublicKey peerPublicKey,
+  ) {
+    final agreement = pc.ECDHBasicAgreement()..init(privateKey);
+    final z = agreement.calculateAgreement(peerPublicKey);
+    return bigIntToFixedBytes(z, coordinateBytes);
+  }
+
+  static Uint8List hkdfSha256({
+    required Uint8List ikm,
+    required Uint8List salt,
+    required Uint8List info,
+    int length = 32,
+  }) {
+    final derivator = pc.HKDFKeyDerivator(pc.SHA256Digest())
+      ..init(pc.HkdfParameters(ikm, length, salt, info));
+    return derivator.process(Uint8List(0));
+  }
+
+  static Uint8List _aesGcm({
+    required bool encrypt,
+    required Uint8List key,
+    required Uint8List iv,
+    required Uint8List input,
+    required Uint8List aad,
+  }) {
+    final cipher = pc.GCMBlockCipher(pc.AESEngine())
+      ..init(
+        encrypt,
+        pc.AEADParameters(pc.KeyParameter(key), 128, iv, aad),
+      );
+    return cipher.process(input);
+  }
+
   static Future<Uint8List> decryptEnvelope({
-    required EcKeyPair ephemeralKeyPair,
+    required P256KeyPair ephemeralKeyPair,
     required String serverPubBase64Url,
     required String saltBase64Url,
     required String ivBase64Url,
@@ -296,83 +421,44 @@ class CpClaimCrypto {
       throw const FormatException('信封密文格式不正确');
     }
 
-    final sharedKey = await _ecdh.sharedSecretKey(
-      keyPair: ephemeralKeyPair,
-      remotePublicKey: decodeEcPublicKey(serverPub),
-    );
-    final sharedSecret = await sharedKey.extractBytes();
-    final aesKey = await _hkdf.deriveKey(
-      secretKey: SecretKey(sharedSecret),
-      nonce: salt,
+    final peerKey = decodeEcPublicKey(serverPub);
+    final sharedSecret = ecdhSharedSecret(ephemeralKeyPair.privateKey, peerKey);
+    final aesKey = hkdfSha256(
+      ikm: sharedSecret,
+      salt: salt,
       info: hkdfInfo(code),
     );
-    final keyBytes = await aesKey.extractBytes();
-
-    final tag = ciphertext.sublist(ciphertext.length - 16);
-    final body = ciphertext.sublist(0, ciphertext.length - 16);
-    final plaintext = await _aesGcm.decrypt(
-      SecretBox(body, nonce: iv, mac: Mac(tag)),
-      secretKey: SecretKey(keyBytes),
+    return _aesGcm(
+      encrypt: false,
+      key: aesKey,
+      iv: iv,
+      input: ciphertext,
       aad: aesGcmAad(code, deviceId),
     );
-    return Uint8List.fromList(plaintext);
   }
 
-  /// 与 [decryptEnvelope] 对称的加密实现。
-  ///
-  /// 生产代码不用它（只有官网服务端会加密）；放在这里是为了让单元测试能在
-  /// 纯 Dart 环境里完整复现「官网加密 → App 解密」链路。
   static Future<Uint8List> encryptEnvelopeForTest({
-    required EcKeyPair serverKeyPair,
-    required EcPublicKey clientEphemeralPublic,
+    required P256KeyPair serverKeyPair,
+    required pc.ECPublicKey clientEphemeralPublic,
     required String code,
     required String deviceId,
     required List<int> plaintext,
     required List<int> salt,
     required List<int> iv,
   }) async {
-    final sharedKey = await _ecdh.sharedSecretKey(
-      keyPair: serverKeyPair,
-      remotePublicKey: clientEphemeralPublic,
-    );
-    final sharedSecret = await sharedKey.extractBytes();
-    final aesKey = await _hkdf.deriveKey(
-      secretKey: SecretKey(sharedSecret),
-      nonce: salt,
+    final sharedSecret = ecdhSharedSecret(serverKeyPair.privateKey, clientEphemeralPublic);
+    final aesKey = hkdfSha256(
+      ikm: sharedSecret,
+      salt: Uint8List.fromList(salt),
       info: hkdfInfo(code),
     );
-    final box = await _aesGcm.encrypt(
-      plaintext,
-      secretKey: aesKey,
-      nonce: iv,
+    return _aesGcm(
+      encrypt: true,
+      key: aesKey,
+      iv: Uint8List.fromList(iv),
+      input: Uint8List.fromList(plaintext),
       aad: aesGcmAad(code, deviceId),
     );
-    return Uint8List.fromList([...box.cipherText, ...box.mac.bytes]);
-  }
-
-  /// 校验 64 字节 P1363 签名（单元测试里扮演官网的验签逻辑）。
-  static Future<bool> verifyP1363(
-    EcPublicKey publicKey,
-    List<int> message,
-    List<int> signature,
-  ) async {
-    final p1363 = normalizeSignature(signature);
-    try {
-      return await _ecdsa.verify(
-        message,
-        signature: Signature(p1363, publicKey: publicKey),
-      );
-    } catch (_) {
-      // 部分实现在验签时要求 DER 编码，再试一次。
-      try {
-        return await _ecdsa.verify(
-          message,
-          signature: Signature(p1363ToDer(p1363), publicKey: publicKey),
-        );
-      } catch (_) {
-        return false;
-      }
-    }
   }
 }
 

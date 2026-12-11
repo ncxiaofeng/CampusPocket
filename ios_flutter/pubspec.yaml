@@ -9,10 +9,9 @@ environment:
   sdk: ^3.13.0
 
 dependencies:
-  # cp_claim v2 远程安全配置码：P-256 ECDH / ECDSA、HKDF-SHA256、AES-256-GCM。
-  # 纯 Dart 实现（无原生通道），因此 iOS / 桌面 / CI 上的 `flutter test` 都能跑，
-  # 且与官网 WebCrypto 实现逐字节互通。
-  cryptography: ^2.0.0
+  # cp_claim v2 远程安全配置码：纯 Dart 实现 P-256 ECDH / ECDSA、HKDF-SHA256、AES-256-GCM。
+  # 零原生通道依赖，iOS 真机与 macOS CI 上的 `flutter test` 跑同一套实现且与官网 WebCrypto 逐字节互通。
+  pointycastle: ^3.9.1
   crypto: ^3.0.6
   flutter:
     sdk: flutter

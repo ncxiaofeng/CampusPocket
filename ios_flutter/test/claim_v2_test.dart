@@ -7,7 +7,7 @@ import 'package:campuspocket_ios/data/claim_crypto.dart';
 import 'package:campuspocket_ios/data/claim_device_key.dart';
 import 'package:campuspocket_ios/data/runtime_config.dart';
 import 'package:campuspocket_ios/data/secure_vault.dart';
-import 'package:cryptography/cryptography.dart';
+import 'package:pointycastle/export.dart' as pc;
 import 'package:flutter_test/flutter_test.dart';
 
 /// `cp_claim` v2：密码学原语、设备密钥、HTTP 状态机与旧版 v1 移除的回归测试。
@@ -49,39 +49,25 @@ void main() {
       expect(CpClaimCrypto.base64UrlDecode('A'), isNull);
     });
 
-    test('EcPublicKey 65 字节未压缩点编解码往返', () async {
-      final keyPair = await CpClaimCrypto.ecdh.newKeyPair();
-      final publicKey = await keyPair.extractPublicKey();
+    test('EcPublicKey 65 字节未压缩点编解码往返', () {
+      final keyPair = CpClaimCrypto.generateP256KeyPair();
+      final publicKey = keyPair.publicKey;
       final raw = CpClaimCrypto.encodeEcPublicKey(publicKey);
 
       expect(raw.length, 65);
       expect(raw[0], 0x04);
 
       final decoded = CpClaimCrypto.decodeEcPublicKey(raw);
-      expect(decoded.x.length, 32);
-      expect(decoded.y.length, 32);
-      expect(decoded.x, publicKey.x);
-      expect(decoded.y, publicKey.y);
-      // 二次编码必须逐字节一致。
       expect(CpClaimCrypto.encodeEcPublicKey(decoded), raw);
     });
 
-    test('encodeEcPublicKey 对短坐标左补零到大端 32 字节', () {
-      final key = EcPublicKey(
-        x: const [0x01],
-        y: const [0x02],
-        type: KeyPairType.p256,
-      );
-      final raw = CpClaimCrypto.encodeEcPublicKey(key);
+    test('encodeRawCoordinates 对短坐标左补零到大端 32 字节', () {
+      final raw = CpClaimCrypto.encodeRawCoordinates(const [0x01], const [0x02]);
 
       expect(raw.length, 65);
       expect(raw[0], 0x04);
       expect(raw.sublist(1, 33), [...List<int>.filled(31, 0), 0x01]);
       expect(raw.sublist(33, 65), [...List<int>.filled(31, 0), 0x02]);
-
-      final decoded = CpClaimCrypto.decodeEcPublicKey(raw);
-      expect(decoded.x, [...List<int>.filled(31, 0), 0x01]);
-      expect(decoded.y, [...List<int>.filled(31, 0), 0x02]);
     });
 
     test('decodeEcPublicKey 拒绝长度或前缀非法的输入', () {
@@ -117,10 +103,9 @@ void main() {
       );
     });
 
-    test('设备指纹是公钥原始点的 SHA-256 小写 hex', () async {
-      final keyPair = await CpClaimCrypto.ecdsa.newKeyPair();
-      final publicKey = await keyPair.extractPublicKey();
-      final raw = CpClaimCrypto.encodeEcPublicKey(publicKey);
+    test('设备指纹是公钥原始点的 SHA-256 小写 hex', () {
+      final keyPair = CpClaimCrypto.generateP256KeyPair();
+      final raw = CpClaimCrypto.encodeEcPublicKey(keyPair.publicKey);
       expect(raw.length, 65);
       expect(raw[0], 0x04);
       final deviceId = CpClaimCrypto.deviceId(raw);
@@ -171,11 +156,11 @@ void main() {
       final signature = await key.sign(message);
       expect(signature.length, 64);
       expect(
-        await CpClaimCrypto.verifyP1363(key.publicKey, utf8.encode(message), signature),
+        CpClaimCrypto.verifyP1363(key.publicKey, utf8.encode(message), signature),
         isTrue,
       );
       expect(
-        await CpClaimCrypto.verifyP1363(key.publicKey, utf8.encode('$message-x'), signature),
+        CpClaimCrypto.verifyP1363(key.publicKey, utf8.encode('$message-x'), signature),
         isFalse,
       );
     });
@@ -183,14 +168,14 @@ void main() {
 
   group('端到端信封解密', () {
     test('官网加密 -> App 解密还原 e / u / h，且 code / deviceId / 密文篡改必失败', () async {
-      final clientPair = await CpClaimCrypto.ecdh.newKeyPair();
-      final clientPublic = await clientPair.extractPublicKey();
+      final clientPair = CpClaimCrypto.generateP256KeyPair();
+      final clientPublic = clientPair.publicKey;
       final clientPublicRaw = CpClaimCrypto.encodeEcPublicKey(clientPublic);
       final deviceId = CpClaimCrypto.deviceId(clientPublicRaw);
       const code = 'ABCD-EFGH';
 
-      final serverPair = await CpClaimCrypto.ecdh.newKeyPair();
-      final serverPublic = await serverPair.extractPublicKey();
+      final serverPair = CpClaimCrypto.generateP256KeyPair();
+      final serverPublic = serverPair.publicKey;
       final serverPublicRaw = CpClaimCrypto.encodeEcPublicKey(serverPublic);
       final salt = List<int>.generate(16, (i) => 0x10 + i);
       final iv = List<int>.generate(12, (i) => 0x20 + i);
@@ -236,7 +221,7 @@ void main() {
       await expectLater(decrypt(ciphertextOverride: tampered), throwsA(anything));
 
       // 换私钥（ECDH 共享密钥不同）同样解不开。
-      final otherPair = await CpClaimCrypto.ecdh.newKeyPair();
+      final otherPair = CpClaimCrypto.generateP256KeyPair();
       await expectLater(
         CpClaimCrypto.decryptEnvelope(
           ephemeralKeyPair: otherPair,
@@ -372,7 +357,7 @@ class _FakeClaimSite implements ClaimHttpTransport {
   String? initErrorBody;
   String? envelopeCodeOverride;
 
-  EcPublicKey? _devicePublicKey;
+  pc.ECPublicKey? _devicePublicKey;
   Uint8List? _ephemeralPubRaw;
   String _deviceId = '';
 
@@ -417,7 +402,7 @@ class _FakeClaimSite implements ClaimHttpTransport {
     if (signature == null) return _unauthorized();
     final publicKey = CpClaimCrypto.decodeEcPublicKey(deviceBytes);
     final message = CpClaimCrypto.buildInitSignMessage(devicePub, ephemeralPub, ts, nonce);
-    if (!await CpClaimCrypto.verifyP1363(publicKey, utf8.encode(message), signature)) {
+    if (!CpClaimCrypto.verifyP1363(publicKey, utf8.encode(message), signature)) {
       return _unauthorized();
     }
 
@@ -447,7 +432,7 @@ class _FakeClaimSite implements ClaimHttpTransport {
     final signature = CpClaimCrypto.base64UrlDecode('${body['sig']}');
     if (signature == null) return _unauthorized();
     final message = CpClaimCrypto.buildFetchSignMessage(code_, ts, nonce);
-    if (!await CpClaimCrypto.verifyP1363(publicKey, utf8.encode(message), signature)) {
+    if (!CpClaimCrypto.verifyP1363(publicKey, utf8.encode(message), signature)) {
       return _unauthorized();
     }
 
@@ -469,9 +454,8 @@ class _FakeClaimSite implements ClaimHttpTransport {
       return _badRequest('SESSION_CORRUPT', '领取会话数据异常，请回到 App 重新发起');
     }
     final envelopeCode = envelopeCodeOverride ?? code;
-    final serverPair = await CpClaimCrypto.ecdh.newKeyPair();
-    final serverPublic = await serverPair.extractPublicKey();
-    final serverPublicRaw = CpClaimCrypto.encodeEcPublicKey(serverPublic);
+    final serverPair = CpClaimCrypto.generateP256KeyPair();
+    final serverPublicRaw = CpClaimCrypto.encodeEcPublicKey(serverPair.publicKey);
     final salt = List<int>.generate(16, (i) => 0x10 + i);
     final iv = List<int>.generate(12, (i) => 0x20 + i);
     final plaintext = utf8.encode(jsonEncode({
