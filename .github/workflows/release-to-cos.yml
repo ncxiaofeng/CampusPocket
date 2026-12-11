@@ -129,7 +129,7 @@ jobs:
           # 对外下载走自定义 Worker 代理域名（files.ncxiaofeng.top），
           # 规避腾讯云 COS 默认域名禁止公网直接分发 .apk / .ipa 的限制；
           # COS 侧对象以 .bin 后缀存储，由 Worker 还原为干净的 .apk / .ipa 链接与响应头。
-          public_base = (os.environ.get("COS_PUBLIC_BASE") or "https://files.ncxiaofeng.top/releases").rstrip("/")
+          public_base = (os.environ.get("COS_PUBLIC_BASE") or "https://dl.ncxiaofeng.top/releases").rstrip("/")
 
           meta = json.loads(Path("release_meta.json").read_text(encoding="utf-8"))
           tag = meta["tagName"]
