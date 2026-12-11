@@ -429,17 +429,17 @@ class CpClaimV2Client {
     }
   }
 
-  static String? _stringOrNull(Object? value) {
-    if (value == null) return null;
-    if (value is Map || value is List) return null;
-    final text = '$value'.trim();
-    return text.isEmpty ? null : text;
-  }
-
   /// 24 位 URL 安全随机串（满足官网 `^[A-Za-z0-9._:-]{8,128}$`）。
   static String _randomNonce() {
     final random = Random.secure();
     final bytes = List<int>.generate(12, (_) => random.nextInt(256));
     return bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
   }
+}
+
+String? _stringOrNull(Object? value) {
+  if (value == null) return null;
+  if (value is Map || value is List) return null;
+  final text = '$value'.trim();
+  return text.isEmpty ? null : text;
 }
