@@ -176,6 +176,7 @@ class CampusAppState extends ChangeNotifier {
 
   // 校园卡数据
   CampusCardOverview? cardOverview;
+  CampusCardOverview? _serverCardOverview;
   List<CampusCardBill> cardBills = const [];
   int cardBillsTotal = 0;
   int _cardBillsPage = 1;
@@ -646,7 +647,8 @@ class CampusAppState extends ChangeNotifier {
     try {
       final overview = await cardClient.fetchOverview();
       final page1 = await cardClient.fetchBills(page: 1, pageSize: 30);
-      cardOverview = overview;
+      _serverCardOverview = overview;
+      cardOverview = reconcileCampusCardOverview(overview, page1.items);
       cardBills = page1.items;
       cardBillsTotal = page1.total;
       _cardBillsPage = 1;
@@ -671,9 +673,14 @@ class CampusAppState extends ChangeNotifier {
         page: nextPage,
         pageSize: 30,
       );
-      cardBills = [...cardBills, ...pageData.items];
+      final merged = [...cardBills, ...pageData.items];
+      cardBills = merged;
       cardBillsTotal = pageData.total;
       _cardBillsPage = nextPage;
+      final base = _serverCardOverview;
+      if (base != null) {
+        cardOverview = reconcileCampusCardOverview(base, merged);
+      }
     } catch (e) {
       cardError = '加载更多流水失败：$e';
     } finally {
@@ -1466,6 +1473,7 @@ class CampusAppState extends ChangeNotifier {
     grades = const [];
     exams = const [];
     cardOverview = null;
+    _serverCardOverview = null;
     cardBills = const [];
     cardBillsTotal = 0;
     electricity = null;

@@ -2,10 +2,13 @@ package com.ecut.campuspocket.ui
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.webkit.CookieManager
 import android.widget.Toast
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -73,7 +76,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
@@ -88,15 +91,23 @@ import com.ecut.campuspocket.ui.components.GlassBackdrop
 import com.ecut.campuspocket.ui.components.GlassOverlay
 import com.ecut.campuspocket.ui.components.IconBadge
 import com.ecut.campuspocket.ui.components.LiquidGlassBottomBar
+import com.ecut.campuspocket.ui.components.LiquidGlassBottomBarHeight
 import com.ecut.campuspocket.ui.components.LiquidGlassTabItem
 import com.ecut.campuspocket.ui.components.LocalWeatherCardRegistry
 import com.ecut.campuspocket.ui.components.WeatherCardBoundsRegistry
 import com.ecut.campuspocket.ui.components.WeatherForegroundOverlay
-import com.ecut.campuspocket.ui.components.liquidGlassBackdropSource
-import com.ecut.campuspocket.ui.components.rememberLiquidGlassBackdropState
-import com.ecut.campuspocket.ui.components.glassBodyBrush
 import com.ecut.campuspocket.ui.components.glassBorderBrush
 import com.ecut.campuspocket.ui.components.isGlassDark
+import com.ecut.campuspocket.ui.liquid.LiquidEdgeFadeOverlay
+import com.ecut.campuspocket.ui.liquid.LiquidGlassQuality
+import com.ecut.campuspocket.ui.liquid.LiquidGlassSurface
+import com.ecut.campuspocket.ui.liquid.LiquidGlassTier
+import com.ecut.campuspocket.ui.liquid.LocalAnimatedVisibilityScope
+import com.ecut.campuspocket.ui.liquid.LocalLiquidBackdrop
+import com.ecut.campuspocket.ui.liquid.LocalLiquidGlassQuality
+import com.ecut.campuspocket.ui.liquid.LocalSharedTransitionScope
+import com.ecut.campuspocket.ui.liquid.liquidModalSheetContainerColor
+import com.ecut.campuspocket.ui.liquid.liquidModalSheetScrimColor
 import com.ecut.campuspocket.ui.screens.HyperWeatherScreen
 import com.ecut.campuspocket.ui.screens.ZhihuishuScreen
 import com.ecut.campuspocket.ui.screens.ZhihuishuWebScreen
@@ -152,6 +163,8 @@ import com.ecut.campuspocket.ui.screens.SyncScreen
 import com.ecut.campuspocket.ui.screens.TodayScreen
 import com.ecut.campuspocket.ui.screens.UjingLoginWebViewScreen
 import com.ecut.campuspocket.ui.screens.UjingScreen
+import com.ecut.campuspocket.ui.liquid.backdrop.layerBackdrop
+import com.ecut.campuspocket.ui.liquid.backdrop.rememberLayerBackdrop
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
@@ -212,6 +225,7 @@ private val liquidGlassTabs: List<LiquidGlassTabItem> = tabs.map {
     )
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun CampusPocketRoot(
     /**
@@ -250,7 +264,17 @@ fun CampusPocketRoot(
     var autoJumpHandled by rememberSaveable { mutableStateOf(false) }
     var showQuickActions by rememberSaveable { mutableStateOf(false) }
     var autoUpdateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
-    val backdropState = rememberLiquidGlassBackdropState()
+    // 液态玻璃画质：设置页写入后 StateFlow 立即发射，经 static CompositionLocal 下发；
+    // 读取方（LiquidGlassSurface 等）单独重组，不会带着整棵页面树一起重绘。
+    val liquidGlassQuality by AppContainer.preferences.liquidGlassQualityFlow
+        .collectAsStateWithLifecycle()
+    // v6 T2：全应用唯一的离屏背景录制源（单层链式液态玻璃）。
+    //
+    // `Modifier.layerBackdrop(glassBackdrop)` 挂在包裹「底层背景 + 4 个一级 Tab 的 NavHost」
+    // 的内容容器上；底栏 / `+` 岛 / 课表顶栏胶囊 / 顶部提示条都通过 LocalLiquidBackdrop
+    // 采样同一份离屏图层 —— 校园卡流水滚到悬浮底栏背后时会被真实模糊，
+    // 而不是只模糊到一层空背景。天气雨滴层刻意留在这个图层之外，绝不拖累每帧重录。
+    val glassBackdrop = rememberLayerBackdrop()
     val layoutDirection = LocalLayoutDirection.current
     val showBottomBar = currentRoute != null && currentRoute in topLevelRoutes
     // 卡片碰撞注册表（普通 ConcurrentHashMap）：供前景天气交互层做落点/积雪/光束定位。
@@ -398,6 +422,48 @@ fun CampusPocketRoot(
         else -> CampusEndpoints.JW_BASE_URL
     }
 
+    // 顶部提示只在「异常」时出现：
+    // - 校外 + 零信任已认证 + 代理就绪：网络完全可用，**不再展示任何通栏横幅**，
+    //   首页顶部保持通透无绿条，入口统一收敛到 TodayHeader 的「● 零信任已认证」玻璃胶囊；
+    // - 其余异常（未连接校园网 / 零信任未认证 / 代理未就绪 / 会话过期）才浮出轻量玻璃提示条。
+    val zeroTrustHealthy = vpnCredential != null && proxyReady
+    val onVpnFlow = currentRoute == Routes.VPN_LOGIN || currentRoute == Routes.VPN_PORTAL
+    val showNetworkBanner = networkState is CampusNetworkState.OffCampus &&
+        !zeroTrustHealthy &&
+        !onVpnFlow
+    val showTopBanner = showNetworkBanner || sessionExpired
+    // 横幅浮层的「净占位高度」：横幅叠在 NavHost 之上，不把页面往下挤压，
+    // 因此顶层页面需要自己把这段高度追加到列表 contentPadding.top，卡片才能顺滑
+    // 滑过悬浮玻璃横幅背后（消灭横幅下沿的水平硬切线）。
+    //
+    // 注意：顶层页面自身已经 `statusBarsPadding` / `top = statusBarTop`，
+    // 所以这里只下发「横幅总高 - 状态栏基准」的净值，绝不重复叠加两次状态栏留白。
+    val density = LocalDensity.current
+    val statusBarHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    var bannerHeightDp by remember { mutableStateOf(0.dp) }
+    val topBannerInset = if (!showTopBanner) {
+        0.dp
+    } else {
+        (bannerHeightDp - if (showBottomBar) statusBarHeight else 0.dp)
+            .coerceAtLeast(0.dp)
+    }
+    // 精简档：彻底跳过 LayerBackdrop 的整屏离屏录制，让 REDUCED 成为真正的
+    // 「零录制、零模糊、零折射」省电档；浮层 chrome 自动退化为纯半透托底 + 描边。
+    // API < 31（Android 12 以下）不支持 RenderEffect 模糊，同样不需要录制整屏。
+    val glassBackdropRecording = liquidGlassQuality != LiquidGlassQuality.REDUCED &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    // 顶 / 底滚动淡出层的基色：跟随当前明暗主题的 surface，并以半透明收尾，
+    // 让内容在悬浮玻璃 chrome 下方柔和淡出，而不是被硬切一刀。
+    val edgeFadeColor = MaterialTheme.colorScheme.surface.copy(
+        alpha = if (isGlassDark()) 0.56f else 0.46f
+    )
+
+    // 液态玻璃画质 / 离屏录制源的根注入：覆盖 Scaffold（含 bottomBar 槽位）与所有弹窗，
+    // 因此底栏、悬浮胶囊、顶部提示条读到的都是同一份画质档位与同一个 LayerBackdrop。
+    CompositionLocalProvider(
+        LocalLiquidGlassQuality provides liquidGlassQuality,
+        LocalLiquidBackdrop provides glassBackdrop
+    ) {
     Box(Modifier.fillMaxSize()) {
         Scaffold(
         containerColor = Color.Transparent,
@@ -409,49 +475,39 @@ fun CampusPocketRoot(
                         .indexOfFirst { it.route == currentRoute }
                         .coerceAtLeast(0),
                     onTabSelected = { index -> openTab(tabs[index].route) },
-                    onCenterClick = { showQuickActions = true },
-                    backdrop = backdropState
+                    onCenterClick = { showQuickActions = true }
                 )
             }
         }
     ) { innerPadding ->
-        // 背景和页面内容放在同一个 Box 内，并记录到 GraphicsLayer 供底栏真实采样。
-        // 性能（120Hz 止血）：全应用只保留这一处 `.liquidGlassBackdropSource(backdropState)`
-        // 单次背景采样；卡片不再各自挂 hazeSource/hazeEffect，滚动期间无重复整屏模糊采样。
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .liquidGlassBackdropSource(backdropState)
-        ) {
+        // Edge-to-Edge 悬浮骨架（v6 T2 单层链式液态玻璃）：
+        // - 内容区这层 Box 是全应用**唯一**的 layerBackdrop 录制容器，且只包裹
+        //   「底层静态背景 + NavHost 的全部 4 个一级 Tab 内容」；
+        // - **已移除** 旧的 `hazeSource` 与 `liquidGlassBackdropSource` 双路整屏录制：
+        //   它们才是滚动/切页掉帧与「校园卡流水没被模糊」的根因；
+        // - 天气前景交互层（雨雪）、顶 / 底边缘淡出层、Scaffold 的 bottomBar（双岛玻璃底栏）
+        //   全部是该录制容器的**同级兄弟节点**，drawBackdrop 永远不会采样到「自己」；
+        // - REDUCED 档直接跳过 LayerBackdrop 录制，滚动期间零离屏开销。
+        Box(Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (glassBackdropRecording) {
+                            Modifier.layerBackdrop(glassBackdrop)
+                        } else {
+                            Modifier
+                        }
+                    )
+            ) {
             Box(Modifier.fillMaxSize()) {
                 GlassBackdrop()
             }
-            // 顶部提示只在「异常」时出现：
-            // - 校外 + 零信任已认证 + 代理就绪：网络完全可用，**不再展示任何通栏横幅**，
-            //   首页顶部保持通透无绿条，入口统一收敛到 TodayHeader 的「● 零信任已认证」玻璃胶囊；
-            // - 其余异常（未连接校园网 / 零信任未认证 / 代理未就绪 / 会话过期）才浮出轻量玻璃提示条。
-            val zeroTrustHealthy = vpnCredential != null && proxyReady
-            val onVpnFlow = currentRoute == Routes.VPN_LOGIN || currentRoute == Routes.VPN_PORTAL
-            val showNetworkBanner = networkState is CampusNetworkState.OffCampus &&
-                !zeroTrustHealthy &&
-                !onVpnFlow
-            val showTopBanner = showNetworkBanner || sessionExpired
-            // 横幅浮层的「净占位高度」：横幅现在叠在 NavHost 之上，不再把页面往下挤压，
-            // 因此顶层页面需要自己把这段高度追加到列表 contentPadding.top，卡片才能顺滑
-            // 滑过悬浮玻璃横幅背后（消灭横幅下沿的水平硬切线）。
-            //
-            // 注意：顶层页面自身已经 `statusBarsPadding` / `top = statusBarTop`，
-            // 所以这里只下发「横幅总高 - 状态栏基准」的净值，绝不重复叠加两次状态栏留白。
-            val density = LocalDensity.current
-            val statusBarHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-            var bannerHeightDp by remember { mutableStateOf(0.dp) }
-            val topBannerInset = if (!showTopBanner) {
-                0.dp
-            } else {
-                (bannerHeightDp - if (showBottomBar) statusBarHeight else 0.dp)
-                    .coerceAtLeast(0.dp)
-            }
+            // 安全红线：NavHost 位于 layerBackdrop 录制源内部，内部子页面的浮层胶囊绝不能
+            // 采样外层 glassBackdrop（否则 A 录 B、B 画 A 会造成 libhwui RenderNode 环闪退）。
+            // 底栏与顶部悬浮横幅位于本 Box 之外（同级兄弟节点），不受此处置空影响。
             CompositionLocalProvider(
+                LocalLiquidBackdrop provides null,
                 LocalWeatherCardRegistry provides weatherCardRegistry,
                 LocalTopBannerHeight provides topBannerInset
             ) {
@@ -471,6 +527,15 @@ fun CampusPocketRoot(
                         bottom = if (showBottomBar) 0.dp
                         else innerPadding.calculateBottomPadding()
                     )
+            ) {
+            // 共享元素形变根容器：SharedTransitionLayout 提供 SharedTransitionScope，
+            // 通过 CompositionLocal 下发给所有页面；页面只在有 key 匹配时才做形变，
+            // 没有共享元素的路由（绝大多数二级页）行为与改造前完全一致。
+            // 只包裹 NavHost，不改写 NavHost 自身的转场配置：
+            // 顶层 4 Tab 之间仍是 EnterTransition.None / ExitTransition.None（见下方红线）。
+            SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
+            CompositionLocalProvider(
+                LocalSharedTransitionScope provides this@SharedTransitionLayout
             ) {
             // NavHost 始终 fillMaxSize 全屏高度：横幅是浮层而非同级 Column 子项，
             // 页面不再被横幅向下挤出屏幕、也不再出现横幅下沿的水平裁切线。
@@ -543,28 +608,43 @@ fun CampusPocketRoot(
                 }
             ) {
             composable(Routes.TODAY) {
-                TodayScreen(
-                    onOpenElectricity = { navController.navigate(Routes.ELECTRICITY) },
-                    onOpenCampusCard = { openTab(Routes.CAMPUS_CARD) },
-                    onOpenSchedule = { openTab(Routes.SCHEDULE) },
-                    onOpenChaoxing = { navController.navigate(Routes.CHAOXING) },
-                    onOpenZhihuishu = { navController.navigate(Routes.ZHIHUISHU) },
-                    onOpenHuiLife = { navController.navigate(Routes.WATER) },
-                    onOpenUjing = { navController.navigate(Routes.LAUNDRY) },
-                    onOpenCampusRun = { navController.navigate(Routes.RUN) },
-                    onOpenHyperWeather = { navController.navigate(Routes.HYPER_WEATHER) },
-                    // 顶部通栏横幅已下沉到 TodayHeader 的玻璃胶囊：
-                    // 已认证 + 代理就绪时首页不再有绿条，网络入口只剩这里的轻量玻璃菜单。
-                    onOpenVpnPortal = { navController.navigate(Routes.VPN_PORTAL) },
-                    vpnAuthenticated = vpnCredential != null
-                )
+                // NavHost 的 composable 内容 lambda 接收者就是该目的地的
+                // AnimatedVisibilityScope；下发给页面后，`liquidSharedBounds`
+                // 才能把首页天气卡片与沉浸式天气页顶部容器配成一对共享元素。
+                val animatedVisibilityScope = this
+                CompositionLocalProvider(
+                    LocalAnimatedVisibilityScope provides animatedVisibilityScope
+                ) {
+                    TodayScreen(
+                        onOpenElectricity = { navController.navigate(Routes.ELECTRICITY) },
+                        onOpenCampusCard = { openTab(Routes.CAMPUS_CARD) },
+                        onOpenSchedule = { openTab(Routes.SCHEDULE) },
+                        onOpenChaoxing = { navController.navigate(Routes.CHAOXING) },
+                        onOpenZhihuishu = { navController.navigate(Routes.ZHIHUISHU) },
+                        onOpenHuiLife = { navController.navigate(Routes.WATER) },
+                        onOpenUjing = { navController.navigate(Routes.LAUNDRY) },
+                        onOpenCampusRun = { navController.navigate(Routes.RUN) },
+                        onOpenHyperWeather = {
+                            navController.navigate(Routes.HYPER_WEATHER)
+                        },
+                        // 顶部通栏横幅已下沉到 TodayHeader 的玻璃胶囊：
+                        // 已认证 + 代理就绪时首页不再有绿条，网络入口只剩这里的轻量玻璃菜单。
+                        onOpenVpnPortal = { navController.navigate(Routes.VPN_PORTAL) },
+                        vpnAuthenticated = vpnCredential != null
+                    )
+                }
             }
             composable(Routes.HYPER_WEATHER) {
-                HyperWeatherScreen(
-                    onBack = { navController.popBackStack() },
-                    onOpenSchedule = { openTab(Routes.SCHEDULE) },
-                    onOpenMore = { openTab(Routes.MORE) }
-                )
+                val animatedVisibilityScope = this
+                CompositionLocalProvider(
+                    LocalAnimatedVisibilityScope provides animatedVisibilityScope
+                ) {
+                    HyperWeatherScreen(
+                        onBack = { navController.popBackStack() },
+                        onOpenSchedule = { openTab(Routes.SCHEDULE) },
+                        onOpenMore = { openTab(Routes.MORE) }
+                    )
+                }
             }
             composable(Routes.SCHEDULE) {
                 ScheduleScreen(onOpenLogin = { navController.navigate(Routes.LOGIN) })
@@ -966,9 +1046,74 @@ fun CampusPocketRoot(
                 )
             }
             }
-            }  // ===== composable / NavHost 依次闭合 =====
+            }  // ===== CompositionLocalProvider(LocalSharedTransitionScope) 闭合 =====
+            }  // ===== SharedTransitionLayout 闭合 =====
+            }  // ===== composable / NavHost / 内容 Box 依次闭合 =====
+            }  // ===== CompositionLocalProvider(LocalWeatherCardRegistry / LocalTopBannerHeight) 闭合 =====
+            }  // ===== 全应用唯一 LayerBackdrop 录制容器闭合（只含背景 + NavHost 全部 Tab 内容）=====
+
+            // 前景「天气 × 卡片」物理交互层（v6：layerBackdrop 录制容器的**同级兄弟节点**）：
+            // 旧结构里它嵌在录制容器内部，雨滴 / 雪花每帧动画都会把整屏采样重新录一遍，
+            // 浮层 drawBackdrop 因此每帧都要重建；移出后粒子层只重绘自己的 Canvas，
+            // 绝不拖累 LayerBackdrop 的每帧重录。纯 Canvas 绘制，不挂 pointerInput / clickable，
+            // 因此完全不拦截触摸，列表照常滑动、卡片照常点击；仍保留 LocalWeatherCardRegistry 下发，
+            // 雨滴继续落到最顶部可见卡片（WeatherCardInteraction 的滚屏跟随修复不受影响）。
+            // 绘制范围限制在悬浮底栏上沿以上：底栏区域不再参与每帧粒子合成。
+            CompositionLocalProvider(LocalWeatherCardRegistry provides weatherCardRegistry) {
+                // v5 T2：课表页里前景天气层被裁剪进顶部状态栏安全区。
+                //
+                // 课表页的主视觉是悬浮玻璃课程卡片，雨滴 / 雪花粒子一旦叠加到卡片正文上
+                // 就会直接压住课程名与地点文字。这里把这一层限制在状态栏那一条窄带内：
+                // - 粒子 Canvas 仍可正常渲染天气氛围，但**绝不进入课表内容区**；
+                // - 首页（TODAY）与其他页面保持既有的「雨滴落卡 / 积雪 / 光束」交互完全不变；
+                // - 只是限制绘制范围，不新增任何模糊 / 离屏 / 阴影图层（120Hz 红线不变）。
+                if (currentRoute == Routes.SCHEDULE) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .height((statusBarHeight + 4.dp).coerceAtLeast(24.dp))
+                            .clipToBounds()
+                    ) {
+                        WeatherForegroundOverlay(Modifier.fillMaxSize())
+                    }
+                } else {
+                    WeatherForegroundOverlay(
+                        Modifier
+                            .fillMaxSize()
+                            .padding(
+                                bottom = if (showBottomBar) LiquidGlassBottomBarHeight else 0.dp
+                            )
+                    )
+                }
+            }
+
+            // 顶 / 底边缘柔和淡出（v6：与 LayerBackdrop 录制容器**同级**，不参与离屏采样）：
+            // - 顶部保持轻量状态栏过渡；
+            // - 底部 88dp 柔和渐变遮罩，让滚动内容在悬浮双岛玻璃底栏下沿自然淡出，
+            //   而不是被硬切一刀；渐变完全透明收尾，不会出现硬白条。
+            if (showBottomBar) {
+                LiquidEdgeFadeOverlay(
+                    isTop = true,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    baseColor = edgeFadeColor.copy(alpha = edgeFadeColor.alpha * 0.45f)
+                )
+                LiquidEdgeFadeOverlay(
+                    isTop = false,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(88.dp),
+                    baseColor = edgeFadeColor
+                )
+            }
+
             // 顶部提示浮层（层级：NavHost 之上、前景交互层与弹窗之下）：
-            // 从原来的同级 Column 子项改为叠加在 Box 顶部，NavHost 因此保持全屏高度，
+            // 作为 LayerBackdrop 录制容器的兄弟层绘制，drawBackdrop 采样的是页面内容而不是自己。
+            // 从原来的同级 Column 子项改为叠加在内容区顶部，NavHost 因此保持全屏高度，
             // 卡片向上滚动时是「滑过悬浮玻璃横幅背后」，而不是被横幅挤下去再被硬切一刀。
             if (showTopBanner) {
                 Column(
@@ -1006,15 +1151,8 @@ fun CampusPocketRoot(
                     }
                 }
             }
-            // 前景「天气 × 卡片」物理交互层：
-            // 与 NavHost 同为内容 Box 的子节点，因此叠在页面内容之上、
-            // Scaffold 的 bottomBar（LiquidGlassBottomBar）之下；纯 Canvas 绘制，
-            // 不挂 pointerInput / clickable，因此完全不拦截触摸，列表照常滑动、卡片照常点击。
-            // 注意：必须在 CompositionLocalProvider 内部，否则读不到卡片注册表。
-            WeatherForegroundOverlay(Modifier.fillMaxSize())
-            }  // ===== CompositionLocalProvider 闭合 =====
-        }
-        }
+        }  // ===== Scaffold 内容区 Box 闭合 =====
+        }  // ===== Scaffold 内容 lambda 闭合 =====
         if (showQuickActions) {
             QuickActionsSheet(
                 onDismiss = { showQuickActions = false },
@@ -1032,6 +1170,7 @@ fun CampusPocketRoot(
             )
         }
     }
+    }  // ===== 液态玻璃画质 / LayerBackdrop 根注入闭合 =====
 }
 
 private data class QuickActionItem(
@@ -1070,17 +1209,13 @@ private fun QuickActionsSheet(
             Color(0xFFD94F7E)
         )
     )
-    val dark = isGlassDark()
-    val sheetBrush = if (dark) {
-        Brush.verticalGradient(listOf(Color(0xFF1B2B29), Color(0xFF0D1817)))
-    } else {
-        Brush.verticalGradient(listOf(Color(0xFFFFFEFC), Color(0xFFEFFBF8)))
-    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = Color.Transparent,
+        containerColor = liquidModalSheetContainerColor(),
         contentColor = MaterialTheme.colorScheme.onSurface,
         shape = shape,
+        // 明确的暗化遮罩：浅色 / 深色下都把背后的页面推远，弹窗内文字与按钮对比度稳定。
+        scrimColor = liquidModalSheetScrimColor(),
         dragHandle = null,
         contentWindowInsets = { WindowInsets(0, 0, 0, 0) }
     ) {
@@ -1088,7 +1223,6 @@ private fun QuickActionsSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(shape)
-                .background(sheetBrush)
                 .border(1.dp, glassBorderBrush(), shape)
                 .navigationBarsPadding()
         ) {
@@ -1169,34 +1303,40 @@ private fun QuickActionTile(
 /**
  * 顶部提示条的统一液态玻璃外壳：悬浮圆角条，不再是全宽直角的实心 `Surface`。
  *
- * 之前是 `Surface(fillMaxWidth, color = ...Container)` 通栏铺满：
- * 与透明状态栏硬切一刀，且整屏宽色块把顶部切成了两段，首页因此显得割裂。
- * 现在改为：
- * - `RoundedCornerShape(20.dp)` 悬浮圆角胶囊条 + 16dp 左右内缩（外边距由调用方给）；
- * - `glassBodyBrush()` + `0.8dp` 菲涅耳描边，与卡片同一套玻璃语言，透出背后的天气氛围；
+ * 材质统一走 [LiquidGlassSurface] + [LiquidGlassTier.FLOATING_CHROME]：
+ * - 自动读取根布局下发的 `LocalLiquidGlassQuality` / `LocalLiquidBackdrop`，三档画质严格降级
+ *   （HIGH `vibrancy + blur + lens` / BALANCED 只模糊 / REDUCED 纯半透托底 + 锐利高光描边）；
+ * - 有 LayerBackdrop 录制源时吃真实背景模糊，没有时为更厚的半透明托底，文字对比度始终清晰；
+ * - `RoundedCornerShape(20.dp)` 悬浮圆角胶囊条 + 16dp 左右内缩（外边距由调用方给），
+ *   与卡片共享同一套玻璃语言，透出背后的天气氛围；
+ * - 悬浮外投影由 [LiquidGlassSurface] 按 FLOATING_CHROME 统一给出（12dp、`clip = false`），
+ *   因此这里不需要也不应该再叠第二层 `Modifier.shadow`；
  * - 极淡语义色 tint（错误 / 主色）只做提示识别，不改变玻璃质感。
- *
- * 关键（阴影错位假影止血）：这里**不再挂 `Modifier.shadow`**。半透明玻璃下方的
- * elevation 阴影不会被胶囊自身裁掉，透出来就是一块「略小于边框的浅色错位矩形」，
- * 在顶部提示条位置尤其明显；立体感只由玻璃体色阶与菲涅耳描边表达（与 `AppCard` 一致）。
  */
 @Composable
 private fun GlassNotice(
     tint: Color,
     content: @Composable RowScope.() -> Unit
 ) {
-    val shape = RoundedCornerShape(20.dp)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(glassBodyBrush())
-            .background(tint)
-            .border(0.8.dp, glassBorderBrush(), shape)
-            .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        content = content
-    )
+    LiquidGlassSurface(
+        modifier = Modifier.fillMaxWidth(),
+        tier = LiquidGlassTier.FLOATING_CHROME,
+        cornerRadius = 20.dp
+    ) {
+        // 语义色只做识别：叠在玻璃层之上、内容之下，不改变玻璃的模糊 / 折射。
+        Box(
+            Modifier
+                .matchParentSize()
+                .background(tint)
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            content = content
+        )
+    }
 }
 
 @Composable

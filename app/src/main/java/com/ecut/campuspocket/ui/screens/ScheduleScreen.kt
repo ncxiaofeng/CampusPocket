@@ -1,8 +1,12 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
 package com.ecut.campuspocket.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,28 +15,40 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.ChevronLeft
-import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.EventBusy
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -40,22 +56,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ecut.campuspocket.data.ClassTimes
 import com.ecut.campuspocket.data.SemesterConfig
 import com.ecut.campuspocket.data.local.CourseEntity
 import com.ecut.campuspocket.data.local.ExamEntity
-import androidx.compose.foundation.background
-import androidx.compose.foundation.shape.RoundedCornerShape
 import com.ecut.campuspocket.data.ocr.OfflineOcrRecognizer
 import com.ecut.campuspocket.data.schedule.ScheduleAdjustmentType
 import com.ecut.campuspocket.data.schedule.ScheduleAdjustments
@@ -65,37 +83,46 @@ import com.ecut.campuspocket.ui.components.AddOrEditCourseDialog
 import com.ecut.campuspocket.ui.components.AddOrEditExamDialog
 import com.ecut.campuspocket.ui.components.AddScheduleEntryDialog
 import com.ecut.campuspocket.ui.components.CourseBlock
+import com.ecut.campuspocket.ui.components.CoursePalette
 import com.ecut.campuspocket.ui.components.HolidayAdjustmentDialog
 import com.ecut.campuspocket.ui.components.IcsExportDialog
 import com.ecut.campuspocket.ui.components.ScheduleGrid
+import com.ecut.campuspocket.ui.components.ScheduleGridGeometry
 import com.ecut.campuspocket.ui.components.SmartImportReviewDialog
+import com.ecut.campuspocket.ui.components.isGlassDark
 import com.ecut.campuspocket.ui.components.liquidGlassBottomBarContentInset
 import com.ecut.campuspocket.ui.components.readCourseLeadMinutes
+import com.ecut.campuspocket.ui.liquid.LiquidGlassSurface
+import com.ecut.campuspocket.ui.liquid.LiquidGlassTier
+import com.ecut.campuspocket.ui.liquid.liquidModalSheetContainerColor
+import com.ecut.campuspocket.ui.liquid.liquidModalSheetScrimColor
+import com.ecut.campuspocket.ui.liquid.liquidPressFeedback
 import com.ecut.campuspocket.ui.theme.ErrorRed
-import com.ecut.campuspocket.ui.theme.ScheduleBlue
-import com.ecut.campuspocket.ui.theme.ScheduleGreen
-import com.ecut.campuspocket.ui.theme.ScheduleOrange
-import com.ecut.campuspocket.ui.theme.SchedulePink
-import com.ecut.campuspocket.ui.theme.SchedulePurple
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val ExamHighlightColor = Color(0xFFD93848)
 
-private val sampleBlocks = listOf(
-    CourseBlock(0, 1, 2, "高等数学", "A101", "广兰校园", "张老师", SchedulePink),
-    CourseBlock(0, 5, 6, "大学物理", "B203", "广兰校园", "李老师", ScheduleBlue),
-    CourseBlock(1, 3, 4, "程序设计基础", "实验楼302", "广兰校园", "王老师", ScheduleGreen),
-    CourseBlock(1, 9, 10, "体育", "东操场", "广兰校园", "", ScheduleOrange),
-    CourseBlock(2, 1, 2, "高等数学", "A101", "广兰校园", "张老师", SchedulePink),
-    CourseBlock(2, 5, 6, "大学英语", "C105", "广兰校园", "赵老师", SchedulePurple),
-    CourseBlock(3, 3, 4, "线性代数", "A204", "广兰校园", "孙老师", ScheduleBlue),
-    CourseBlock(3, 7, 8, "思政理论", "理论楼", "广兰校园", "周老师", ScheduleOrange),
-    CourseBlock(4, 1, 2, "数据结构", "实验楼201", "广兰校园", "吴老师", ScheduleGreen),
-    CourseBlock(4, 9, 10, "艺术鉴赏", "艺术楼", "广兰校园", "", SchedulePurple)
-)
+/** 示例课表：颜色同样来自 v5 T2 色板，保证「示例数据」与真实课表视觉一致。 */
+private fun demoBlocks(palette: List<Color>): List<CourseBlock> {
+    fun color(index: Int): Color = palette[index % palette.size]
+    return listOf(
+        CourseBlock(0, 1, 2, "高等数学", "A101", "广兰校园", "张老师", color(0)),
+        CourseBlock(0, 5, 6, "大学物理", "B203", "广兰校园", "李老师", color(1)),
+        CourseBlock(1, 3, 4, "程序设计基础", "实验楼302", "广兰校园", "王老师", color(2)),
+        CourseBlock(1, 9, 10, "体育", "东操场", "广兰校园", "", color(3)),
+        CourseBlock(2, 1, 2, "高等数学", "A101", "广兰校园", "张老师", color(0)),
+        CourseBlock(2, 5, 6, "大学英语", "C105", "广兰校园", "赵老师", color(4)),
+        CourseBlock(3, 3, 4, "线性代数", "A204", "广兰校园", "孙老师", color(5)),
+        CourseBlock(3, 7, 8, "思政理论", "理论楼", "广兰校园", "周老师", color(6)),
+        CourseBlock(4, 1, 2, "数据结构", "实验楼201", "广兰校园", "吴老师", color(7)),
+        CourseBlock(4, 9, 10, "艺术鉴赏", "艺术楼", "广兰校园", "", color(4))
+    )
+}
 
 @Composable
 fun ScheduleScreen(
@@ -106,8 +133,8 @@ fun ScheduleScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
-    val today = LocalDate.now()
-    val currentWeek = SemesterConfig.weekFor(today)
+    val today = remember { LocalDate.now() }
+    val currentWeek = remember(today) { SemesterConfig.weekFor(today) }
     var week by rememberSaveable { mutableIntStateOf(currentWeek) }
     var selectedBlock by remember { mutableStateOf<CourseBlock?>(null) }
     var showAddMenu by remember { mutableStateOf(false) }
@@ -117,8 +144,54 @@ fun ScheduleScreen(
     var editingExam by remember { mutableStateOf<ExamEntity?>(null) }
     var showHolidayDialog by remember { mutableStateOf(false) }
     var showIcsExportDialog by remember { mutableStateOf(false) }
-    var reviewPayload by remember { mutableStateOf<Pair<String, String>?>(null) } // (sourceLabel, rawText)
+    var showWeekPicker by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
+    var showSemesterDialog by remember { mutableStateOf(false) }
+    var reviewPayload by remember { mutableStateOf<Pair<String, String>?>(null) }
     var ocrLoading by remember { mutableStateOf(false) }
+    // 当前时间（30s 刷新一次）：只用于左侧时间轴的当前节次高亮与今日列微光短线。
+    var nowTime by remember { mutableStateOf(LocalTime.now()) }
+
+    val isDark = isGlassDark()
+    val palette = remember(isDark) { CoursePalette.colorsFor(isDark) }
+
+    // 左右滑切周：Pager 是周次的主交互面，`week` 是唯一业务状态，两者双向同步。
+    val pagerState = rememberPagerState(
+        initialPage = (week - 1).coerceIn(0, SemesterConfig.totalWeeks - 1),
+        pageCount = { SemesterConfig.totalWeeks }
+    )
+
+    // 手指滑动 / 惯性滚动结束 → 把 Pager 当前页写回业务周次。
+    // 只在「非滚动中」写回，避免长距离 animateScrollToPage 经过的中间页覆盖目标周。
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.isScrollInProgress to pagerState.currentPage }
+            .collect { (scrolling, page) ->
+                if (!scrolling) {
+                    val target = (page + 1).coerceIn(1, SemesterConfig.totalWeeks)
+                    if (week != target) week = target
+                }
+            }
+    }
+
+    // 周次被任何入口修改（周次选择器 / 回到本周）→ 平滑滚动到目标页。
+    // 两者都指向同一页时不会产生任何滚动，因此不会与上面的回写形成循环。
+    LaunchedEffect(week) {
+        val target = (week - 1).coerceIn(0, SemesterConfig.totalWeeks - 1)
+        if (pagerState.currentPage != target) {
+            pagerState.animateScrollToPage(target)
+        }
+    }
+
+    fun selectWeek(target: Int) {
+        week = target.coerceIn(1, SemesterConfig.totalWeeks)
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            nowTime = LocalTime.now()
+        }
+    }
 
     val entities by viewModel.courses.collectAsStateWithLifecycle()
     val examEntities by viewModel.exams.collectAsStateWithLifecycle()
@@ -159,16 +232,17 @@ fun ScheduleScreen(
     val weekAdjustments = remember(weekStart, adjustmentsByDate) {
         ScheduleAdjustments.adjustmentsInWeek(weekStart, adjustmentsByDate)
     }
-    val weekCourseBlocks = remember(entities, weekStart, adjustmentsByDate, usingDemo) {
+    val weekCourseBlocks = remember(entities, weekStart, adjustmentsByDate, usingDemo, palette) {
         if (usingDemo) {
-            sampleBlocks
+            demoBlocks(palette)
         } else {
             ScheduleAdjustments.resolveWeekCourses(entities, weekStart, adjustmentsByDate)
                 .map { resolved ->
                     resolved.course.toBlock(
                         overrideDayOfWeek = resolved.displayDayOfWeek,
                         adjustedTag = resolved.adjustedTag,
-                        adjustedDetail = resolved.adjustedDetail
+                        adjustedDetail = resolved.adjustedDetail,
+                        palette = palette
                     )
                 }
         }
@@ -180,124 +254,149 @@ fun ScheduleScreen(
         weekCourseBlocks + weekExamBlocks
     }
 
-    val fullDateFormatter = remember { DateTimeFormatter.ofPattern("yyyy/M/d", Locale.CHINA) }
-    val shortDateFormatter = remember { DateTimeFormatter.ofPattern("M/d", Locale.CHINA) }
-    val todayName = remember(today) {
-        listOf("一", "二", "三", "四", "五", "六", "日")[today.dayOfWeek.value - 1]
+    // 节次数取「全部课程可能用到的最大节次」与「本周实际块」的较大值：
+    // 翻到别的周时节次数不会突然塌缩，课程行高也不会因此跳动。
+    val globalPeriodCount = remember(entities) {
+        val maxEnd = entities.maxOfOrNull { course ->
+            course.endPeriod.takeIf { it > 0 } ?: ((course.startSlot + course.slotSpan) * 2)
+        } ?: ClassTimes.regularPeriods
+        maxEnd.coerceIn(ClassTimes.regularPeriods, 12)
     }
-    val periodCount = remember(visibleBlocks) {
-        val used = visibleBlocks.maxOfOrNull { it.endPeriod } ?: ClassTimes.regularPeriods
-        used.coerceIn(ClassTimes.regularPeriods, 12)
+    val periodCount = remember(globalPeriodCount, visibleBlocks) {
+        val currentMax = visibleBlocks.maxOfOrNull { it.endPeriod } ?: ClassTimes.regularPeriods
+        maxOf(globalPeriodCount, currentMax).coerceIn(ClassTimes.regularPeriods, 12)
     }
     val showCampus = remember(visibleBlocks) {
         visibleBlocks.map { it.campus }.filter { it.isNotBlank() }.toSet().size > 1
     }
-    val scrollState = rememberScrollState()
+
+    val fullDateFormatter = remember { DateTimeFormatter.ofPattern("yyyy/M/d", Locale.CHINA) }
+    val shortDateFormatter = remember { DateTimeFormatter.ofPattern("M/d", Locale.CHINA) }
     val isCurrentWeek = week == currentWeek
-    // 顶部悬浮玻璃横幅的净占位高度（无横幅时为 0.dp）：
-    // 横幅是浮层，本页需要在首部自己让开这段高度，标题才不会被横幅压住；
-    // 同时页面内容（课表网格）因此能顺滑滑过悬浮横幅背后，不留水平硬切线。
     val topBannerHeight = LocalTopBannerHeight.current
+    val bottomInset = liquidGlassBottomBarContentInset()
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .statusBarsPadding()
             .padding(horizontal = 10.dp)
-            .padding(bottom = liquidGlassBottomBarContentInset())
     ) {
+        // ===== 精简顶栏：左「第 X 周 ⌄」，右「+」「⋯」两枚 FLOATING_CHROME 玻璃胶囊 =====
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 4.dp, top = 10.dp + topBannerHeight, end = 0.dp),
+                .padding(start = 4.dp, top = 10.dp + topBannerHeight),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text(
-                        text = "第 $week 周",
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(Modifier.width(7.dp))
-                    Text(
-                        text = if (isCurrentWeek) "周$todayName" else "回到本周",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = if (isCurrentWeek) {
-                            Modifier
-                        } else {
-                            Modifier.clickable { week = currentWeek }
-                        }
-                    )
-                }
-                Text(
-                    text = buildString {
-                        append(weekStart.format(fullDateFormatter))
-                        append(" - ")
-                        append(weekEnd.format(shortDateFormatter))
-                        append(" · ")
-                        if (usingDemo) {
-                            append("示例课表")
-                        } else {
-                            append("${weekCourseBlocks.size} 课")
-                            if (weekExamBlocks.isNotEmpty()) {
-                                append(" · ${weekExamBlocks.size} 考")
-                            }
-                        }
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
+            WeekSelectorPill(
+                week = week,
+                isCurrentWeek = isCurrentWeek,
+                onClick = { showWeekPicker = true }
+            )
+            Spacer(Modifier.weight(1f))
+            HeaderGlassButton(
+                icon = Icons.Outlined.Add,
+                label = "添加或智能识别",
+                loading = ocrLoading,
+                onClick = { showAddMenu = true }
+            )
+            Spacer(Modifier.width(8.dp))
+            Box {
+                HeaderGlassButton(
+                    icon = Icons.Outlined.MoreHoriz,
+                    label = "更多课表操作",
+                    onClick = { showMoreMenu = true }
                 )
-            }
-            WeekArrow(
-                icon = Icons.Outlined.ChevronLeft,
-                label = "上一周",
-                enabled = week > 1,
-                onClick = { if (week > 1) week-- }
-            )
-            WeekArrow(
-                icon = Icons.Outlined.ChevronRight,
-                label = "下一周",
-                enabled = week < SemesterConfig.totalWeeks,
-                onClick = { if (week < SemesterConfig.totalWeeks) week++ }
-            )
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .clickable(enabled = !ocrLoading) { showAddMenu = true },
-                contentAlignment = Alignment.Center
-            ) {
-                if (ocrLoading) {
-                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                } else {
-                    Icon(
-                        imageVector = Icons.Outlined.Add,
-                        contentDescription = "添加或智能识别",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(22.dp)
+                // ⋯ 更多菜单：同步刷新 / 导出 ICS / 调休管理 / 学期设置。
+                // 原有顶栏的同步、导出入口在这里完整保留；加课 / 导入 / 考试仍在「+」里。
+                DropdownMenu(
+                    expanded = showMoreMenu,
+                    onDismissRequest = { showMoreMenu = false },
+                    containerColor = liquidModalSheetContainerColor()
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(if (viewModel.isSyncing) "正在同步…" else "同步刷新") },
+                        leadingIcon = {
+                            if (viewModel.isSyncing) {
+                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Outlined.Refresh, contentDescription = null)
+                            }
+                        },
+                        enabled = !viewModel.isSyncing,
+                        onClick = {
+                            showMoreMenu = false
+                            viewModel.sync()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("导出 ICS 日历") },
+                        leadingIcon = { Icon(Icons.Outlined.CalendarMonth, contentDescription = null) },
+                        onClick = {
+                            showMoreMenu = false
+                            showIcsExportDialog = true
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("调休 / 停课管理") },
+                        leadingIcon = { Icon(Icons.Outlined.EventBusy, contentDescription = null) },
+                        onClick = {
+                            showMoreMenu = false
+                            showHolidayDialog = true
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("学期设置") },
+                        leadingIcon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
+                        onClick = {
+                            showMoreMenu = false
+                            showSemesterDialog = true
+                        }
                     )
                 }
             }
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .clickable(enabled = !viewModel.isSyncing) { viewModel.sync() },
-                contentAlignment = Alignment.Center
-            ) {
-                if (viewModel.isSyncing) {
-                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                } else {
-                    Icon(
-                        imageVector = Icons.Outlined.Refresh,
-                        contentDescription = "同步课表",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+        }
+
+        // ===== 次级信息：日期范围 / 课程数 + 回到本周（不抢顶栏视觉重心）=====
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 6.dp, top = 6.dp, end = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = buildString {
+                    append(weekStart.format(fullDateFormatter))
+                    append(" - ")
+                    append(weekEnd.format(shortDateFormatter))
+                    append(" · ")
+                    if (usingDemo) {
+                        append("示例课表")
+                    } else {
+                        append("${weekCourseBlocks.size} 课")
+                        if (weekExamBlocks.isNotEmpty()) {
+                            append(" · ${weekExamBlocks.size} 考")
+                        }
+                    }
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (!isCurrentWeek) {
+                Text(
+                    text = "回到本周",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable { selectWeek(currentWeek) }
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                )
             }
         }
 
@@ -358,7 +457,7 @@ fun ScheduleScreen(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(Modifier.width(6.dp))
@@ -379,32 +478,112 @@ fun ScheduleScreen(
                 .weight(1f)
         ) {
             val headerHeight = 58.dp
-            val available = maxHeight
-            val rowHeight = ((available - headerHeight) / periodCount)
-                .coerceIn(48.dp, 76.dp)
-            val needsScroll = headerHeight + rowHeight * periodCount > available
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .then(
-                        if (needsScroll) Modifier.verticalScroll(scrollState)
-                        else Modifier
+            val breakSlots = ScheduleGridGeometry.breakSlotCount(periodCount)
+            // 让出悬浮底栏 + 分隔胶囊槽位后再计算行高，保证 9–10 节能滚出底栏。
+            val usableHeight = (maxHeight - bottomInset).coerceAtLeast(headerHeight + 48.dp)
+            val rowHeight = (
+                (usableHeight - headerHeight - ScheduleGridGeometry.BreakSlotHeight * breakSlots) /
+                    periodCount
+                ).coerceIn(44.dp, 76.dp)
+
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize()
+            ) { page ->
+                val pageWeek = page + 1
+                val pageWeekStart = SemesterConfig.weekStart(pageWeek)
+                val pageAdjustments = remember(pageWeekStart, adjustmentsByDate) {
+                    ScheduleAdjustments.adjustmentsInWeek(pageWeekStart, adjustmentsByDate)
+                }
+                val pageCourseBlocks = remember(
+                    entities,
+                    pageWeekStart,
+                    adjustmentsByDate,
+                    usingDemo,
+                    palette
+                ) {
+                    if (usingDemo) {
+                        demoBlocks(palette)
+                    } else {
+                        ScheduleAdjustments
+                            .resolveWeekCourses(entities, pageWeekStart, adjustmentsByDate)
+                            .map { resolved ->
+                                resolved.course.toBlock(
+                                    overrideDayOfWeek = resolved.displayDayOfWeek,
+                                    adjustedTag = resolved.adjustedTag,
+                                    adjustedDetail = resolved.adjustedDetail,
+                                    palette = palette
+                                )
+                            }
+                    }
+                }
+                val pageExamBlocks = remember(examEntities, pageWeekStart) {
+                    examEntities.mapNotNull { exam -> exam.toScheduleBlockOrNull(pageWeekStart) }
+                }
+                val pageBlocks = remember(pageCourseBlocks, pageExamBlocks) {
+                    pageCourseBlocks + pageExamBlocks
+                }
+                val pagePeriodCount = remember(pageBlocks, periodCount) {
+                    val pageMax = pageBlocks.maxOfOrNull { it.endPeriod } ?: periodCount
+                    maxOf(periodCount, pageMax).coerceIn(ClassTimes.regularPeriods, 12)
+                }
+                val pageScrollState = rememberScrollState()
+
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .verticalScroll(pageScrollState)
+                ) {
+                    ScheduleGrid(
+                        blocks = pageBlocks,
+                        weekStart = pageWeekStart,
+                        periodCount = pagePeriodCount,
+                        rowHeight = rowHeight,
+                        headerHeight = headerHeight,
+                        // 只有真实「本周」才高亮今天与当前节次，翻看别的周不误导。
+                        highlightToday = pageWeek == currentWeek,
+                        showCampus = showCampus,
+                        dayAdjustments = pageAdjustments,
+                        nowTime = nowTime,
+                        onBlockClick = { selectedBlock = it }
                     )
-            ) {
-                ScheduleGrid(
-                    blocks = visibleBlocks,
-                    weekStart = weekStart,
-                    periodCount = periodCount,
-                    rowHeight = rowHeight,
-                    headerHeight = headerHeight,
-                    highlightToday = isCurrentWeek,
-                    showCampus = showCampus,
-                    dayAdjustments = weekAdjustments,
-                    onBlockClick = { selectedBlock = it }
-                )
+                    // >= 112dp 底部留白：与 `liquidGlassBottomBarContentInset()` 同源，
+                    // 保证滚到底时第 9–10 节完整露出、不被悬浮玻璃岛压住。
+                    Spacer(Modifier.height(bottomInset))
+                }
             }
         }
         Spacer(Modifier.height(8.dp))
+    }
+
+    if (showWeekPicker) {
+        WeekPickerSheet(
+            selectedWeek = week,
+            currentWeek = currentWeek,
+            totalWeeks = SemesterConfig.totalWeeks,
+            onSelect = { target ->
+                showWeekPicker = false
+                selectWeek(target)
+            },
+            onCurrentWeek = {
+                showWeekPicker = false
+                selectWeek(currentWeek)
+            },
+            onDismiss = { showWeekPicker = false }
+        )
+    }
+
+    if (showSemesterDialog) {
+        SemesterInfoDialog(
+            currentWeek = currentWeek,
+            selectedWeek = week,
+            fullDateFormatter = fullDateFormatter,
+            onJumpToCurrentWeek = {
+                showSemesterDialog = false
+                selectWeek(currentWeek)
+            },
+            onDismiss = { showSemesterDialog = false }
+        )
     }
 
     selectedBlock?.let { block ->
@@ -546,31 +725,255 @@ fun ScheduleScreen(
     }
 }
 
+/** 顶栏左侧「第 X 周 ⌄」玻璃胶囊：点击打开周次快速选择器。 */
 @Composable
-private fun WeekArrow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    enabled: Boolean,
+private fun WeekSelectorPill(
+    week: Int,
+    isCurrentWeek: Boolean,
     onClick: () -> Unit
 ) {
+    LiquidGlassSurface(
+        modifier = Modifier.height(42.dp),
+        tier = LiquidGlassTier.FLOATING_CHROME,
+        cornerRadius = 21.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxHeight()
+                // 悬浮 chrome（非滚动区）：cancelOnDrag = false，保留完整液态按压手感。
+                .liquidPressFeedback(
+                    pressedScale = 1.05f,
+                    cancelOnDrag = false,
+                    onClick = onClick
+                )
+                .padding(horizontal = 13.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "第 $week 周",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.width(2.dp))
+            Icon(
+                imageVector = Icons.Outlined.ExpandMore,
+                contentDescription = "选择周次",
+                tint = if (isCurrentWeek) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+/** 顶栏右侧 42dp 圆形玻璃胶囊：加载中原地显示进度圈，不改变胶囊尺寸。 */
+@Composable
+private fun HeaderGlassButton(
+    icon: ImageVector,
+    label: String,
+    loading: Boolean = false,
+    onClick: () -> Unit
+) {
+    LiquidGlassSurface(
+        modifier = Modifier.size(42.dp),
+        tier = LiquidGlassTier.FLOATING_CHROME,
+        cornerRadius = 21.dp
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .liquidPressFeedback(
+                    pressedScale = 1.08f,
+                    cancelOnDrag = false,
+                    onClick = onClick
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (loading) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+            } else {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 周次快速选择器：一键切到任意周，并保留「回到本周」。
+ *
+ * 与顶栏胶囊、底栏、二级页共用 MODAL_SHEET 托底与统一遮罩色，
+ * 面板内**零折射**，大段数字 / 按钮保持锐利。
+ */
+@Composable
+private fun WeekPickerSheet(
+    selectedWeek: Int,
+    currentWeek: Int,
+    totalWeeks: Int,
+    onSelect: (Int) -> Unit,
+    onCurrentWeek: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = liquidModalSheetContainerColor(),
+        scrimColor = liquidModalSheetScrimColor(),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = null,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 24.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .width(38.dp)
+                    .height(4.dp)
+                    .background(
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f),
+                        RoundedCornerShape(2.dp)
+                    )
+            )
+            Spacer(Modifier.height(14.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "选择周次",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "共 $totalWeeks 周 · 当前第 $currentWeek 周",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(onClick = onCurrentWeek) { Text("回到本周") }
+            }
+            Spacer(Modifier.height(10.dp))
+            (1..totalWeeks).chunked(5).forEach { rowWeeks ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    rowWeeks.forEach { weekNumber ->
+                        WeekCell(
+                            week = weekNumber,
+                            selected = weekNumber == selectedWeek,
+                            isCurrent = weekNumber == currentWeek,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onSelect(weekNumber) }
+                        )
+                    }
+                    repeat(5 - rowWeeks.size) {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+    }
+}
+
+/** 周次选择器里的单个周次胶囊。 */
+@Composable
+private fun WeekCell(
+    week: Int,
+    selected: Boolean,
+    isCurrent: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val primary = MaterialTheme.colorScheme.primary
+    val shape = RoundedCornerShape(14.dp)
+    val cellBackground = when {
+        selected -> primary.copy(alpha = 0.18f)
+        isCurrent -> primary.copy(alpha = 0.10f)
+        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.045f)
+    }
+    val highlight = if (isCurrent && !selected) {
+        Modifier.border(1.dp, primary.copy(alpha = 0.55f), shape)
+    } else {
+        Modifier
+    }
     Box(
-        modifier = Modifier
-            .size(32.dp)
-            .clip(CircleShape)
-            .clickable(enabled = enabled, onClick = onClick),
+        modifier = modifier
+            .height(46.dp)
+            .clip(shape)
+            .background(cellBackground, shape)
+            .then(highlight)
+            .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = if (enabled) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f)
-            },
-            modifier = Modifier.size(22.dp)
-        )
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = "$week",
+                fontSize = 14.sp,
+                lineHeight = 16.sp,
+                fontWeight = if (selected || isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (selected || isCurrent) primary else MaterialTheme.colorScheme.onSurface
+            )
+            if (isCurrent) {
+                Text(
+                    text = "本周",
+                    fontSize = 8.sp,
+                    lineHeight = 9.sp,
+                    color = primary.copy(alpha = 0.80f)
+                )
+            }
+        }
     }
+}
+
+/** 学期设置：展示本机学期配置，并提供一键回到本周（不修改任何学期 / 数据库配置）。 */
+@Composable
+private fun SemesterInfoDialog(
+    currentWeek: Int,
+    selectedWeek: Int,
+    fullDateFormatter: DateTimeFormatter,
+    onJumpToCurrentWeek: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = liquidModalSheetContainerColor(),
+        shape = RoundedCornerShape(28.dp),
+        title = { Text("学期设置") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                DetailRow(
+                    label = "开学",
+                    value = SemesterConfig.startDate.format(fullDateFormatter)
+                )
+                DetailRow(label = "总周数", value = "${SemesterConfig.totalWeeks} 周")
+                DetailRow(label = "当前周", value = "第 $currentWeek 周")
+                DetailRow(label = "查看中", value = "第 $selectedWeek 周")
+                Text(
+                    text = "学期起点与总周数由教务校历决定，本页只读展示；课表数据与导入逻辑均不受影响。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("知道了") }
+        },
+        dismissButton = {
+            TextButton(onClick = onJumpToCurrentWeek) { Text("回到本周") }
+        }
+    )
 }
 
 @Composable
@@ -582,6 +985,9 @@ private fun BlockDetailDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        // 弹窗统一走 MODAL_SHEET 的高可读托底（零折射 + 厚托底），与底部面板同源。
+        containerColor = liquidModalSheetContainerColor(),
+        shape = RoundedCornerShape(28.dp),
         dismissButton = if (block.isCustom) {
             {
                 Row {
@@ -699,21 +1105,13 @@ private fun DetailRow(label: String, value: String) {
     }
 }
 
-private val blockPalette = listOf(
-    SchedulePink,
-    ScheduleBlue,
-    ScheduleGreen,
-    ScheduleOrange,
-    SchedulePurple
-)
-
 private fun CourseEntity.toBlock(
     overrideDayOfWeek: Int = dayOfWeek,
     adjustedTag: String = "",
-    adjustedDetail: String = ""
+    adjustedDetail: String = "",
+    palette: List<Color>
 ): CourseBlock {
-    val size = blockPalette.size
-    val color = blockPalette[((colorSeed % size) + size) % size]
+    val color = palette[((colorSeed % palette.size) + palette.size) % palette.size]
     val weeks = weeksCsv.split(",").mapNotNull { it.trim().toIntOrNull() }.toSet()
     val start = startPeriod.takeIf { it > 0 } ?: (startSlot * 2 + 1)
     val end = endPeriod.takeIf { it >= start } ?: ((startSlot + slotSpan) * 2)

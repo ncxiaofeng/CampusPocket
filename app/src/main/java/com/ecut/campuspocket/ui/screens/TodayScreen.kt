@@ -123,6 +123,13 @@ import com.ecut.campuspocket.ui.components.WeatherAtmosphereState
 import com.ecut.campuspocket.ui.components.glassBodyBrush
 import com.ecut.campuspocket.ui.components.glassBorderBrush
 import com.ecut.campuspocket.ui.components.isGlassDark
+import com.ecut.campuspocket.ui.liquid.LiquidGlassTier
+import com.ecut.campuspocket.ui.liquid.LiquidGlassTokens
+import com.ecut.campuspocket.ui.liquid.LiquidSharedKeys
+import com.ecut.campuspocket.ui.liquid.LocalLiquidGlassQuality
+import com.ecut.campuspocket.ui.liquid.liquidModalSheetContainerColor
+import com.ecut.campuspocket.ui.liquid.liquidPressFeedback
+import com.ecut.campuspocket.ui.liquid.liquidSharedBounds
 import com.ecut.campuspocket.ui.theme.CourseAmber
 import com.ecut.campuspocket.ui.theme.CourseBlue
 import com.ecut.campuspocket.ui.theme.CourseLavender
@@ -493,6 +500,8 @@ fun TodayScreen(
     val statusBarTop = androidx.compose.foundation.layout.WindowInsets.statusBars
         .asPaddingValues()
         .calculateTopPadding()
+    // v2：inset 已自带 112dp 兜底，再追加 28dp 呼吸留白，
+    // 保证滚到底部时最后一张卡片完整露出、不被悬浮双岛玻璃压住。
     val listBottomPadding = 28.dp + liquidGlassBottomBarContentInset()
     // 顶部悬浮玻璃横幅的净占位高度（无横幅时为 0.dp）：
     // 横幅已改为叠在页面上方的浮层，这里把它的占位追加到列表顶部留白，
@@ -511,7 +520,8 @@ fun TodayScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        item {
+        // P5：核心 LazyColumn 每个 item 都带稳定 key，滚动 / 数据刷新时不重建整列。
+        item(key = "today_header") {
             TodayHeader(
                 greeting = greeting,
                 dateText = dateText,
@@ -522,7 +532,7 @@ fun TodayScreen(
             )
         }
 
-        item {
+        item(key = "today_schedule_weather") {
             TodayScheduleWeatherCard(
                 today = today,
                 nowTime = nowTime,
@@ -540,11 +550,12 @@ fun TodayScreen(
                 selectedLocation = weatherViewModel.locationOverride,
                 onSelectLocation = { weatherViewModel.selectLocation(it) },
                 onRefreshWeather = { weatherViewModel.refresh() },
-                onOpenSchedule = onOpenSchedule
+                onOpenSchedule = onOpenSchedule,
+                onOpenHyperWeather = onOpenHyperWeather
             )
         }
 
-        item {
+        item(key = "edu_platforms") {
             EduPlatformsHomeCard(
                 chaoxingSnapshot = chaoxingViewModel.snapshot,
                 chaoxingLoggedIn = chaoxingViewModel.loggedIn,
@@ -557,7 +568,7 @@ fun TodayScreen(
             )
         }
 
-        item {
+        item(key = "dorm_devices") {
             DormDevicesHomeCard(
                 huiLifeDashboard = huiLifeViewModel.dashboard,
                 huiLifeDevices = huiLifeDevices,
@@ -590,7 +601,7 @@ fun TodayScreen(
         }
 
         if (electricityConfigured) {
-            item {
+            item(key = "electricity") {
                 ElectricitySection(
                     yesterday = yesterdayDay,
                     latestBalance = latestBalanceDay?.balance,
@@ -605,7 +616,7 @@ fun TodayScreen(
             }
         }
 
-        item {
+        item(key = "campus_card") {
             CampusCardSection(
                 overview = campusCardViewModel.overview,
                 bills = campusCardViewModel.bills,
@@ -614,7 +625,7 @@ fun TodayScreen(
             )
         }
 
-        item {
+        item(key = "live_update_pill") {
             val liveActive by LiveUpdateManager.liveNotificationActive.collectAsStateWithLifecycle()
             val showPill = !hasNotificationPermission || liveActive
             Box(
@@ -713,10 +724,24 @@ private fun TodayHeader(
             blurRadius = 10f
         )
     }
-    // 网络状态胶囊：高对比半透明深色玻璃底 + 纯白字。
+    // 网络状态胶囊：与 LiquidGlassTokens 的 FLOATING_CHROME 深色托底同源。
     // 旧的浅白玻璃底在太阳光晕 / 亮云层上几乎消失，白字也随之糊掉；
-    // 深色玻璃底在高光区仍是稳定的深底，文字对比度不再依赖背景亮度。
-    val pillGlass = Color(0x4D102038)
+    // 深色玻璃底在高光区仍是稳定的深底，且透明度随 HIGH / BALANCED / REDUCED 加厚，
+    // 文字对比度不再依赖背景亮度。
+    val liquidQuality = LocalLiquidGlassQuality.current
+    val pillSpec = remember(liquidQuality) {
+        LiquidGlassTokens.resolve(
+            tier = LiquidGlassTier.FLOATING_CHROME,
+            quality = liquidQuality,
+            isDark = true
+        )
+    }
+    val pillGlass = pillSpec.containerColor
+    val pillBorder = remember(pillSpec) {
+        Brush.linearGradient(
+            listOf(pillSpec.borderTopLeftColor, pillSpec.borderBottomRightColor)
+        )
+    }
     val pillText = Color.White
     // 状态点：连接正常用主题主色；未连接 / 异常用高亮浅红；检测中用中性亮蓝灰。
     val dotColor = when {
@@ -743,10 +768,15 @@ private fun TodayHeader(
             Box {
                 Row(
                     modifier = Modifier
+                        // 顶部网络 / 操作胶囊：悬浮 chrome，接入全局液态按压反馈。
+                        // 按压反馈放在裁剪 / 背景 / 描边外层：1.06f 的放大不会被 clip 裁回原尺寸。
+                        .liquidPressFeedback(
+                            pressedScale = 1.06f,
+                            cancelOnDrag = false
+                        ) { menuExpanded = true }
                         .clip(pillShape)
                         .background(pillGlass, pillShape)
-                        .border(1.dp, glassBorderBrush(), pillShape)
-                        .glassPressable { menuExpanded = true }
+                        .border(1.dp, pillBorder, pillShape)
                         .padding(horizontal = 9.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -764,11 +794,8 @@ private fun TodayHeader(
                     onDismissRequest = { menuExpanded = false },
                     offset = DpOffset(0.dp, 6.dp),
                     shape = RoundedCornerShape(18.dp),
-                    containerColor = if (isGlassDark()) {
-                        Color(0xFF16211F).copy(alpha = 0.97f)
-                    } else {
-                        Color(0xFFFFFEFC).copy(alpha = 0.97f)
-                    },
+                    // 模态面板统一走 tokens 的 MODAL_SHEET 托底色，去掉硬编码的深/浅色块。
+                    containerColor = liquidModalSheetContainerColor(),
                     tonalElevation = 0.dp,
                     shadowElevation = 12.dp,
                     border = BorderStroke(0.8.dp, glassBorderBrush())
@@ -823,7 +850,8 @@ private fun TodayScheduleWeatherCard(
     selectedLocation: WeatherLocation?,
     onSelectLocation: (WeatherLocation?) -> Unit,
     onRefreshWeather: () -> Unit,
-    onOpenSchedule: () -> Unit
+    onOpenSchedule: () -> Unit,
+    onOpenHyperWeather: () -> Unit
 ) {
     var showLocationDialog by remember { mutableStateOf(false) }
     var weatherExpanded by rememberSaveable { mutableStateOf(false) }
@@ -843,7 +871,14 @@ private fun TodayScheduleWeatherCard(
     val tomorrowDaily = weatherSnapshot?.daily?.firstOrNull { it.date == today.plusDays(1) }
         ?: weatherSnapshot?.daily?.getOrNull(1)
 
-    AppCard {
+    // 核心天气入口卡片：整卡可点击进入沉浸式天气页（HyperWeatherScreen），
+    // 同时作为共享元素 hero 与天气页顶部天气主信息容器做「进入 / 返回」的无缝形变。
+    // 卡内天气行 / 课程区 / 位置 / 刷新等子交互会先消费手势，优先级高于整卡点击。
+    // 按压反馈由 AppCard 内部统一接入（liquidPressFeedback：1.02f + cancelOnDrag）。
+    AppCard(
+        modifier = Modifier.liquidSharedBounds(LiquidSharedKeys.WEATHER_HERO),
+        onClick = onOpenHyperWeather
+    ) {
         Column {
             // ── 顶部：极简实时天气栏（点击可展开今明详情与体感/湿度） ──
             // 不再 `.clip(RoundedCornerShape(16.dp))`：`glassPressable` 已设 `indication = null`
@@ -1487,11 +1522,33 @@ private fun WeatherSummaryPill(
 
 @Composable
 private fun WeatherHourPill(item: WeatherHourly, modifier: Modifier = Modifier) {
+    val dark = isGlassDark()
+    val shape = remember { RoundedCornerShape(14.dp) }
+    // v3「玻璃嵌玻璃」：小时卡是内容卡片里再嵌一层更透的玻璃。
+    // - 浅色：White 0.36 透光底 + 顶部 0.5dp 极轻亮白微光（上亮下隐，做出嵌层厚度）；
+    // - 深色：White 0.08 极淡白玻璃 + 顶部 0.5dp 极轻微光。
+    // 全程 0 阴影 / 0 模糊 / 0 RuntimeShader，滚动时不会拖累列表帧率。
+    val fill = remember(dark) {
+        if (dark) {
+            Color.White.copy(alpha = 0.08f)
+        } else {
+            Color.White.copy(alpha = 0.36f)
+        }
+    }
+    val topGlow = remember(dark) {
+        val peak = if (dark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.55f)
+        Brush.verticalGradient(
+            0f to peak,
+            0.42f to peak.copy(alpha = peak.alpha * 0.24f),
+            1f to Color.Transparent
+        )
+    }
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(glassBodyBrush(tinted = true))
-            .border(1.dp, glassBorderBrush(), RoundedCornerShape(14.dp))
+            .clip(shape)
+            .background(fill, shape)
+            // 只画一圈极细渐变描边：顶端亮、往下迅速透明，视觉上就是「顶部 0.5dp 微光」。
+            .border(0.5.dp, topGlow, shape)
             .padding(horizontal = 8.dp, vertical = 9.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {

@@ -129,9 +129,40 @@ class WeatherClient {
           .reduce((a, b) => a < b ? a : b);
       for (var i = 0; i < count; i++) {
         final d = DateTime.tryParse('${times[i] ?? ''}');
-        final mx = _tryDouble(maxs[i]);
-        final mn = _tryDouble(mins[i]);
-        if (d == null || mx == null || mn == null) continue;
+        var mx = _validTemp(_tryDouble(maxs[i]));
+        var mn = _validTemp(_tryDouble(mins[i]));
+        if (d == null) continue;
+        // 今日（首条）结合实时温度与今日逐小时温度做防御性归一化，确保 min <= current <= max。
+        if (i == 0) {
+          final todayHourly = hourly
+              .where((h) => h.time.year == d.year && h.time.month == d.month && h.time.day == d.day)
+              .map((h) => _validTemp(h.temperature))
+              .whereType<double>()
+              .toList();
+          final cur = _validTemp(now?.temperature);
+          final minPool = <double>[
+            if (mn != null) mn,
+            if (cur != null) cur,
+            ...todayHourly,
+          ];
+          final maxPool = <double>[
+            if (mx != null) mx,
+            if (cur != null) cur,
+            ...todayHourly,
+          ];
+          if (minPool.isNotEmpty) {
+            mn = minPool.reduce((a, b) => a < b ? a : b);
+          }
+          if (maxPool.isNotEmpty) {
+            mx = maxPool.reduce((a, b) => a > b ? a : b);
+          }
+        }
+        if (mx == null || mn == null) continue;
+        if (mn > mx) {
+          final tmp = mn;
+          mn = mx;
+          mx = tmp;
+        }
         daily.add(
           WeatherDaily(
             date: d,
@@ -170,6 +201,11 @@ class WeatherClient {
         96 || 99 => '雷暴伴冰雹',
         _ => '多云',
       };
+
+  static double? _validTemp(double? v) {
+    if (v == null || !v.isFinite || v <= -90.0 || v >= 90.0) return null;
+    return v;
+  }
 
   static double _toDouble(Object? v) => _tryDouble(v) ?? 0.0;
 

@@ -45,6 +45,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ecut.campuspocket.ui.liquid.LiquidGlassTier
+import com.ecut.campuspocket.ui.liquid.LiquidGlassTokens
+import com.ecut.campuspocket.ui.liquid.LocalLiquidGlassQuality
 import java.time.LocalTime
 
 /**
@@ -75,29 +78,61 @@ fun GlassText(
 
 /**
  * 玻璃拟态卡片组件：液态玻璃渐变基底 + 定制圆角，叠加极细对角高光描边模拟边缘折射。
- * 视觉语言与 [AppCard] 保持一致：顶部镜面漫反射、内圈折射轮廓与色散高光边。
+ *
+ * 材质与 [AppCard] 完全同源：参数唯一来自
+ * [LiquidGlassTokens.resolve]`(CONTENT_CARD, quality, dark)`，任何画质档位下都
+ * **零实时模糊、零 AGSL 折射、零 `Modifier.shadow`**，滚动时文字始终锐利。
+ *
+ * @param isDark 解析 tokens 时使用的明暗基准。该卡片目前只出现在
+ *   [com.ecut.campuspocket.ui.screens.HyperWeatherScreen] 的暗色天空背景上，
+ *   因此默认 `true`（深灰蓝玻璃托底），保证其上纯白文字的高对比度；
+ *   若将来用于跟随主题的浅色页面，显式传入 `isGlassDark()`。
  */
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 26.dp,
+    isDark: Boolean = true,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(cornerRadius)
+    val quality = LocalLiquidGlassQuality.current
+    val spec = remember(quality, isDark) {
+        LiquidGlassTokens.resolve(
+            tier = LiquidGlassTier.CONTENT_CARD,
+            quality = quality,
+            isDark = isDark
+        )
+    }
+    // 托底透明度由 tokens 决定，v3 用纵向透光玻璃渐变（与 AppCard 同一套材质语言）。
+    val bodyBrush = remember(spec) {
+        Brush.verticalGradient(
+            listOf(
+                spec.fillTopColor,
+                spec.fillBottomColor
+            )
+        )
+    }
+    // 对角高光描边与 AppCard / LiquidGlassSurface 同源：左上迎光面 → 右下背光面。
+    val borderBrush = remember(spec) {
+        Brush.linearGradient(
+            listOf(spec.borderTopLeftColor, spec.borderBottomRightColor)
+        )
+    }
     Box(modifier = modifier.fillMaxWidth()) {
-        // 背景层：渐变毛玻璃 + 光学覆层，与 AppCard 共用同一套玻璃材质。
+        // 背景层：tokens 解析出的 CONTENT_CARD 玻璃托底 + 光学覆层，无任何模糊 Pass。
         Box(
             Modifier
                 .matchParentSize()
                 .clip(shape)
-                .background(glassBodyBrush())
+                .background(bodyBrush)
         ) {
             GlassOverlay(Modifier.matchParentSize())
         }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .border(width = 1.dp, brush = glassBorderBrush(), shape = shape)
+                .border(width = 1.dp, brush = borderBrush, shape = shape)
                 .padding(18.dp),
             content = content
         )

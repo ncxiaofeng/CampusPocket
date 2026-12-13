@@ -208,7 +208,14 @@ internal class MetNorwayWeatherProvider(
             )
         }.sortedBy { it.time }
 
+        val nowMillis = System.currentTimeMillis()
+        val today = LocalDateTime.ofInstant(Instant.ofEpochMilli(nowMillis), zoneId)
+            .toLocalDate()
+        // 最近一条 timeseries 的即时温度 = 今日实况，用于收敛今日高低温区间。
+        val currentTemperature = pickNearest(series, nowMillis)?.temperature
+
         // 逐日：按本地日期聚合，取当天最高/最低温度与代表现象（优先白天符号）。
+        // v4：今日区间统一走 normalizeDailyTempRange，保证 min <= current <= max。
         val daily = series.filter { it.temperature != null }
             .groupBy { it.time.toLocalDate() }
             .entries
@@ -217,13 +224,21 @@ internal class MetNorwayWeatherProvider(
             .mapNotNull { (date, items) ->
                 val temps = items.mapNotNull { it.temperature }
                 if (temps.isEmpty()) return@mapNotNull null
-                val representative = items.firstOrNull { !WeatherCodeMapper.metIsNightSymbol(it.symbolCode) }
-                    ?: items.first()
+                val isToday = date == today
+                val range = normalizeDailyTempRange(
+                    currentTemp = currentTemperature.takeIf { isToday },
+                    rawMinTemp = temps.min(),
+                    rawMaxTemp = temps.max(),
+                    todayHourlyTemps = temps.takeIf { isToday }.orEmpty()
+                ) ?: return@mapNotNull null
+                val representative = items.firstOrNull {
+                    !WeatherCodeMapper.metIsNightSymbol(it.symbolCode)
+                } ?: items.first()
                 WeatherDaily(
                     date = date,
                     weatherCode = WeatherCodeMapper.metToWmo(representative.symbolCode),
-                    maxTemperature = temps.max(),
-                    minTemperature = temps.min(),
+                    maxTemperature = range.maxTemperature,
+                    minTemperature = range.minTemperature,
                     precipitationProbabilityMax = 0,
                     descriptionOverride = ""
                 )

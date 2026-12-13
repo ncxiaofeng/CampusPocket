@@ -435,6 +435,8 @@ private fun DrawScope.drawRainCardInteraction(
             if (x < card.left + 4f * density || x > card.right - 4f * density) continue
             // 该横坐标处卡片顶边的真实高度（26dp 圆角弧面）。
             val surfaceY = cardTopSurfaceY(card, x, cardCornerRadiusPx)
+            // 若该卡片顶边已滚出屏幕上方，雨滴跳过它自动落到当前屏幕内最靠上的可见卡片顶边。
+            if (surfaceY < 0f) continue
             if (headY > surfaceY + bodyInset) {
                 // 深入卡片内部（弧面顶 + 8dp 以下）：截断在弧面，alpha 降到 0.15 倍残影，
                 // 雨丝绝不压到卡片正文，阅读不受任何干扰。

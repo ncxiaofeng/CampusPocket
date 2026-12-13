@@ -1,6 +1,9 @@
 package com.ecut.campuspocket.data
 
 import android.content.Context
+import com.ecut.campuspocket.ui.liquid.LiquidGlassQuality
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import java.util.UUID
 
 /**
@@ -30,6 +33,42 @@ class AppPreferences(context: Context) {
 
     private val prefs = context.applicationContext
         .getSharedPreferences("campus_pocket_prefs", Context.MODE_PRIVATE)
+
+    /**
+     * 液态玻璃画质的响应式镜像。
+     *
+     * SharedPreferences 本身不支持订阅；设置页写入 [liquidGlassQuality] 时同步更新这个
+     * [MutableStateFlow]，根布局订阅 [liquidGlassQualityFlow] 即可做到「切换即生效」，
+     * 持久化仍由 SharedPreferences 负责（重启后从磁盘读回）。
+     */
+    private val liquidGlassQualityState = MutableStateFlow(readLiquidGlassQuality())
+
+    /**
+     * 液态玻璃画质档位：强 / 均衡 / 精简（默认 [LiquidGlassQuality.BALANCED]）。
+     *
+     * 未知 / 空 / 损坏的落盘值一律回退 [LiquidGlassQuality.BALANCED]（v3 默认档位：
+     * 单层 14dp Haze 真实磨砂 + 关闭 AGSL 折射），绝不会因为设置项损坏把整个玻璃
+     * 渲染链路卡死或把默认画质意外拉回实验性折射。
+     */
+    var liquidGlassQuality: LiquidGlassQuality
+        get() = LiquidGlassQuality.fromStorageKey(
+            prefs.getString(KEY_LIQUID_GLASS_QUALITY, null)
+        )
+        set(value) {
+            val storedKey = value.storageKey
+            if (prefs.getString(KEY_LIQUID_GLASS_QUALITY, null) != storedKey) {
+                prefs.edit().putString(KEY_LIQUID_GLASS_QUALITY, storedKey).apply()
+            }
+            liquidGlassQualityState.value = value
+        }
+
+    /** [liquidGlassQuality] 的只读响应式流：切换档位立刻发射，供根布局下发 CompositionLocal。 */
+    val liquidGlassQualityFlow: StateFlow<LiquidGlassQuality> = liquidGlassQualityState
+
+    private fun readLiquidGlassQuality(): LiquidGlassQuality =
+        LiquidGlassQuality.fromStorageKey(
+            prefs.getString(KEY_LIQUID_GLASS_QUALITY, null)
+        )
 
     /** 启动后自动检查更新，默认开启。 */
     var autoCheckUpdates: Boolean
@@ -481,6 +520,7 @@ class AppPreferences(context: Context) {
         private const val KEY_GRADE_CHECK_LAST_AT = "grade_check_last_at"
         private const val KEY_GRADE_ALERTS_SEEDED = "grade_alerts_seeded"
         private const val KEY_LIVE_CAPSULE_ENABLED = "live_capsule_enabled"
+        private const val KEY_LIQUID_GLASS_QUALITY = "liquid_glass_quality"
         private const val KEY_CAMPUS_RUN_CARD_ENABLED = "campus_run_card_enabled"
         private const val KEY_LAST_BUSY_HUILIFE = "last_busy_huilife_devices"
         private const val KEY_LAST_UJING_FULL = "last_ujing_store_full"

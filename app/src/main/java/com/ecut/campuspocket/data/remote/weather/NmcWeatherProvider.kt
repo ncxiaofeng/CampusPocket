@@ -45,7 +45,9 @@ internal class NmcWeatherProvider(
             ?: return null
         // nmc 的逐小时只有 `passedchart`（过去 24 小时），没有真正的未来逐小时；
         // 因此这里只交回官方逐日预报，逐小时交给 L3 补齐后由管线合并。
-        val daily = parsePredict(payload).map { it.toWeatherDaily() }
+        // v4：官方逐日必须先过一遍高低温归一化，傍晚 day.temperature=9999 时
+        // 不能把「夜间 5°」同时当成今天的最高与最低温。
+        val daily = parseOfficialDaily(payload)
         if (daily.isEmpty()) return null
         return ProviderForecast(
             source = source,
@@ -301,7 +303,7 @@ internal class NmcWeatherProvider(
             surfacePressure = pressure,
             isDay = !isNight,
             stationName = real.objOrNull("station")?.stringOrNull("city").orEmpty(),
-            officialDaily = daily.map { it.toWeatherDaily() }
+            officialDaily = parseOfficialDaily(data, daily)
         )
     }
 
@@ -340,6 +342,78 @@ internal class NmcWeatherProvider(
             }
         }
     }
+
+    /** 从 `real.weather.temperature` 读取实况温度（已清洗 9999 哨兵）；缺测返回 null。 */
+    internal fun parseCurrentTemperature(data: JsonObject): Double? =
+        sanitizeTemperature(
+            data.objOrNull("real")?.objOrNull("weather")?.doubleOrNull("temperature")
+        )
+
+    /**
+     * 解析 `passedchart`（过去 24 小时温度曲线）里属于 [referenceDate] 的温度。
+     *
+     * nmc 没有未来逐小时，这条曲线是「今日最高温缺测」时唯一可靠的兜底数据：
+     * 傍晚 17:00 后它已经包含当天午后的真实高温，足以避免 5°~5° 这种错误展示。
+     *
+     * 时间格式兼容 `yyyy-MM-dd HH:mm` 与 `HH:mm`；解析不出日期时保留该温度
+     * （曲线本身就是最近 24 小时，作为兜底比直接丢弃更合理）。
+     */
+    internal fun parsePassedChartTemperatures(
+        data: JsonObject,
+        referenceDate: LocalDate
+    ): List<Double> {
+        val chart = data.arrOrNull("passedchart") ?: return emptyList()
+        return buildList {
+            for (index in 0 until chart.size()) {
+                val obj = chart.elementOrNull(index)
+                    ?.takeIf { it.isJsonObject }?.asJsonObject ?: continue
+                val temperature = sanitizeTemperature(obj.doubleOrNull("temperature"))
+                    ?: continue
+                val time = obj.stringOrNull("time")?.let { text ->
+                    parseNmcDateTime(text) ?: parseClockOnDate(text, referenceDate)
+                }
+                if (time == null || time.toLocalDate() == referenceDate) add(temperature)
+            }
+        }
+    }
+
+    /**
+     * 官方逐日的高低温归一化入口。
+     *
+     * 今日（`publish_time` 当天，缺失时回退系统当天）：结合实况温度与 `passedchart`
+     * 逐小时温度，统一走 [normalizeDailyTempRange]；其余日期只做倒挂 / 单侧缺测收敛。
+     *
+     * 这一步是 `9° 小雨 5°~5°` 的直接修复点：白天最高温为 `9999` 时，最高温由
+     * 实况 9° 与逐小时 10° 收敛为 10°，而不是退回夜间低温 5°。
+     */
+    internal fun parseOfficialDaily(
+        data: JsonObject,
+        daily: List<NmcDaily> = parsePredict(data)
+    ): List<WeatherDaily> {
+        if (daily.isEmpty()) return emptyList()
+        val publishDate = data.objOrNull("real")?.stringOrNull("publish_time")
+            ?.let { parseNmcDateTime(it) }?.toLocalDate()
+            ?: LocalDate.now()
+        val currentTemperature = parseCurrentTemperature(data)
+        val hourlyTemperatures = parsePassedChartTemperatures(data, publishDate)
+        return daily.map { day ->
+            val isToday = day.date == publishDate
+            day.toWeatherDaily(
+                currentTemperature = currentTemperature.takeIf { isToday },
+                todayHourlyTemperatures = hourlyTemperatures.takeIf { isToday }.orEmpty()
+            )
+        }
+    }
+
+    /** `passedchart.time` 可能只给 `HH:mm`：补上参考日期后即可判日。 */
+    private fun parseClockOnDate(text: String, referenceDate: LocalDate): LocalDateTime? =
+        runCatching {
+            val time = java.time.LocalTime.parse(
+                text.trim(),
+                DateTimeFormatter.ofPattern("HH:mm")
+            )
+            referenceDate.atTime(time)
+        }.getOrNull()
 
     internal fun parseProvinceStations(body: String): List<NmcStation> = runCatching {
         JsonParser.parseString(body).asJsonArray.mapNotNull { el ->
@@ -417,18 +491,29 @@ internal data class NmcDaily(
             else -> "${dayInfo}转$nightInfo"
         }
 
-    fun toWeatherDaily(): WeatherDaily {
+    fun toWeatherDaily(
+        currentTemperature: Double? = null,
+        todayHourlyTemperatures: List<Double> = emptyList()
+    ): WeatherDaily {
         // 逐日以白天现象为主（与 UI「今天/明天」的语义一致），夜间仅用于实况兜底。
         val code = WeatherCodeMapper.nmcToWmo(dayImg, dayInfo)
             ?: WeatherCodeMapper.nmcToWmo(nightImg, nightInfo)
             ?: 3
-        val highValue = high ?: low ?: 0.0
-        val lowValue = low ?: high ?: 0.0
+        // v4：高低温必须经过同一套防御性归一化，绝不允许 day=9999 时把
+        // 夜间低温同时当成最高/最低温（真机表现为 `9° 小雨 5°~5°`）。
+        val range = normalizeDailyTempRange(
+            currentTemp = currentTemperature,
+            rawMinTemp = low,
+            rawMaxTemp = high,
+            todayHourlyTemps = todayHourlyTemperatures
+        )
+        val maxValue = range?.maxTemperature ?: high ?: low ?: 0.0
+        val minValue = range?.minTemperature ?: low ?: high ?: 0.0
         return WeatherDaily(
             date = date,
             weatherCode = code,
-            maxTemperature = highValue,
-            minTemperature = lowValue,
+            maxTemperature = maxValue,
+            minTemperature = minValue,
             precipitationProbabilityMax = 0,
             descriptionOverride = summaryText
         )

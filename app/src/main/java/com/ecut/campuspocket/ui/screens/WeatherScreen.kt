@@ -1,7 +1,5 @@
 package com.ecut.campuspocket.ui.screens
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +29,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -50,9 +49,15 @@ import com.ecut.campuspocket.ui.components.DynamicGradientBackground
 import com.ecut.campuspocket.ui.components.GlassCard
 import com.ecut.campuspocket.ui.components.GlassText
 import com.ecut.campuspocket.ui.components.LiveUpdateStatusPill
+import com.ecut.campuspocket.ui.liquid.LiquidGlassQuality
+import com.ecut.campuspocket.ui.liquid.LiquidGlassSurface
+import com.ecut.campuspocket.ui.liquid.LiquidGlassTier
+import com.ecut.campuspocket.ui.liquid.LiquidSharedKeys
+import com.ecut.campuspocket.ui.liquid.LocalHazeState
+import com.ecut.campuspocket.ui.liquid.LocalLiquidGlassQuality
+import com.ecut.campuspocket.ui.liquid.liquidPressFeedback
+import com.ecut.campuspocket.ui.liquid.liquidSharedBounds
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.HazeTint
-import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
 
 /**
@@ -60,8 +65,11 @@ import dev.chrisbanes.haze.hazeSource
  *
  * - 底层：纯 Compose `DynamicGradientBackground`（按早/午/晚/夜时段渐变并缓慢流动）
  * - 中层：订阅 `ScheduleViewModel.todayCountdownUiState`（分钟级 Flow + 真实 Room 课表）
- * - 模糊源：`hazeSource` 挂在整个页面父 `Box` 上，同层包裹渐变背景与滚动内容
- * - 顶层：底部悬浮胶囊栏挂载 `hazeEffect`，实时透视模糊底层渐变与滚动内容
+ * - 模糊源：页面级 [HazeState] 通过 `hazeSource` 挂在包裹「渐变背景 + 滚动内容」的
+ *   父 `Box` 上；精简档（[LiquidGlassQuality.REDUCED]）直接跳过录制，零采样开销
+ * - 顶层：底部悬浮胶囊栏统一走 [LiquidGlassSurface] +
+ *   [LiquidGlassTier.FLOATING_CHROME]，经 `LocalHazeState` 拿到页面级模糊源；
+ *   列表内部卡片只使用 CONTENT_CARD 零模糊材质，**绝不**挂 `hazeEffect` 或折射
  */
 @Composable
 fun HyperWeatherScreen(
@@ -71,7 +79,10 @@ fun HyperWeatherScreen(
     onOpenSchedule: () -> Unit = {},
     onOpenMore: () -> Unit = {}
 ) {
-    val hazeState = remember { HazeState() }
+    val weatherHazeState = remember { HazeState() }
+    val quality = LocalLiquidGlassQuality.current
+    // 精简档：跳过整页 hazeSource 录制，让 REDUCED 成为真正的「零采样、零模糊、零折射」省电档。
+    val recordHaze = quality != LiquidGlassQuality.REDUCED
     val uiState by scheduleViewModel.todayCountdownUiState.collectAsStateWithLifecycle()
     val liveNotificationActive by LiveUpdateManager.liveNotificationActive.collectAsStateWithLifecycle()
     val focusCourse = uiState.activeCourse?.course ?: uiState.nextCourse?.course
@@ -83,7 +94,13 @@ fun HyperWeatherScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .hazeSource(state = hazeState)
+                .then(
+                    if (recordHaze) {
+                        Modifier.hazeSource(state = weatherHazeState)
+                    } else {
+                        Modifier
+                    }
+                )
         ) {
             // 1. 底层：纯 Compose 动态渐变背景
             DynamicGradientBackground(hour = uiState.currentHour)
@@ -102,58 +119,69 @@ fun HyperWeatherScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // 顶部地点
-                item {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.LocationOn,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = locationLabel,
-                            color = Color.White,
-                            fontSize = 28.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
+                // 顶部天气主信息容器（共享元素 hero）：
+                // 与首页「天气 × 课表」核心入口卡片共用 LiquidSharedKeys.WEATHER_HERO，
+                // 点击进入 / 返回时由根布局的 SharedTransitionLayout 做无缝形变。
+                // 原来这里是「地点行」「玻璃字大数字」两个 item，合并成一个容器才能整体形变；
+                // 容器内部用 16dp 间距复现原 item 间距，视觉零变化。
+                item(key = "weather_hero") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidSharedBounds(LiquidSharedKeys.WEATHER_HERO),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        // 顶部地点
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.LocationOn,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = locationLabel,
+                                color = Color.White,
+                                fontSize = 28.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
 
-                // 玻璃字大数字：分钟级倒计时 / 「上课中」
-                item {
-                    val headlineFontSize = if (uiState.headlineText.any { it.code > 127 }) 72.sp else 140.sp
-                    Column(modifier = Modifier.padding(top = 10.dp, bottom = 8.dp)) {
-                        Text(
-                            text = uiState.subtitleText,
-                            color = Color.White.copy(alpha = 0.82f),
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                        GlassText(
-                            text = uiState.headlineText,
-                            fontSize = headlineFontSize,
-                            fontWeight = FontWeight.Light
-                        )
-                        if (focusCourse != null) {
-                            val period = focusCourse.startPeriod.takeIf { it > 0 }
-                                ?: ((focusCourse.startSlot - 1) * 2 + 1)
-                            val startClock = ClassTimes.startTime(period) ?: "--:--"
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Default.Schedule,
-                                    contentDescription = null,
-                                    tint = Color.White.copy(alpha = 0.9f),
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "${focusCourse.title} · $startClock · ${focusCourse.campus} ${focusCourse.room}".trim(),
-                                    color = Color.White.copy(alpha = 0.88f),
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
+                        // 玻璃字大数字：分钟级倒计时 / 「上课中」
+                        val headlineFontSize =
+                            if (uiState.headlineText.any { it.code > 127 }) 72.sp else 140.sp
+                        Column(modifier = Modifier.padding(top = 10.dp, bottom = 8.dp)) {
+                            Text(
+                                text = uiState.subtitleText,
+                                color = Color.White.copy(alpha = 0.82f),
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            GlassText(
+                                text = uiState.headlineText,
+                                fontSize = headlineFontSize,
+                                fontWeight = FontWeight.Light
+                            )
+                            if (focusCourse != null) {
+                                val period = focusCourse.startPeriod.takeIf { it > 0 }
+                                    ?: ((focusCourse.startSlot - 1) * 2 + 1)
+                                val startClock = ClassTimes.startTime(period) ?: "--:--"
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.Schedule,
+                                        contentDescription = null,
+                                        tint = Color.White.copy(alpha = 0.9f),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "${focusCourse.title} · $startClock · ${focusCourse.campus} ${focusCourse.room}".trim(),
+                                        color = Color.White.copy(alpha = 0.88f),
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
                             }
                         }
                     }
@@ -161,7 +189,7 @@ fun HyperWeatherScreen(
 
                 // 玻璃卡片 1：当前 / 下节课程提醒摘要
                 if (focusCourse != null) {
-                    item {
+                    item(key = "focus_course") {
                         val startPeriod = focusCourse.startPeriod.takeIf { it > 0 }
                             ?: ((focusCourse.startSlot - 1) * 2 + 1)
                         val endPeriod = focusCourse.endPeriod.takeIf { it > 0 }
@@ -197,7 +225,7 @@ fun HyperWeatherScreen(
                 }
 
                 // 玻璃卡片 2：真实 Room 今日课程日程列表
-                item {
+                item(key = "today_schedule") {
                     GlassCard {
                         Text(
                             text = "今日课程日程（共 ${uiState.todayCourses.size} 门）",
@@ -230,37 +258,44 @@ fun HyperWeatherScreen(
         }
 
         // 3. 顶层：底部悬浮胶囊栏 + 实况状态微弱呼吸灯提示
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(horizontal = 24.dp, vertical = 14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            LiveUpdateStatusPill(visible = liveNotificationActive)
-            Box(
+        //
+        // 只把「页面级 HazeState」下发给这层悬浮 chrome：胶囊统一走
+        // LiquidGlassSurface + FLOATING_CHROME 分级（HIGH 模糊 + 折射 / BALANCED 只模糊 /
+        // REDUCED 纯半透托底 + 高光描边），列表内部卡片不参与任何模糊或折射。
+        CompositionLocalProvider(LocalHazeState provides weatherHazeState) {
+            Column(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .hazeEffect(state = hazeState) {
-                        blurRadius = 24.dp
-                        tints = listOf(HazeTint(Color.White.copy(alpha = 0.1f)))
-                    }
-                    .background(Color.White.copy(alpha = 0.1f))
-                    .padding(horizontal = 24.dp, vertical = 14.dp)
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .padding(horizontal = 24.dp, vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(28.dp)
+                LiveUpdateStatusPill(visible = liveNotificationActive)
+                LiquidGlassSurface(
+                    tier = LiquidGlassTier.FLOATING_CHROME,
+                    cornerRadius = FloatingCapsuleRadius,
+                    // 页面背景永远是暗色天空渐变：强制按深色玻璃解析托底色，
+                    // 浅色主题下白色图标与文字也不会压在发白的玻璃上。
+                    isDark = true
                 ) {
-                    CapsuleBarItem(icon = Icons.Default.Schedule, label = "日程", onClick = onOpenSchedule)
-                    CapsuleBarItem(icon = Icons.Default.WbSunny, label = "首页", onClick = onBack)
-                    CapsuleBarItem(icon = Icons.Default.Menu, label = "更多", onClick = onOpenMore)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(28.dp)
+                    ) {
+                        CapsuleBarItem(icon = Icons.Default.Schedule, label = "日程", onClick = onOpenSchedule)
+                        CapsuleBarItem(icon = Icons.Default.WbSunny, label = "首页", onClick = onBack)
+                        CapsuleBarItem(icon = Icons.Default.Menu, label = "更多", onClick = onOpenMore)
+                    }
                 }
             }
         }
     }
 }
+
+/** 底部悬浮操作胶囊的圆角：与原有 50% 胶囊形一致（约等于胶囊高度的一半）。 */
+private val FloatingCapsuleRadius = 26.dp
 
 @Composable
 private fun TodayCourseRow(resolved: ResolvedDayCourse) {
@@ -316,8 +351,15 @@ private fun CapsuleBarItem(
 ) {
     Row(
         modifier = Modifier
+            // 悬浮胶囊栏没有可滚动的父级：`cancelOnDrag = false` 保留
+            // 「边界内拖拽粘滞 + 滑出取消 / 滑回重选」的完整液态手感。
+            // 按压反馈放在裁剪外层：1.06f 的放大不会被 clip 裁回原尺寸。
+            .liquidPressFeedback(
+                pressedScale = 1.06f,
+                cancelOnDrag = false,
+                onClick = onClick
+            )
             .clip(RoundedCornerShape(50))
-            .clickable(onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)

@@ -83,6 +83,8 @@ fun BaseCourseWebScreen(
     var isLoading by remember(url) { mutableStateOf(true) }
     var canGoBack by remember { mutableStateOf(false) }
     val webViewHolder = remember { mutableStateOf<WebView?>(null) }
+    // 仅 Debug 构建使用的脱敏 host 链，不包含 path / query（ticket 不会落日志）。
+    val redirectHosts = remember(url) { mutableListOf<String>() }
 
     // AndroidView 的 factory 只在首次组合时执行一次，闭包会永久捕获那一刻的入参。
     // 用 rememberUpdatedState 转发到最新值，保证页面切换后 onPageFinished 仍执行最新脚本/回调。
@@ -128,6 +130,9 @@ fun BaseCourseWebScreen(
     // 否则会触发 "WebView.destroy() called while still attached"。
     DisposableEffect(Unit) {
         onDispose {
+            // 销毁前先落盘：学习页会话若只存在于内存 CookieStore，子域跳转/重启后会丢失，
+            // 表现为重新打开学堂又被踢回 passport 登录页。
+            runCatching { CookieManager.getInstance().flush() }
             webViewHolder.value?.let { wv ->
                 runCatching { wv.onPause() }
                 runCatching { wv.stopLoading() }
@@ -231,6 +236,9 @@ fun BaseCourseWebScreen(
                             settings.apply {
                                 javaScriptEnabled = true
                                 domStorageEnabled = true
+                                // 智慧树 H5 学习页会把登录态/播放进度写 IndexedDB 与 WebSQL，
+                                // 关掉 databaseEnabled 会导致刷新后重新登录。
+                                databaseEnabled = true
                                 mediaPlaybackRequiresUserGesture = false
                                 useWideViewPort = true
                                 loadWithOverviewMode = true
@@ -240,7 +248,11 @@ fun BaseCourseWebScreen(
                                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                 userAgentString = userAgent
                             }
-                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                            // 显式开启第一方 + 第三方 Cookie：passport 与学习域跨子域，
+                            // 只开 setAcceptCookie 会丢第三方上下文里的会话。
+                            val cookieManager = CookieManager.getInstance()
+                            cookieManager.setAcceptCookie(true)
+                            cookieManager.setAcceptThirdPartyCookies(this, true)
                             webChromeClient = object : WebChromeClient() {
                                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                     progress = newProgress
@@ -253,13 +265,19 @@ fun BaseCourseWebScreen(
                                     request: WebResourceRequest?
                                 ): Boolean {
                                     val target = request?.url?.toString().orEmpty()
-                                    // 只放行 http/https（以及销毁时用于清屏的 about:blank），
-                                    // intent://、weixin://、alipays:// 等自定义 scheme 在 WebView 内
-                                    // 无法处理，交由外部应用处理并终止加载，避免 ERR_UNKNOWN_URL_SCHEME。
                                     val scheme = target.substringBefore(':', "").lowercase()
-                                    if (scheme == "http" || scheme == "https" || scheme == "about") {
+                                    recordRedirect(target, redirectHosts, "course")
+                                    if (ZhihuishuWebViewPolicy.isNativeWebScheme(scheme)) {
+                                        // 关键修复：常规 http/https（含 CAS 带 ticket= 的 302 链）
+                                        // 一律返回 false 交给 WebView 原生跟随。
+                                        // 绝不在这里 loadUrl 重放：那会丢失 Referer，
+                                        // 并让一次性 ticket 被消费两次，最终被 passport 再次踢回登录页。
+                                        // 跳转前先 flush，避免跨子域 Cookie 停留在内存。
+                                        runCatching { CookieManager.getInstance().flush() }
                                         return false
                                     }
+                                    // intent://、weixin://、alipays:// 等自定义 scheme 在 WebView 内
+                                    // 无法处理，交由外部应用处理并终止加载，避免 ERR_UNKNOWN_URL_SCHEME。
                                     return true
                                 }
 
@@ -275,6 +293,19 @@ fun BaseCourseWebScreen(
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     isLoading = false
                                     canGoBack = view?.canGoBack() == true
+                                    // 关键修复：学习页真正加载完成后立即落盘 Cookie，
+                                    // 否则随后进入 studyvideoh5 / coursehome 等子域时拿不到会话。
+                                    runCatching { CookieManager.getInstance().flush() }
+                                    if (WebViewDiagnostics.isEnabled()) {
+                                        val finishedHost = ZhihuishuWebViewPolicy.hostOf(url.orEmpty())
+                                        WebViewDiagnostics.logCookieKeys(
+                                            "course",
+                                            finishedHost,
+                                            runCatching {
+                                                CookieManager.getInstance().getCookie("https://$finishedHost/")
+                                            }.getOrNull()
+                                        )
+                                    }
                                     if (view != null) {
                                         for (script in latestJsScripts) {
                                             view.evaluateJavascript(wrapIframeJs(script), null)
@@ -299,6 +330,17 @@ fun BaseCourseWebScreen(
 
         bottomBar(webViewHolder.value)
     }
+}
+
+/**
+ * 记录脱敏重定向 host 链。仅 Debug 构建输出，且只保留 host，绝不携带 path / query。
+ */
+private fun recordRedirect(url: String, chain: MutableList<String>, scope: String) {
+    if (!WebViewDiagnostics.isEnabled()) return
+    val host = ZhihuishuWebViewPolicy.hostOf(url)
+    if (host.isBlank()) return
+    chain.add(host)
+    WebViewDiagnostics.logRedirectChain(scope, chain)
 }
 
 /**

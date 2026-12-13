@@ -6,6 +6,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,8 +27,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BlurOn
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.OndemandVideo
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -46,11 +54,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ecut.campuspocket.AppContainer
 import com.ecut.campuspocket.BuildConfig
 import com.ecut.campuspocket.data.notifications.LiveUpdateManager
@@ -65,6 +76,9 @@ import com.ecut.campuspocket.ui.components.SectionHeader
 import com.ecut.campuspocket.ui.components.liquidGlassBottomBarContentInset
 import com.ecut.campuspocket.ui.components.ThinDivider
 import com.ecut.campuspocket.ui.components.StatusDot
+import com.ecut.campuspocket.ui.liquid.LiquidGlassQuality
+import com.ecut.campuspocket.ui.liquid.liquidModalSheetContainerColor
+import com.ecut.campuspocket.ui.liquid.liquidModalSheetScrimColor
 import com.ecut.campuspocket.ui.theme.CourseBlue
 import com.ecut.campuspocket.ui.theme.CourseLavender
 import com.ecut.campuspocket.ui.theme.CourseRose
@@ -73,13 +87,42 @@ import com.ecut.campuspocket.ui.theme.ErrorRed
 import com.ecut.campuspocket.ui.theme.TealPrimary
 import com.ecut.campuspocket.ui.theme.WarningAmber
 
+/**
+ * 「更多 / 设置」页分组卡片的统一几何规格（v5 T3）。
+ *
+ * 行内边距与分隔线缩进共用同一组常量：图标左缘 = 16dp，图标 38dp，图标与文字间距 12dp，
+ * 因此分隔线必须缩进 `16 + 38 + 12 = 66dp` 才能与标题文字严格左对齐。
+ */
+private val MoreRowHorizontalPadding = 16.dp
+
+/** 彩色圆角方图标边长（与 [IconBadge] 默认值一致，圆角约 12dp 的柔和方块）。 */
+private val MoreIconSize = 38.dp
+
+/** 图标与标题 / 副标题之间的水平间距。 */
+private val MoreIconSpacing = 12.dp
+
+/** 组内细分隔线的左缩进：让每一条线都从标题文字的左缘起笔，而不是从图标下面穿过。 */
+private val MoreDividerInset = MoreRowHorizontalPadding + MoreIconSize + MoreIconSpacing
+
+/**
+ * 一条设置入口。
+ *
+ * @property badge 精炼单字徽章：当 [icon] 为空时由 `IconBadge` 的单字映射兜底成矢量图标，
+ *   因此新增入口即使忘了补 [icon] 也不会退化成裸文字。
+ * @property icon 显式的清晰矢量图标；同一分组里语义相近的入口（如「统一身份认证」与「数据同步」）
+ *   可以借此拿到各自独立的图标，避免视觉重复。
+ * @property trailingPill 是否把 [trailing] 渲染成轻量状态胶囊（当前仅用于回显液态玻璃画质档位）。
+ * @property danger 危险操作（退出 / 清除类）使用错误色，便于与普通入口区分。
+ */
 private data class MoreItem(
     val badge: String,
     val badgeColor: Color,
     val title: String,
     val subtitle: String? = null,
     val trailing: String? = null,
+    val trailingPill: Boolean = false,
     val danger: Boolean = false,
+    val icon: ImageVector? = null,
     val onClick: () -> Unit
 )
 
@@ -94,11 +137,16 @@ fun MoreScreen(
     val context = LocalContext.current
     val atrustPackage = remember { AtrustClient.installedPackage(context) }
     var showAlertSettings by remember { mutableStateOf(false) }
+    var showGlassQuality by remember { mutableStateOf(false) }
+    // 与设置项共享同一份 StateFlow：切换档位后这里的 trailing 文案实时回显。
+    val liquidGlassQuality by AppContainer.preferences.liquidGlassQualityFlow
+        .collectAsStateWithLifecycle()
     val groups = listOf(
         "账号与同步" to listOf(
             MoreItem(
                 badge = "同",
                 badgeColor = TealPrimary,
+                icon = Icons.Outlined.VerifiedUser,
                 title = "统一身份认证",
                 subtitle = if (loggedIn) {
                     "一次登录 · 课表/成绩/电费/校园卡共用"
@@ -123,6 +171,7 @@ fun MoreScreen(
             MoreItem(
                 badge = "登",
                 badgeColor = WarningAmber,
+                icon = Icons.Outlined.Key,
                 title = "自动登录",
                 subtitle = "可选：本机加密保存账号密码，会话失效时自动重登",
                 trailing = "设置"
@@ -145,8 +194,20 @@ fun MoreScreen(
             MoreItem("同", CourseBlue, "数据同步", "课表、成绩、考试、电费", "立即同步") { onNavigate(Routes.SYNC) }
         ),
         "学习空间" to listOf(
-            MoreItem("习", CourseBlue, "学习通", "作业、考试与签到提醒", null) { onNavigate(Routes.CHAOXING) },
-            MoreItem("智", CourseTeal, "智慧树", "网课进度、见面课签到与挂课助手", null) { onNavigate(Routes.ZHIHUISHU) },
+            MoreItem(
+                badge = "习",
+                badgeColor = CourseBlue,
+                icon = Icons.Outlined.MenuBook,
+                title = "学习通",
+                subtitle = "作业、考试与签到提醒"
+            ) { onNavigate(Routes.CHAOXING) },
+            MoreItem(
+                badge = "智",
+                badgeColor = CourseTeal,
+                icon = Icons.Outlined.OndemandVideo,
+                title = "智慧树",
+                subtitle = "网课进度、见面课签到与挂课助手"
+            ) { onNavigate(Routes.ZHIHUISHU) },
             MoreItem("绩", CourseLavender, "成绩查询", "学期成绩与绩点", null) { onNavigate(Routes.GRADES) },
             MoreItem("考", CourseRose, "考试安排", "考场与考试时间", null) { onNavigate(Routes.EXAMS) },
             MoreItem("教", CourseTeal, "空闲教室", "按教学楼查询空教室", null) { onNavigate(Routes.CLASSROOMS) },
@@ -167,28 +228,45 @@ fun MoreScreen(
                 null
             ) { onNavigate(Routes.RUN) }
         ),
-        "其他" to listOf(
+        // v5 T3：设置类入口单独成组，并把「液态玻璃画质」放到组内第一行——
+        // 滚到这里一眼就能看到，右侧胶囊直接回显当前档位（强 / 均衡（默认）/ 精简）。
+        "更多设置" to listOf(
             MoreItem(
-                "醒",
-                TealPrimary,
-                "通知与实况胶囊",
-                "课程提醒 · 出分提醒 · 设备空闲 · 电费预警 · 流体云/超级岛适配",
-                "设置"
+                badge = "玻",
+                badgeColor = CourseBlue,
+                icon = Icons.Outlined.BlurOn,
+                title = "液态玻璃画质",
+                subtitle = "强 / 均衡（默认）/ 精简三档 · 低版本自动降级静态玻璃",
+                trailing = liquidGlassQuality.displayName,
+                trailingPill = true
+            ) { showGlassQuality = true },
+            MoreItem(
+                badge = "醒",
+                badgeColor = TealPrimary,
+                icon = Icons.Outlined.NotificationsActive,
+                title = "通知与实况胶囊",
+                subtitle = "课程提醒 · 出分提醒 · 设备空闲 · 电费预警 · 流体云/超级岛适配",
+                trailing = "设置"
             ) { showAlertSettings = true },
             MoreItem(
-                "配",
-                WarningAmber,
-                "高级配置",
-                "电费 / 798一键启停（U净已免配置）",
-                "设置"
+                badge = "配",
+                badgeColor = WarningAmber,
+                icon = Icons.Outlined.Tune,
+                title = "高级配置",
+                subtitle = "电费 / 798一键启停（U净已免配置）",
+                trailing = "设置"
             ) { onNavigate(Routes.ADVANCED_CONFIG) },
-            MoreItem("隐", Color(0xFF607D8B), "隐私说明", "凭据如何保存在本机", null) { onNavigate(Routes.PRIVACY) },
             MoreItem(
-                "关",
-                Color(0xFF607D8B),
-                "关于 冻小梨",
-                "v${BuildConfig.VERSION_NAME} · 仅限校内网使用",
-                null
+                badge = "隐",
+                badgeColor = Color(0xFF607D8B),
+                title = "隐私说明",
+                subtitle = "凭据如何保存在本机"
+            ) { onNavigate(Routes.PRIVACY) },
+            MoreItem(
+                badge = "关",
+                badgeColor = Color(0xFF607D8B),
+                title = "关于 冻小梨",
+                subtitle = "v${BuildConfig.VERSION_NAME} · 仅限校内网使用"
             ) { onNavigate(Routes.ABOUT) }
         )
     )
@@ -211,7 +289,7 @@ fun MoreScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        item {
+        item(key = "more_header") {
             Column {
                 Text(
                     text = "更多",
@@ -226,7 +304,7 @@ fun MoreScreen(
             }
         }
 
-        item {
+        item(key = "account_status") {
             AppCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -282,7 +360,7 @@ fun MoreScreen(
             }
         }
 
-        item {
+        item(key = "privacy_note") {
             AppCard(containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.06f)) {
                 Row(verticalAlignment = Alignment.Top) {
                     Icon(
@@ -310,7 +388,7 @@ fun MoreScreen(
             }
         }
 
-        item {
+        item(key = "logout") {
             AppCard(onClick = onLogout, contentPadding = 16.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -324,7 +402,7 @@ fun MoreScreen(
             }
         }
 
-        item {
+        item(key = "footer") {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -351,8 +429,24 @@ fun MoreScreen(
     if (showAlertSettings) {
         AlertPreferencesSheet(onDismiss = { showAlertSettings = false })
     }
+
+    if (showGlassQuality) {
+        LiquidGlassQualitySheet(
+            current = liquidGlassQuality,
+            onSelect = { quality -> AppContainer.preferences.liquidGlassQuality = quality },
+            onDismiss = { showGlassQuality = false }
+        )
+    }
 }
 
+/**
+ * 一个圆角分组卡片：清晰的分组标题 + 10dp 留白 + `AppCard`（内部固定走
+ * [com.ecut.campuspocket.ui.liquid.LiquidGlassTier.CONTENT_CARD]，零离屏开销）+ 细分隔线。
+ *
+ * 红线：本组件及其子项**只**使用背景色 / 渐变 / 1dp 描边，
+ * 严禁出现 `hazeEffect` / `Modifier.blur` / `RuntimeShader` / `Modifier.shadow`——
+ * 列表滚动期间不产生任何离屏图层或实时模糊，保证 120Hz 下文字始终锐利。
+ */
 @Composable
 private fun MoreGroup(title: String, items: List<MoreItem>) {
     Column {
@@ -363,7 +457,7 @@ private fun MoreGroup(title: String, items: List<MoreItem>) {
                 items.forEachIndexed { index, item ->
                     MoreRow(item)
                     if (index != items.lastIndex) {
-                        ThinDivider(Modifier.padding(start = 64.dp))
+                        ThinDivider(Modifier.padding(start = MoreDividerInset))
                     }
                 }
             }
@@ -396,7 +490,13 @@ private fun AlertPreferencesSheet(onDismiss: () -> Unit) {
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = liquidModalSheetContainerColor(),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        // 明确的暗化遮罩：浅色 / 深色下都把背后的页面推远，弹窗内文字与按钮对比度稳定。
+        scrimColor = liquidModalSheetScrimColor()
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -568,6 +668,101 @@ private fun AlertPreferencesSheet(onDismiss: () -> Unit) {
     }
 }
 
+/**
+ * 液态玻璃画质三档切换面板。
+ *
+ * 选择即写入 [AppContainer.preferences]，根布局的 StateFlow 立即发射并下发新的
+ * CompositionLocal —— 关掉面板回到页面就能看到新档位，重启后仍然保持。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LiquidGlassQualitySheet(
+    current: LiquidGlassQuality,
+    onSelect: (LiquidGlassQuality) -> Unit,
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = liquidModalSheetContainerColor(),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        // 与通知设置面板同一套模态材质：零折射 + 明确暗化遮罩。
+        scrimColor = liquidModalSheetScrimColor()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "液态玻璃画质",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = "决定实时模糊与边缘折射的强度。切换后立即生效，重启 App 后保持。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            LiquidGlassQuality.entries.forEach { option ->
+                val selected = option == current
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable {
+                            onSelect(option)
+                            onDismiss()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = option.displayName,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            }
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = option.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (selected) {
+                        Spacer(Modifier.width(10.dp))
+                        MoreStatusPill(text = "当前")
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(2.dp))
+            ThinDivider()
+            Text(
+                text = "说明：Android 12（API 32）及以下不支持 AGSL 运行时着色器，" +
+                    "边缘折射会自动关闭、画质自动降级为静态玻璃；圆角托底与高光描边仍然保留。" +
+                    "内容卡片在任何档位下都不会实时模糊，以保证滚动时文字锐利。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("完成")
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
 @Composable
 private fun AlertSwitchRow(
     title: String,
@@ -598,11 +793,16 @@ private fun MoreRow(item: MoreItem) {
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = item.onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = MoreRowHorizontalPadding, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconBadge(text = item.badge, color = item.badgeColor, size = 34.dp)
-        Spacer(Modifier.width(12.dp))
+        // 彩色圆角方图标：柔和线性渐变底色 + 1dp 高光描边 + 清晰矢量图标（纯 Canvas 徽章）。
+        if (item.icon != null) {
+            IconBadge(icon = item.icon, color = item.badgeColor, size = MoreIconSize)
+        } else {
+            IconBadge(text = item.badge, color = item.badgeColor, size = MoreIconSize)
+        }
+        Spacer(Modifier.width(MoreIconSpacing))
         Column(Modifier.weight(1f)) {
             Text(
                 text = item.title,
@@ -619,17 +819,51 @@ private fun MoreRow(item: MoreItem) {
             }
         }
         if (item.trailing != null) {
-            Text(
-                text = item.trailing,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary
-            )
+            Spacer(Modifier.width(8.dp))
+            if (item.trailingPill) {
+                // 当前档位 / 状态用轻量胶囊回显：比裸文字更容易在分组里被扫到。
+                MoreStatusPill(text = item.trailing)
+            } else {
+                Text(
+                    text = item.trailing,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1
+                )
+            }
         }
         Spacer(Modifier.width(6.dp))
         Text(
             text = "›",
             fontSize = 19.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+        )
+    }
+}
+
+/**
+ * 轻量状态胶囊：设置项右侧的当前档位 / 当前状态回显。
+ *
+ * 结构与内容卡片同源——圆角裁切 + 半透明主色底 + 1dp 主色描边，
+ * **没有**模糊 / 折射 / 投影 / 离屏图层，只占一次普通背景绘制。
+ */
+@Composable
+private fun MoreStatusPill(text: String, modifier: Modifier = Modifier) {
+    val accent = MaterialTheme.colorScheme.primary
+    val shape = RoundedCornerShape(50)
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(accent.copy(alpha = 0.12f), shape)
+            .border(1.dp, accent.copy(alpha = 0.22f), shape)
+            .padding(horizontal = 9.dp, vertical = 3.dp)
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = accent,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1
         )
     }
 }

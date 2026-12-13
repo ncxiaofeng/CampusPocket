@@ -50,6 +50,7 @@ import com.ecut.campuspocket.ui.components.ChoiceChip
 import com.ecut.campuspocket.ui.components.IconBadge
 import com.ecut.campuspocket.ui.components.SectionHeader
 import com.ecut.campuspocket.ui.components.ThinDivider
+import com.ecut.campuspocket.ui.liquid.liquidModalSheetContainerColor
 import com.ecut.campuspocket.ui.theme.CourseBlue
 import com.ecut.campuspocket.ui.theme.ErrorRed
 import com.ecut.campuspocket.ui.theme.TealPrimary
@@ -698,6 +699,9 @@ private fun ScoreAdjustDialog(
     val simulatedGpa = GpaSimulator.scoreToGpa(displayScore.toDouble())
     AlertDialog(
         onDismissRequest = onDismiss,
+        // GPA 模拟弹窗沿用 MODAL_SHEET 的高可读托底：大段数字与滑杆绝不被折射拉弯。
+        containerColor = liquidModalSheetContainerColor(),
+        shape = RoundedCornerShape(28.dp),
         title = { Text("模拟分数 · $title") },
         text = {
             Column {

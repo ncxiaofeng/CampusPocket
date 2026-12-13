@@ -56,6 +56,8 @@ import com.ecut.campuspocket.network.CampusEndpoints
 import com.ecut.campuspocket.network.CasAutoLogin
 import com.ecut.campuspocket.network.LoginTarget
 import com.ecut.campuspocket.network.SessionRecoveryResult
+import com.ecut.campuspocket.ui.components.WebViewDiagnostics
+import com.ecut.campuspocket.ui.components.ZhihuishuWebViewPolicy
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -82,6 +84,20 @@ fun LoginWebViewScreen(
     var autoCompleting by remember { mutableStateOf(false) }
     var autoLoginAttempted by remember(target.systemId) { mutableStateOf(false) }
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
+    // 仅 Debug 使用的脱敏 host 链：不含 path / query，ticket 不会进入日志。
+    val redirectHosts = remember(target.systemId) { mutableListOf<String>() }
+
+    fun flushCookies() {
+        runCatching { CookieManager.getInstance().flush() }
+    }
+
+    fun recordRedirect(url: String) {
+        if (!WebViewDiagnostics.isEnabled()) return
+        val host = ZhihuishuWebViewPolicy.hostOf(url)
+        if (host.isBlank()) return
+        redirectHosts.add(host)
+        WebViewDiagnostics.logRedirectChain("login", redirectHosts)
+    }
 
     suspend fun preloadCookiesToWebView() {
         val manager = CookieManager.getInstance()
@@ -155,6 +171,7 @@ fun LoginWebViewScreen(
                     onBack()
                 } else {
                     preloadCookiesToWebView()
+                    flushCookies()
                     statusIsError = false
                     statusMessage = "已恢复统一认证，正在自动进入…"
                     webViewRef.value?.loadUrl(target.startUrl)
@@ -170,17 +187,17 @@ fun LoginWebViewScreen(
         }
     }
 
-    fun cookieNamesOf(raw: String): Set<String> = raw.split(";")
-        .mapNotNull { part ->
-            val index = part.indexOf('=')
-            if (index <= 0) null else part.substring(0, index).trim().lowercase()
-        }
-        .toSet()
+    fun cookieNamesOf(raw: String): Set<String> = ZhihuishuWebViewPolicy.cookieNamesOf(raw)
 
     fun captureCookies(): Map<String, String> {
         val urls = linkedSetOf<String>()
         webViewRef.value?.url?.let(urls::add)
         urls.addAll(target.extraCookieUrls)
+        // 智慧树会话分散在 passport / 学堂 / H5 视频 / 课程主页等子域，
+        // 只有把所有相关域都采集一遍，落库后才不会出现「登录页有会话、学习页没会话」。
+        if (target.systemId == CampusEndpoints.SYSTEM_ZHIHUISHU) {
+            CampusEndpoints.ZHIHUISHU_HOSTS.forEach { urls.add("https://$it/") }
+        }
         // 无论从哪个系统登录，都顺手把 CAS 主凭据（CASTGC）带回去。
         urls.add(CampusEndpoints.AUTH_SERVER_LOGIN_URL)
 
@@ -226,6 +243,8 @@ fun LoginWebViewScreen(
 
     fun completeLogin() {
         if (saved) return
+        // 采集前先落盘：部分子域 Cookie 可能还停留在内存 CookieStore。
+        flushCookies()
         val cookieByHost = captureCookies()
         val primaryNames = cookieNamesOf(cookieByHost[primaryHost].orEmpty())
         val allNames = cookieByHost.values.flatMap { cookieNamesOf(it) }.toSet()
@@ -305,6 +324,7 @@ fun LoginWebViewScreen(
                 }
                 saved = true
                 statusMessage = "登录凭证已加密保存到本机"
+                flushCookies()
                 delay(900)
                 onBack()
             } else {
@@ -327,6 +347,48 @@ fun LoginWebViewScreen(
         saved = false
         statusMessage = null
         webViewRef.value?.loadUrl(target.startUrl)
+    }
+
+    /**
+     * 智慧树登录完成调度：必须等学习域 `onPageFinished` 后再延迟二次校验。
+     *
+     * 绝不在 `onPageStarted`（302 途中）或刚离开 passport 时抢跳：
+     * 学习域加载完成后服务端仍可能在 1s 内二次重定向回 passport，此时保存会话
+     * 会把「票已消费、会话未建立」的中间态写进加密库，表现为反复登录。
+     */
+    fun scheduleZhihuishuAutoComplete(view: WebView?, finishedUrl: String?) {
+        if (saved || autoCompleting) return
+        val required = target.requiredAnyCookieNames
+        if (!ZhihuishuWebViewPolicy.shouldCompleteLogin(
+                finishedUrl.orEmpty(),
+                captureCookies().values,
+                required
+            )
+        ) {
+            return
+        }
+        autoCompleting = true
+        statusIsError = false
+        statusMessage = "已进入智慧树学习页，正在校验并保存会话…"
+        view?.postDelayed({
+            val latestUrl = webViewRef.value?.url.orEmpty()
+            val latestHost = ZhihuishuWebViewPolicy.hostOf(latestUrl)
+            val stillReady = !saved &&
+                ZhihuishuWebViewPolicy.isLearningHost(latestHost) &&
+                ZhihuishuWebViewPolicy.shouldCompleteLogin(
+                    latestUrl,
+                    captureCookies().values,
+                    required
+                )
+            if (stillReady) {
+                completeLogin()
+            } else {
+                // 又被服务端重定向回 passport / 登录页：放弃本次自动完成，
+                // 继续让 WebView 原生跟随跳转，绝不打断 302 链。
+                autoCompleting = false
+                statusMessage = null
+            }
+        }, 1200)
     }
 
     Column(
@@ -465,6 +527,8 @@ fun LoginWebViewScreen(
                     webView.settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
+                        // 智慧树 H5 会把登录态写入 WebSQL / IndexedDB，关闭 databaseEnabled 会反复掉登录。
+                        databaseEnabled = true
                         useWideViewPort = true
                         loadWithOverviewMode = true
                         mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
@@ -475,6 +539,8 @@ fun LoginWebViewScreen(
                         userAgentString =
                             target.userAgent ?: CampusEndpoints.DESKTOP_USER_AGENT
                     }
+                    // 显式开启第一方 + 第三方 Cookie：智慧树 passport 登录页与学习域
+                    // 分属不同子域，仅 setAcceptCookie 会丢第三方上下文里的会话。
                     val cookieManager = CookieManager.getInstance()
                     cookieManager.setAcceptCookie(true)
                     cookieManager.setAcceptThirdPartyCookies(webView, true)
@@ -484,13 +550,33 @@ fun LoginWebViewScreen(
                             request: WebResourceRequest?
                         ): Boolean {
                             val uri = request?.url ?: return false
-                            val host = uri.host.orEmpty()
+                            val rawUrl = uri.toString()
+                            val scheme = uri.scheme.orEmpty().lowercase()
+                            recordRedirect(rawUrl)
+                            val isHttp = scheme == "http" || scheme == "https"
+
+                            // 智慧树登录链（passport -> 学堂 / H5 视频 / 课程主页）必然包含
+                            // 一次性 CAS `ticket` 302。一律返回 false 交给 WebView 原生跟随：
+                            // 手动 loadUrl 会丢失 Referer 并让 ticket 被消费两次，最终又被踢回登录页。
+                            if (target.systemId == CampusEndpoints.SYSTEM_ZHIHUISHU) {
+                                if (isHttp) flushCookies()
+                                return false
+                            }
+
+                            // 其他平台只拦截真正的一次性 ticket：手动重放会让票据作废。
+                            // 其余 http 跳转保持原有 https 升级行为，避免影响教务 / 零信任登录。
+                            if (isHttp && ZhihuishuWebViewPolicy.isOneTimeTicketRedirect(rawUrl)) {
+                                flushCookies()
+                                return false
+                            }
+
                             // 学校部分旧入口会把 CAS 302 到 http://authserver.ecut.edu.cn（80 端口返回 502 / ERR_EMPTY_RESPONSE），
                             // 仅对 GET 跳转自动升级为 https://，不干扰 POST 表单提交。
                             if (request.method.equals("GET", ignoreCase = true) &&
                                 uri.scheme.equals("http", ignoreCase = true) &&
-                                host in target.httpsHosts
+                                uri.host.orEmpty() in target.httpsHosts
                             ) {
+                                flushCookies()
                                 val upgraded = uri.buildUpon().scheme("https").build().toString()
                                 view?.loadUrl(upgraded)
                                 return true
@@ -500,30 +586,38 @@ fun LoginWebViewScreen(
 
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                             isLoading = true
+                            if (WebViewDiagnostics.isEnabled()) {
+                                val startedHost = ZhihuishuWebViewPolicy.hostOf(url.orEmpty())
+                                if (startedHost.isNotBlank() && redirectHosts.lastOrNull() != startedHost) {
+                                    redirectHosts.add(startedHost)
+                                    WebViewDiagnostics.logRedirectChain("login", redirectHosts)
+                                }
+                            }
                         }
 
                         override fun onPageFinished(view: WebView?, url: String?) {
                             isLoading = false
-                            // 修复智慧树 passport 等 PC 登录页 initial-scale=0.0 与宽屏容器导致的内容偏移白屏
-                            if (target.systemId == CampusEndpoints.SYSTEM_ZHIHUISHU) {
-                                view?.evaluateJavascript(
-                                    """
-                                    (function() {
-                                        var m = document.querySelector('meta[name="viewport"]');
-                                        if (m) { m.setAttribute('content', 'width=1200, user-scalable=yes'); }
-                                        if (location.hostname.indexOf('passport.zhihuishu.com') !== -1) {
-                                            var videos = document.querySelectorAll('video');
-                                            for (var i = 0; i < videos.length; i++) {
-                                                videos[i].style.display = 'none';
-                                            }
-                                        }
-                                    })();
-                                    """.trimIndent(),
-                                    null
+                            // 学习页完成即落盘 Cookie：随后进入 studyvideoh5 / coursehome
+                            // 等子域时才不会因为内存态未持久化而丢掉会话。
+                            flushCookies()
+                            val currentHost = Uri.parse(url.orEmpty()).host.orEmpty()
+                            if (WebViewDiagnostics.isEnabled()) {
+                                WebViewDiagnostics.logCookieKeys(
+                                    "login",
+                                    currentHost,
+                                    runCatching {
+                                        CookieManager.getInstance().getCookie("https://$currentHost/")
+                                    }.getOrNull()
                                 )
                             }
-                            val currentHost = Uri.parse(url.orEmpty()).host.orEmpty()
-                            if (currentHost in target.autoCompleteHosts &&
+                            if (target.systemId == CampusEndpoints.SYSTEM_ZHIHUISHU) {
+                                // 移动端 UA 下登录页本身就是 H5 布局，不再强改 viewport；
+                                // 只隐藏 passport 背景视频，避免遮挡输入框。
+                                view?.evaluateJavascript(ZHIHUISHU_PASSPORT_TIDY_SCRIPT, null)
+                                // 只有真正落在学习域（非 passport）且会话有效时，
+                                // 才延迟二次校验并保存，绝不在 302 中途抢跳。
+                                scheduleZhihuishuAutoComplete(view, url)
+                            } else if (currentHost in target.autoCompleteHosts &&
                                 !saved &&
                                 !autoCompleting &&
                                 hasReadyAutoCompleteSession(captureCookies())
@@ -625,6 +719,8 @@ fun LoginWebViewScreen(
 
     DisposableEffect(Unit) {
         onDispose {
+            // 销毁前落盘，避免学习域会话只停留在内存 CookieStore。
+            flushCookies()
             webViewRef.value?.apply {
                 stopLoading()
                 destroy()
@@ -633,6 +729,22 @@ fun LoginWebViewScreen(
         }
     }
 }
+
+/**
+ * 移动端 passport 登录页清理脚本：只隐藏背景视频，不再改写 viewport。
+ *
+ * 旧实现把 viewport 固定为 `width=1200`，在移动端 UA 下会把 H5 登录页
+ * 撑成桌面宽屏，输入框漂移到屏幕外，用户以为「登录没反应」。
+ */
+private const val ZHIHUISHU_PASSPORT_TIDY_SCRIPT = """
+(function() {
+  try {
+    if (location.hostname.indexOf('passport.zhihuishu.com') === -1) return;
+    var videos = document.querySelectorAll('video');
+    for (var i = 0; i < videos.length; i++) { videos[i].style.display = 'none'; }
+  } catch (e) {}
+})();
+"""
 
 /**
  * Apereo CAS 的「一周内免登录」复选框。用户仍需自己输入账号密码，

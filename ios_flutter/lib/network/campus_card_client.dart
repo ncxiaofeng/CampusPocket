@@ -189,3 +189,116 @@ class _CardRawResponse {
 
   const _CardRawResponse(this.body, this.sessionExpired);
 }
+
+/// 解析校园卡流水日期：支持 `yyyy-MM-dd`、`yyyy/MM/dd`、`yyyyMMdd` 及无年份的 `MM-dd HH:mm`（自动按基准日期倒推跨年）。
+DateTime? parseCampusCardBillDate(String raw, DateTime referenceDate) {
+  final text = raw.trim();
+  if (text.isEmpty) return null;
+
+  final fullMatch =
+      RegExp(r'^(\d{4})[-/](\d{1,2})[-/](\d{1,2})').firstMatch(text);
+  if (fullMatch != null) {
+    final y = int.tryParse(fullMatch.group(1)!);
+    final m = int.tryParse(fullMatch.group(2)!);
+    final d = int.tryParse(fullMatch.group(3)!);
+    if (y != null &&
+        m != null &&
+        d != null &&
+        m >= 1 &&
+        m <= 12 &&
+        d >= 1 &&
+        d <= 31) {
+      return DateTime(y, m, d);
+    }
+  }
+
+  final compactMatch = RegExp(r'^(\d{4})(\d{2})(\d{2})').firstMatch(text);
+  if (compactMatch != null) {
+    final y = int.tryParse(compactMatch.group(1)!);
+    final m = int.tryParse(compactMatch.group(2)!);
+    final d = int.tryParse(compactMatch.group(3)!);
+    if (y != null &&
+        m != null &&
+        d != null &&
+        m >= 1 &&
+        m <= 12 &&
+        d >= 1 &&
+        d <= 31) {
+      return DateTime(y, m, d);
+    }
+  }
+
+  final mdMatch =
+      RegExp(r'^(\d{1,2})[-/](\d{1,2})(?:\b|\s|$)').firstMatch(text);
+  if (mdMatch != null) {
+    final m = int.tryParse(mdMatch.group(1)!);
+    final d = int.tryParse(mdMatch.group(2)!);
+    if (m != null && d != null && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      final candidate = DateTime(referenceDate.year, m, d);
+      final inferredYear = candidate.isAfter(
+        DateTime(referenceDate.year, referenceDate.month, referenceDate.day)
+            .add(const Duration(days: 1)),
+      )
+          ? referenceDate.year - 1
+          : referenceDate.year;
+      return DateTime(inferredYear, m, d);
+    }
+  }
+  return null;
+}
+
+bool _isRechargeBill(CampusCardBill bill) {
+  if (bill.amount < 0) return false;
+  if (bill.isRecharge) return true;
+  final label = '${bill.location} ${bill.machine} ${bill.typeCode}';
+  if (label.contains('消费') || label.contains('支出') || label.contains('扣款')) {
+    return false;
+  }
+  if (label.contains('充值') || label.contains('圈存') || label.contains('补助')) {
+    return true;
+  }
+  return false;
+}
+
+/// 当服务端 `MONTHBILL` 滞后或返回 0 时，用本地已拉取的当月流水兜底对齐本月消费与充值统计。
+CampusCardOverview reconcileCampusCardOverview(
+  CampusCardOverview serverOverview,
+  List<CampusCardBill> bills, {
+  DateTime? referenceDate,
+}) {
+  final now = referenceDate ?? DateTime.now();
+  var spend = 0.0;
+  var recharge = 0.0;
+  var spendCount = 0;
+  var rechargeCount = 0;
+
+  for (final bill in bills) {
+    final dt = parseCampusCardBillDate(bill.time, now);
+    if (dt == null || dt.year != now.year || dt.month != now.month) continue;
+    final absAmount = bill.amount.abs();
+    if (_isRechargeBill(bill)) {
+      recharge += absAmount;
+      rechargeCount += 1;
+    } else {
+      spend += absAmount;
+      spendCount += 1;
+    }
+  }
+
+  return CampusCardOverview(
+    balance: serverOverview.balance,
+    cardState: serverOverview.cardState,
+    cardNumber: serverOverview.cardNumber,
+    monthSpend:
+        spend > serverOverview.monthSpend ? spend : serverOverview.monthSpend,
+    monthRecharge: recharge > serverOverview.monthRecharge
+        ? recharge
+        : serverOverview.monthRecharge,
+    monthSpendCount: spendCount > serverOverview.monthSpendCount
+        ? spendCount
+        : serverOverview.monthSpendCount,
+    monthRechargeCount: rechargeCount > serverOverview.monthRechargeCount
+        ? rechargeCount
+        : serverOverview.monthRechargeCount,
+  );
+}

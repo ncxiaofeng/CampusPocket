@@ -12,6 +12,7 @@ import com.ecut.campuspocket.AppContainer
 import com.ecut.campuspocket.data.remote.card.CampusCardBill
 import com.ecut.campuspocket.data.remote.card.CampusCardClient
 import com.ecut.campuspocket.data.remote.card.CampusCardOverview
+import com.ecut.campuspocket.data.remote.card.reconcileCampusCardOverview
 import com.ecut.campuspocket.network.SessionExpiredException
 import kotlinx.coroutines.launch
 
@@ -44,6 +45,12 @@ class CampusCardViewModel(
     private var lastSuccessAt = 0L
     private var lastAttemptAt = 0L
 
+    /**
+     * 服务端 `MONTHBILL` 原始值。展示用 [overview] 会叠加本地当月流水汇总，
+     * 分页加载更多流水后需要基于这份原始值重新纠偏，避免把上一次的补齐结果重复累加。
+     */
+    private var serverOverview: CampusCardOverview? = null
+
     init {
         load()
     }
@@ -72,8 +79,10 @@ class CampusCardViewModel(
                 val page = client.fetchBills(page = 1, pageSize = PAGE_SIZE)
                 overview to page
             }.fold(
-                onSuccess = { (overview, page) ->
-                    this@CampusCardViewModel.overview = overview
+                onSuccess = { (serverOverview, page) ->
+                    this@CampusCardViewModel.serverOverview = serverOverview
+                    this@CampusCardViewModel.overview =
+                        reconcileCampusCardOverview(serverOverview, page.items)
                     bills = page.items
                     total = page.total
                     nextPage = 2
@@ -99,9 +108,15 @@ class CampusCardViewModel(
             isLoadingMore = true
             runCatching { client.fetchBills(page = nextPage, pageSize = PAGE_SIZE) }
                 .onSuccess { page ->
-                    bills = bills + page.items
+                    val merged = bills + page.items
+                    bills = merged
                     total = page.total
                     nextPage += 1
+                    // 分页补齐后按全部已加载流水重新汇总，避免跨月/翻页漏算。
+                    val base = serverOverview
+                    if (base != null) {
+                        overview = reconcileCampusCardOverview(base, merged)
+                    }
                 }
                 .onFailure { error ->
                     needsLogin = error is SessionExpiredException

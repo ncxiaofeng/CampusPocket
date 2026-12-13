@@ -232,18 +232,36 @@ object CampusEndpoints {
         helperText = "登录后只读取作业、考试和签到活动，不会代签、代交。"
     )
 
-    /** 智慧树网课：默认使用桌面端 UA，避免提示“请使用电脑端观看”。 */
+    /**
+     * 智慧树网课：登录域 passport 与 H5 学习域共用移动端 Chrome UA。
+     *
+     * 旧实现用桌面 UA 打开 `onlinestuh5`，页面会把请求在 PC 门户与
+     * `passport` 登录页之间来回重定向（并触发 `onlineh5` 降级判定），
+     * 表现为「登录成功后又回到登录页」的反复循环。统一移动端 UA 后，
+     * 登录与学习页走同一套 H5 内核与同一组 Cookie。
+     */
     const val ZHIHUISHU_ROOT_DOMAIN = "zhihuishu.com"
     const val ZHIHUISHU_HOME_URL = "https://www.zhihuishu.com/"
     const val ZHIHUISHU_STUDY_HALL_URL = "https://onlineweb.zhihuishu.com/onlinestuh5"
     const val ZHIHUISHU_PASSPORT_URL =
         "https://passport.zhihuishu.com/login?service=https%3A%2F%2Fonlineweb.zhihuishu.com%2Fonlinestuh5"
 
+    /** 判定「智慧树会话有效」的 Cookie 名（小写）。 */
+    val ZHIHUISHU_SESSION_COOKIE_NAMES = setOf("castgc", "session", "cas_logined", "zhihuishu_token")
+
+    /**
+     * 智慧树需要读写 Cookie 的全部域。
+     *
+     * 必须覆盖 passport ↔ 学习域链路：`onlineweb`（学堂）、`onlineh5`（H5 学堂）、
+     * `studyvideoh5`（H5 视频播放）、`coursehome`（课程主页）。
+     */
     val ZHIHUISHU_HOSTS = setOf(
         ZHIHUISHU_ROOT_DOMAIN,
         "www.zhihuishu.com",
         "onlineweb.zhihuishu.com",
         "onlineh5.zhihuishu.com",
+        "studyvideoh5.zhihuishu.com",
+        "coursehome.zhihuishu.com",
         "passport.zhihuishu.com",
         "studyservice.zhihuishu.com",
         "studyservice-api.zhihuishu.com",
@@ -258,22 +276,31 @@ object CampusEndpoints {
         startUrl = ZHIHUISHU_STUDY_HALL_URL,
         primaryHost = "onlineweb.zhihuishu.com",
         extraCookieUrls = listOf(
+            "https://zhihuishu.com/",
             "https://www.zhihuishu.com/",
             "https://onlineweb.zhihuishu.com/",
             "https://onlineh5.zhihuishu.com/",
+            "https://studyvideoh5.zhihuishu.com/",
+            "https://coursehome.zhihuishu.com/",
             "https://passport.zhihuishu.com/",
             "https://studyservice.zhihuishu.com/",
             "https://onlineservice-api.zhihuishu.com/",
             "https://hike.zhihuishu.com/"
         ),
-        requiredAnyCookieNames = setOf("castgc", "session", "cas_logined", "zhihuishu_token"),
+        requiredAnyCookieNames = ZHIHUISHU_SESSION_COOKIE_NAMES,
         primaryPathPrefix = null,
+        // 进入学习页时绝不清理 WebView Cookie：子域会话全部依赖这份共享 CookieStore。
         clearWebViewCookiesAfterSave = false,
-        autoCompleteHosts = setOf("www.zhihuishu.com", "onlineweb.zhihuishu.com", "onlineh5.zhihuishu.com", "hike.zhihuishu.com"),
+        autoCompleteHosts = setOf(
+            "onlineweb.zhihuishu.com",
+            "onlineh5.zhihuishu.com",
+            "studyvideoh5.zhihuishu.com",
+            "coursehome.zhihuishu.com"
+        ),
         preloadStoredCookies = true,
-        userAgent = DESKTOP_USER_AGENT,
+        userAgent = MOBILE_BROWSER_USER_AGENT,
         httpsHosts = ZHIHUISHU_HOSTS,
-        helperText = "使用桌面端内核登录智慧树，仅用于本地查看课程与辅助播放，不上传任何账号信息。"
+        helperText = "使用移动端 H5 内核登录智慧树，仅用于本地查看课程与辅助播放，不上传任何账号信息。"
     )
 
     /** 慧生活798：H5 只是说明页，登录与设备接口走 i.ilife798.com。 */

@@ -9,6 +9,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.MotionEvent
+import android.webkit.CookieManager
 import android.webkit.WebView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -56,6 +57,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -84,6 +86,7 @@ import com.ecut.campuspocket.service.ZhihuishuFloatingService
 import com.ecut.campuspocket.ui.components.AppCard
 import com.ecut.campuspocket.ui.components.BaseCourseWebScreen
 import com.ecut.campuspocket.ui.components.IconBadge
+import com.ecut.campuspocket.ui.components.ZhihuishuWebViewPolicy
 import com.ecut.campuspocket.ui.components.wrapIframeJs
 import com.ecut.campuspocket.ui.theme.CourseBlue
 import com.ecut.campuspocket.ui.theme.CourseLavender
@@ -92,9 +95,11 @@ import com.ecut.campuspocket.ui.theme.CourseTeal
 import com.ecut.campuspocket.ui.theme.ErrorRed
 import com.ecut.campuspocket.ui.theme.ActionGreen
 import com.ecut.campuspocket.ui.theme.WarningAmber
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.random.Random
 
@@ -582,7 +587,7 @@ private fun ZhihuishuLoginCard(
             }
             Spacer(Modifier.height(12.dp))
             Text(
-                "在智慧树官方桌面端页面完成登录（支持学校机构账号、手机号或微信扫码），App 只保存加密后的会话 Cookie。",
+                "在智慧树官方移动端页面完成登录（支持学校机构账号、手机号或微信扫码），App 只保存加密后的会话 Cookie。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -951,6 +956,7 @@ fun ZhihuishuWebScreen(
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
     val rateOptions = remember { ZhihuishuViewModel.SUPPORTED_RATES }
     var machine by remember { mutableStateOf(WatchMachineState()) }
+    var lastCookieSyncAt by remember { mutableLongStateOf(0L) }
     val context = LocalContext.current
     val extractScope = rememberCoroutineScope()
     var extractJob by remember { mutableStateOf<Job?>(null) }
@@ -1045,14 +1051,28 @@ fun ZhihuishuWebScreen(
         url = url.ifBlank { CampusEndpoints.ZHIHUISHU_HOME_URL },
         onBack = onBack,
         cookieHosts = CampusEndpoints.ZHIHUISHU_HOSTS.toList(),
-        userAgent = CampusEndpoints.DESKTOP_USER_AGENT,
+        // 与登录页统一使用移动端 Chrome UA：桌面 UA 会在 PC 门户与 onlinestuh5 之间
+        // 来回互跳，导致「刚登录成功又被踢回 passport」。
+        userAgent = CampusEndpoints.MOBILE_BROWSER_USER_AGENT,
         jsScriptsOnPageFinished = listOf(
-            ZhihuishuViewModel.DESKTOP_VIEWPORT_FIX_SCRIPT,
+            // 移动端 H5 页面自带正确 viewport，不再执行桌面 1280px 视口改写。
             ZhihuishuViewModel.buildPlaybackHelperScript(currentMute, currentRate)
         ),
+        // 进入学习页绝不能清 Cookie：passport 与各学习子域共用同一份会话。
+        clearCookiesOnDispose = false,
         onWebViewReady = { webViewRef.value = it },
         onPageFinishedCallback = { webView ->
             webViewRef.value = webView
+            // 学习域真正加载完成后，把 WebView 里的全量子域 Cookie 同步回加密库，
+            // 保证 passport / onlineweb / studyvideoh5 / coursehome 的会话一致。
+            val finishedUrl = webView.url.orEmpty()
+            if (ZhihuishuWebViewPolicy.isLearningLandingUrl(finishedUrl)) {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastCookieSyncAt >= COOKIE_SYNC_INTERVAL_MS) {
+                    lastCookieSyncAt = now
+                    extractScope.launch { syncZhihuishuSessionCookies() }
+                }
+            }
             // Vue SPA 异步渲染：三次只读 DOM 采集改为一个可取消的协程任务。
             // 新页面加载前先取消上一次未跑完的采集，页面退出时随 DisposableEffect 一并取消。
             extractJob?.cancel()
@@ -1344,4 +1364,38 @@ private fun formatMediaSec(sec: Int): String {
     val m = s / 60
     val r = s % 60
     return "%02d:%02d".format(m, r)
+}
+
+/** 学习页 Cookie 回写节流：频繁 SPA 路由切换时避免重复写库。 */
+private const val COOKIE_SYNC_INTERVAL_MS = 5_000L
+
+/**
+ * 把 WebView 中智慧树全部相关子域的会话 Cookie 同步回加密库。
+ *
+ * 只覆盖 [CampusEndpoints.ZHIHUISHU_HOSTS]（passport / 学堂 / H5 视频 / 课程主页……），
+ * 且仅在确实存在会话 Cookie 时写入，避免把登出后的空状态覆盖掉有效凭据。
+ */
+private suspend fun syncZhihuishuSessionCookies() {
+    val manager = CookieManager.getInstance()
+    runCatching { manager.flush() }
+    val cookieByHost = linkedMapOf<String, String>()
+    for (host in CampusEndpoints.ZHIHUISHU_HOSTS) {
+        val raw = runCatching { manager.getCookie("https://$host/") }.getOrNull()
+        if (!raw.isNullOrBlank()) cookieByHost[host] = raw
+    }
+    if (cookieByHost.isEmpty()) return
+    val names = cookieByHost.values
+        .flatMap { ZhihuishuWebViewPolicy.cookieNamesOf(it) }
+        .toSet()
+    if (names.none { it in CampusEndpoints.ZHIHUISHU_LOGIN.requiredAnyCookieNames }) return
+    withContext(Dispatchers.IO) {
+        runCatching {
+            AppContainer.authRepository.saveLoginCookies(
+                systemId = CampusEndpoints.SYSTEM_ZHIHUISHU,
+                primaryHost = CampusEndpoints.ZHIHUISHU_LOGIN.primaryHost,
+                cookieByHost = cookieByHost,
+                pathByHost = mapOf(CampusEndpoints.ZHIHUISHU_LOGIN.primaryHost to "/")
+            )
+        }
+    }
 }

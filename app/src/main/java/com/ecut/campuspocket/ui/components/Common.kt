@@ -1,14 +1,10 @@
 package com.ecut.campuspocket.ui.components
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,35 +44,36 @@ import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.SystemUpdateAlt
 import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material.icons.outlined.WaterDrop
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ecut.campuspocket.ui.liquid.LiquidGlassTier
+import com.ecut.campuspocket.ui.liquid.LiquidGlassTokens
+import com.ecut.campuspocket.ui.liquid.LocalLiquidGlassQuality
+import com.ecut.campuspocket.ui.liquid.liquidPressFeedback
 
 /**
  * 全局液态玻璃卡片：纯 Canvas 零模糊 Pass 的液态玻璃板渲染。
@@ -84,18 +81,15 @@ import androidx.compose.ui.unit.sp
  * containerColor 传入默认 surface 时使用玻璃质感；
  * 业务传了自定义色（提醒卡 / 品牌卡）时保留该色调并叠加透明度。
  *
- * 性能（120Hz 止血）：这里**刻意不再使用 `hazeEffect`**。每张卡片各挂一层真背景模糊，
- * 滚动时每个高刷帧都要重新采样整屏内容做高斯模糊，真机上直接表现为掉帧。
- * 改用纯解析的液态玻璃板（做减法后的极简光学层）：
- * - 极薄低饱和深蓝灰玻璃体 [glassBodyBrush]（深色去灰闷，更清澈通透）；
- * - 外圈仅 0.6dp、亮度很低的对角菲涅耳亮边 [glassCardRimBrush]，不再有厚重白框；
- * - 极简 [GlassOverlay]（单层顶部漫反射），卡片边缘只保留外层唯一一圈描边；
- * - 迎光边缘随天气光源与陀螺仪倾角流动的克制镜面扫光（alpha ≤ 0.22）。
- *
- * 关键（阴影透底止血）：这里**完全不再挂 `Modifier.shadow`**。
- * 半透明玻璃卡片下方的 elevation 阴影不会被卡片自身裁掉，透出来就是一块
- * 「略小于边框的错位矩形块」假影（浅色模式下尤其像脏斑），
- * 因此卡片彻底放弃投影，立体感只由玻璃体色阶与外圈菲涅耳描边表达。
+ * 材质分级（三档画质统一，v3）：
+ * - 光学参数唯一来自 [LiquidGlassTokens.resolve]`(CONTENT_CARD, quality, dark)`；
+ * - **红线**：内容卡片在任何档位下都不实时模糊、不 AGSL 折射、不挂硬件投影；
+ * - **纵向渐变透光玻璃**：浅色 `White 0.68 → 0.50` / 深色 `#1E2533 0.62 → #141923 0.48`
+ *   （REDUCED 略微加厚兜底），与底部实时模糊玻璃形成强烈虚实反差；
+ * - 唯一一圈 `1dp` 对角微光描边：左上迎光面 → 中段透明 → 右下背光面，
+ *   与 [com.ecut.campuspocket.ui.liquid.LiquidGlassSurface] 保持同一套视觉语言；
+ * - **单一 `Box` + 单次 `drawWithCache`**：不再套 Material `Card(border = ...)` +
+ *   内部 `GlassOverlay` 双层叠画，彻底消除卡片顶部外侧那条「悬空错位细白弧线」。
  *
  * 同时通过 [LocalWeatherCardRegistry] 上报自身位置（普通 `ConcurrentHashMap`，
  * 不参与组合快照），供 [WeatherForegroundOverlay] 做雨雪落点/积雪/光束等物理交互。
@@ -109,12 +103,23 @@ fun AppCard(
     content: @Composable () -> Unit
 ) {
     val shape = RoundedCornerShape(AppCardShapeRadius)
+    val quality = LocalLiquidGlassQuality.current
+    val dark = isGlassDark()
+    val spec = remember(quality, dark) {
+        LiquidGlassTokens.resolve(
+            tier = LiquidGlassTier.CONTENT_CARD,
+            quality = quality,
+            isDark = dark
+        )
+    }
     val usesDefault = containerColor == MaterialTheme.colorScheme.surface
     val tint = if (usesDefault) Color.Transparent else containerColor.copy(alpha = 0.72f)
-    val rimBrush = glassCardRimBrush()
-    val border = remember(rimBrush) { BorderStroke(CardFresnelWidth, rimBrush) }
-    val colors = CardDefaults.cardColors(containerColor = Color.Transparent)
-    val elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    // v3：纵向渐变透光玻璃的唯一真源（浅色 White 0.68 → 0.50 / 深色 #1E2533 0.62 → #141923 0.48）。
+    val fillTop = spec.fillTopColor
+    val fillBottom = spec.fillBottomColor
+    // 对角微光描边与 LiquidGlassSurface / GlassCard 同源：左上迎光面 → 中段透明 → 右下背光面。
+    val rimTop = spec.borderTopLeftColor
+    val rimBottom = spec.borderBottomRightColor
 
     // 卡片碰撞注册表：稳定整数 ID + 位置上报，滚动期间不触发任何重组。
     val registry = LocalWeatherCardRegistry.current
@@ -131,69 +136,65 @@ fun AppCard(
         modifier
     }
 
-    val inner: @Composable () -> Unit = {
-        Box(Modifier.fillMaxWidth()) {
-            // 背景层：纯解析玻璃板着色 + 立体光学层，全程无模糊 Pass。
-            Box(
-                Modifier
-                    .matchParentSize()
-                    .background(glassBodyBrush())
-                    .background(tint)
-            ) {
-                GlassOverlay(Modifier.matchParentSize())
-            }
-            // 锐利菲涅耳描边由外层 Card 的 BorderStroke 提供（在着色层之外，保持锐利）。
-            Box(Modifier.padding(contentPadding)) { content() }
-        }
-    }
-
-    // 关键（深色模式止血）：这里**绝不再使用 `Card(onClick = ...)`**。
+    // 关键（P3 止血）：**不再**套 Material `Card(border = ...)` + 内部 `GlassOverlay` 双层叠画。
+    // 旧结构里 `Card` 的 `BorderStroke` 与外层 `clip` / 内层 `background` 在圆角处不同源，
+    // 真机表现为卡片顶部外侧一条「悬空错位的细白弧线」。v3 改为：
+    // 单一 `Box` + `clip(shape)` + 单次 `drawWithCache`：背景纵向渐变 + 唯一一圈 1dp 对角描边。
+    // 同时**零 `Modifier.shadow` / 零 `hazeEffect` / 零 `blur` / 零 `RuntimeShader`**（P5 稳帧红线）。
+    //
+    // 关键（深色模式止血）：**绝不使用 `Card(onClick = ...)`**。
     // Material3 的可点击 Card 会自带 `LocalIndication`（默认是矩形 ripple），
     // 深色玻璃卡片上表现为点击/聚焦时突然冒出一块直角白块，与圆角玻璃完全割裂。
-    // 改为「不可点击 Card + 自挂 clickable(indication = null)」：
-    // - 先 clip 成同一圆角，命中区/绘制区域都与玻璃板一致，四角不再画出直角；
-    // - 关闭默认指示器，静止/聚焦/按下都不再绘制任何白色矩形或水波纹；
-    // - 仅用 0.985f 弹性微缩作为按压反馈，保持液态玻璃的轻盈感。
-    if (onClick != null) {
-        val interaction = remember { MutableInteractionSource() }
-        val pressed by interaction.collectIsPressedAsState()
-        val scale by animateFloatAsState(
-            targetValue = if (pressed) 0.985f else 1f,
-            animationSpec = spring(dampingRatio = 0.62f, stiffness = 620f),
-            label = "appCardPressScale"
+    // 改用「无 Card + 全局液态按压反馈 `liquidPressFeedback`」：
+    // - **`liquidPressFeedback` 必须挂在 `clip` 之前**：它是 1.02f 的 graphicsLayer 缩放，
+    //   挂在里面只会缩放内容、不缩放背景渐变，按下去会「内容放大、玻璃板不动」；
+    // - 1.02f 是克制的大卡缩放：大卡片放大到 1.06f 会撞到相邻卡片边缘；
+    // - **列表滚动兼容红线**：`cancelOnDrag = true` —— 纵向拖动一旦越过 touchSlop
+    //   立即取消按压且不消费事件，`LazyColumn` 的滚动绝不会被卡片按压手势阻滞。
+    val interaction = if (onClick != null) {
+        tracked.liquidPressFeedback(
+            pressedScale = 1.02f,
+            cancelOnDrag = true,
+            onClick = onClick
         )
-        Card(
-            modifier = tracked
-                .clip(shape)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }
-                .clickable(
-                    interactionSource = interaction,
-                    indication = null,
-                    role = Role.Button,
-                    onClick = onClick
-                ),
-            shape = shape,
-            colors = colors,
-            elevation = elevation,
-            border = border
-        ) {
-            inner()
-        }
     } else {
-        Card(
-            modifier = tracked,
-            shape = shape,
-            colors = colors,
-            elevation = elevation,
-            border = border
-        ) {
-            inner()
+        tracked
+    }
+
+    val decorated = interaction
+        .clip(shape)
+        .drawWithCache {
+            val fill = Brush.verticalGradient(listOf(fillTop, fillBottom))
+            val rim = Brush.linearGradient(
+                colors = listOf(rimTop, Color.Transparent, rimBottom),
+                start = Offset.Zero,
+                end = Offset(size.width, size.height)
+            )
+            val cornerPx = AppCardShapeRadius.toPx()
+            val strokeWidthPx = AppCardBorderWidth.toPx()
+            onDrawWithContent {
+                drawRect(brush = fill)
+                // 业务自定义底色（提醒卡 / 品牌卡）叠在玻璃渐变之上，保留原有色调识别。
+                if (tint != Color.Transparent) {
+                    drawRect(color = tint)
+                }
+                drawContent()
+                // 唯一一圈贴边 1dp 对角描边（在内容之后绘制，保证边缘锐利不被内容压住）。
+                drawRoundRect(
+                    brush = rim,
+                    cornerRadius = CornerRadius(cornerPx, cornerPx),
+                    style = Stroke(width = strokeWidthPx)
+                )
+            }
         }
+
+    Box(modifier = decorated) {
+        Box(Modifier.fillMaxWidth().padding(contentPadding)) { content() }
     }
 }
+
+/** 内容卡片唯一一圈贴边对角描边宽度（v3 固定 1dp）。 */
+private val AppCardBorderWidth = 1.dp
 
 @Composable
 fun SectionHeader(

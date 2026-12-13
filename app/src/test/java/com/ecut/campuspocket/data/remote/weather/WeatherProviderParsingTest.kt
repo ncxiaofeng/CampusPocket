@@ -172,6 +172,81 @@ class WeatherProviderParsingTest {
     }
 
     @Test
+    fun `nmc evening sentinel day high never collapses today into the night low`() {
+        // 真机 bug 复现：傍晚 17:20 后 nmc 的 day.weather.temperature 变成 "9999"，
+        // 夜间 5°，而实况是 9°；旧实现把 5° 同时当成最高/最低温 → 展示 `9° 小雨 5°~5°`。
+        val body = """
+            {
+              "real": {
+                "publish_time": "2026-12-13 17:20",
+                "weather": {"temperature": 9.0, "img": "7", "info": "小雨"}
+              },
+              "predict": {
+                "detail": [
+                  {
+                    "date": "2026-12-13",
+                    "day": {"weather": {"info": "小雨", "img": "7", "temperature": "9999"}},
+                    "night": {"weather": {"info": "小雨", "img": "7", "temperature": "5"}}
+                  }
+                ]
+              },
+              "passedchart": [
+                {"time": "2026-12-13 10:00", "temperature": 10.0},
+                {"time": "2026-12-13 12:00", "temperature": 9.0},
+                {"time": "2026-12-13 15:00", "temperature": 8.0}
+              ]
+            }
+        """.trimIndent()
+        val data = com.google.gson.JsonParser.parseString(body).asJsonObject
+        val provider = nmcProvider()
+
+        // 实况温度仍是 9°，不受官方逐日哨兵影响。
+        val observation = requireNotNull(provider.toObservation(data))
+        assertEquals(9.0, observation.temperature, 0.0001)
+
+        val daily = provider.parseOfficialDaily(data)
+        assertEquals(1, daily.size)
+        val today = daily.single()
+        // 夜间 5° 保留为最低温，最高温由逐小时 10° 收敛，而不是退回 5°。
+        assertEquals(5.0, today.minTemperature, 0.0001)
+        assertEquals(10.0, today.maxTemperature, 0.0001)
+        assertTrue("min 必须 <= current", today.minTemperature <= 9.0)
+        assertTrue("current 必须 <= max", 9.0 <= today.maxTemperature)
+        assertTrue("不得再出现 5°~5°", today.maxTemperature > today.minTemperature)
+        // 弹窗/列表两条读取路径必须一致（officialDaily 已归一化）。
+        val official = observation.officialDaily.single()
+        assertEquals(today.minTemperature, official.minTemperature, 0.0001)
+        assertEquals(today.maxTemperature, official.maxTemperature, 0.0001)
+    }
+
+    @Test
+    fun `nmc numeric 9999 day high with string night low is normalized too`() {
+        // 数字哨兵 + 字符串温度混合的真实形状；没有 passedchart 时用实况 9° 收敛。
+        val body = """
+            {
+              "real": {
+                "publish_time": "2026-12-13 18:05",
+                "weather": {"temperature": "9", "img": "7", "info": "小雨"}
+              },
+              "predict": {
+                "detail": [
+                  {
+                    "date": "2026-12-13",
+                    "day": {"weather": {"info": "小雨", "img": "7", "temperature": 9999.0}},
+                    "night": {"weather": {"info": "小雨", "img": "7", "temperature": "5"}}
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val data = com.google.gson.JsonParser.parseString(body).asJsonObject
+        val today = nmcProvider().parseOfficialDaily(data).single()
+        assertEquals(5.0, today.minTemperature, 0.0001)
+        assertEquals(9.0, today.maxTemperature, 0.0001)
+        assertTrue(today.minTemperature <= 9.0 && 9.0 <= today.maxTemperature)
+    }
+
+    @Test
     fun `nmc parses province stations and ip position`() {
         val provinceBody = """
             [

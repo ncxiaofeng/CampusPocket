@@ -144,3 +144,110 @@ internal fun windTextFor(direction: Double?, speed: Double?): String {
         .orEmpty()
     return listOf(dir, speedText).filter { it.isNotBlank() }.joinToString(" ")
 }
+
+// =====================================================================
+// 日高低温防御性归一化（v4 天气修复）
+// =====================================================================
+
+/** 温度的物理合理下限；小于等于该值一律视为缺测 / 哨兵。 */
+private const val MIN_PLAUSIBLE_TEMPERATURE = -90.0
+
+/** 温度的物理合理上限；大于等于该值一律视为缺测 / 哨兵（含 nmc 的 9999）。 */
+private const val MAX_PLAUSIBLE_TEMPERATURE = 90.0
+
+/**
+ * 单日高低温的归一化结果（恒满足 `minTemperature <= maxTemperature`）。
+ */
+internal data class DailyTempRange(
+    val minTemperature: Double,
+    val maxTemperature: Double
+)
+
+/**
+ * 过滤温度哨兵值：`NaN` / `±Infinity` / `<= -90.0` / `>= 90.0` 一律视为缺测。
+ *
+ * nmc.cn 在傍晚会把白天最高温写成 `"9999"` / `9999.0`（字符串或数字两种形态），
+ * 旧解析把它清洗成 `null` 后又用夜间低温同时充当最高/最低温，于是出现
+ * `9° 小雨 5°~5°`（且最高温低于实时温度）这种自相矛盾的展示。
+ */
+internal fun sanitizeTemperature(value: Double?): Double? {
+    val raw = value ?: return null
+    if (!raw.isFinite()) return null
+    if (raw <= MIN_PLAUSIBLE_TEMPERATURE || raw >= MAX_PLAUSIBLE_TEMPERATURE) return null
+    return raw
+}
+
+/**
+ * 把任意来源的「今日高低温」收敛成一个物理自洽的区间。
+ *
+ * ## 规则（按优先级）
+ *
+ * 1. `rawMinTemp` / `rawMaxTemp` 都有效：以官方区间为准（若倒挂则交换，绝不翻转）；
+ * 2. 只有一侧有效：**保留该有效边界**，用 `currentTemp` 与 [todayHourlyTemps] 的
+ *    另一侧极值补出缺失边界（单侧有效时也不得把区间收成 `min == max == 夜间低温`）；
+ * 3. 两侧都缺测：用 `currentTemp` 与今日逐小时温度收敛；全部缺失返回 `null`，
+ *    由调用方决定兜底展示，绝不编造 `0°`。
+ * 4. 最后强制 `currentTemp` 落在区间内，并保证 `minTemp <= maxTemp`。
+ *
+ * @param currentTemp 当前实况温度（可为 null）
+ * @param rawMinTemp 上游给出的最低温（可为哨兵 / null）
+ * @param rawMaxTemp 上游给出的最高温（可为哨兵 / null）
+ * @param todayHourlyTemps 今日逐小时预报温度（作为兜底，可为空）
+ * @return 归一化后的区间；没有任何可用温度时返回 `null`
+ */
+internal fun normalizeDailyTempRange(
+    currentTemp: Double?,
+    rawMinTemp: Double?,
+    rawMaxTemp: Double?,
+    todayHourlyTemps: List<Double> = emptyList()
+): DailyTempRange? {
+    val current = sanitizeTemperature(currentTemp)
+    val rawMin = sanitizeTemperature(rawMinTemp)
+    val rawMax = sanitizeTemperature(rawMaxTemp)
+    val hourly = todayHourlyTemps.mapNotNull(::sanitizeTemperature)
+    // 兜底候选：实况温度 + 今日逐小时（顺序不影响 min/max 计算）。
+    val fallback = buildList {
+        if (current != null) add(current)
+        addAll(hourly)
+    }
+    if (rawMin == null && rawMax == null && fallback.isEmpty()) return null
+
+    var resolvedMin: Double
+    var resolvedMax: Double
+    when {
+        rawMin != null && rawMax != null -> {
+            resolvedMin = rawMin
+            resolvedMax = rawMax
+        }
+        rawMin != null -> {
+            // 最高温缺测（nmc 傍晚 9999）：用实况 / 逐小时里的最高值补，且不低于最低温。
+            resolvedMin = rawMin
+            resolvedMax = (fallback.maxOrNull() ?: rawMin).coerceAtLeast(rawMin)
+        }
+        rawMax != null -> {
+            // 最低温缺测：用实况 / 逐小时里的最低值补，且不高于最高温。
+            resolvedMin = (fallback.minOrNull() ?: rawMax).coerceAtMost(rawMax)
+            resolvedMax = rawMax
+        }
+        else -> {
+            resolvedMin = fallback.min()
+            resolvedMax = fallback.max()
+        }
+    }
+
+    // 实况温度必须落在区间内：既能修「最高温低于实时温度」，也能修凌晨最低温偏高。
+    if (current != null) {
+        resolvedMin = minOf(resolvedMin, current)
+        resolvedMax = maxOf(resolvedMax, current)
+    }
+    // 双保险：任何输入组合（含官方上下限倒挂）都不得翻转。
+    if (resolvedMin > resolvedMax) {
+        val swap = resolvedMin
+        resolvedMin = resolvedMax
+        resolvedMax = swap
+    }
+    return DailyTempRange(
+        minTemperature = resolvedMin,
+        maxTemperature = resolvedMax
+    )
+}

@@ -34,8 +34,12 @@ class WeatherClientTest {
         assertEquals(LocalTime.of(8, 0), snapshot.hourly[0].time.toLocalTime())
 
         assertEquals(2, snapshot.daily.size)
-        assertEquals(24.0, snapshot.daily[0].maxTemperature, 0.001)
+        // v4：实况 24.1° 必须落在今日区间内，因此最高温由官方 24.0° 收敛到 24.1°，
+        // 不允许出现「实时 24.1° 却显示 18°~24°」这种自相矛盾的展示。
+        assertEquals(24.1, snapshot.daily[0].maxTemperature, 0.001)
         assertEquals(18.0, snapshot.daily[0].minTemperature, 0.001)
+        assertTrue(snapshot.daily[0].minTemperature <= 24.1)
+        assertTrue(24.1 <= snapshot.daily[0].maxTemperature)
         assertEquals(6, snapshot.daily[0].precipitationProbabilityMax)
     }
 

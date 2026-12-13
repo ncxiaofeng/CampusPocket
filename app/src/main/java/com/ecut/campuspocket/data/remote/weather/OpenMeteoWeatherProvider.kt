@@ -169,6 +169,12 @@ internal class OpenMeteoWeatherProvider(
             }
         }
 
+        // v4：今日高低温的归一化输入。`timezone=auto` 下 hourly 的时间就是本地时间，
+        // 首条的小时日期即「今天」，与 daily[0] 对齐；用 current 实况约束区间。
+        val currentTemperature = root.objOrNull("current")
+            ?.doubleOrNull("temperature_2m")
+        val today = hourly.firstOrNull()?.time?.toLocalDate()
+
         val dailyRoot = root.objOrNull("daily")
         val dailyTimes = dailyRoot?.arrOrNull("time")
         val dailyCodes = dailyRoot?.arrOrNull("weather_code")
@@ -181,14 +187,25 @@ internal class OpenMeteoWeatherProvider(
             for (index in 0 until dailyTimes.size()) {
                 val date = dailyTimes.stringAt(index)
                     ?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: continue
-                val maxTemperature = dailyMax?.doubleAt(index) ?: continue
-                val minTemperature = dailyMin?.doubleAt(index) ?: continue
+                val isToday = date == today
+                // 单侧缺测也允许归一化（另一侧 + current / 逐小时兜底），
+                // 不再因为 max 或 min 缺失就整条丢弃、逼 UI 回退到别的日期。
+                val range = normalizeDailyTempRange(
+                    currentTemp = currentTemperature.takeIf { isToday },
+                    rawMinTemp = dailyMin?.doubleAt(index),
+                    rawMaxTemp = dailyMax?.doubleAt(index),
+                    todayHourlyTemps = if (isToday) {
+                        hourly.filter { it.time.toLocalDate() == date }.map { it.temperature }
+                    } else {
+                        emptyList()
+                    }
+                ) ?: continue
                 add(
                     WeatherDaily(
                         date = date,
                         weatherCode = WeatherCodeMapper.normalizeWmo(dailyCodes?.intAt(index)),
-                        maxTemperature = maxTemperature,
-                        minTemperature = minTemperature,
+                        maxTemperature = range.maxTemperature,
+                        minTemperature = range.minTemperature,
                         precipitationProbabilityMax = dailyProb?.intAt(index) ?: 0
                     )
                 )

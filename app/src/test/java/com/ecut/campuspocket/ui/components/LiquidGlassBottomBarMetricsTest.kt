@@ -1,8 +1,11 @@
 package com.ecut.campuspocket.ui.components
 
+import androidx.compose.ui.unit.dp
+import com.ecut.campuspocket.ui.liquid.LiquidLensSpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -87,7 +90,9 @@ class LiquidGlassBottomBarMetricsTest {
             tabCount = 4,
             horizontalPadding = pad
         )!!
-        val pillWidth = (metrics.tabWidth - 8f).coerceAtLeast(52f)
+        // v4：透镜胶囊 = Tab 槽位 - 左右各 3dp 内缩，且不得超出槽位。
+        val pillWidth = LiquidLensSpec.widthFor(metrics.tabWidth.dp).value
+        assertEquals(metrics.tabWidth - 6f, pillWidth, 0.01f)
         assertEquals(4, metrics.tabCount)
         // 滑块宽度不得超过单 Tab 槽位，避免相邻 Tab 高亮时视觉重叠。
         assertEquals(true, pillWidth <= metrics.tabWidth)
@@ -97,10 +102,34 @@ class LiquidGlassBottomBarMetricsTest {
     }
 
     @Test
+    fun `lens capsule keeps four dp vertical and three dp horizontal inset`() {
+        // 60dp 底栏 → 52dp 胶囊；Tab 槽位 240px → 234px 胶囊。
+        assertEquals(52f, LiquidLensSpec.heightFor(60.dp).value, 0.01f)
+        assertEquals(234f, LiquidLensSpec.widthFor(240.dp).value, 0.01f)
+        assertEquals(3f, LiquidLensSpec.HorizontalInset.value, 0.01f)
+        assertEquals(4f, LiquidLensSpec.VerticalInset.value, 0.01f)
+    }
+
+    @Test
     fun `returns null when the pill has no usable width`() {
         assertNull(computeTabMetrics(totalWidth = 0f, tabCount = 4, horizontalPadding = 6f))
         assertNull(computeTabMetrics(totalWidth = 100f, tabCount = 0, horizontalPadding = 6f))
         // 内边距吃掉全部宽度时不能返回负的 Tab 宽度。
         assertNull(computeTabMetrics(totalWidth = 10f, tabCount = 4, horizontalPadding = 6f))
+    }
+
+    @Test
+    fun `bottom content inset always reserves room for the floating bar`() {
+        // v2 兜底：即使没有系统导航栏，也必须留出至少 112dp，最后一张卡片才能完整露出。
+        assertEquals(112.dp, resolveBottomBarContentInset(navigationBarPadding = 0.dp))
+        assertEquals(112.dp, resolveBottomBarContentInset(navigationBarPadding = 10.dp))
+        // 三键导航 / 高手势条时按实际高度扩展，而不是被 112dp 截断。
+        assertTrue(
+            resolveBottomBarContentInset(navigationBarPadding = 48.dp) > 112.dp
+        )
+        assertEquals(
+            LiquidGlassBottomBarHeight + 48.dp + 16.dp,
+            resolveBottomBarContentInset(navigationBarPadding = 48.dp)
+        )
     }
 }
