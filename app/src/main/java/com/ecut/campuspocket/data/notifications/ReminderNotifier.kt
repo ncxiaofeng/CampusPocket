@@ -29,6 +29,7 @@ object ReminderNotifier {
     const val CHANNEL_DEVICE_IDLE = "campus_device_idle"
     const val CHANNEL_ELECTRICITY_LOW = "campus_electricity_low"
     const val CHANNEL_GRADE = "campus_grade_new"
+    const val CHANNEL_PARCEL = "campus_parcel_pending"
 
     private const val COLOR_TEAL = 0xFF0F766E.toInt()
     private const val COLOR_BLUE = 0xFF2563EB.toInt()
@@ -93,6 +94,16 @@ object ReminderNotifier {
             ).apply {
                 description = "宿舍电费余额低于设定阈值时提醒及时充值"
                 enableVibration(true)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_PARCEL,
+                "快递待取提醒",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "驿站有待取包裹时展示独立实况通知，点击直达双平台身份码"
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
         )

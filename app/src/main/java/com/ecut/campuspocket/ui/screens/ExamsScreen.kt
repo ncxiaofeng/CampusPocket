@@ -1,5 +1,6 @@
 package com.ecut.campuspocket.ui.screens
 
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -46,6 +47,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.ecut.campuspocket.AppContainer
+import com.ecut.campuspocket.data.SemesterConfig
 import com.ecut.campuspocket.data.local.ExamEntity
 import com.ecut.campuspocket.data.ocr.OfflineOcrRecognizer
 import com.ecut.campuspocket.data.schedule.ParsedItemKind
@@ -56,12 +59,15 @@ import com.ecut.campuspocket.ui.components.IconBadge
 import com.ecut.campuspocket.ui.components.IcsExportDialog
 import com.ecut.campuspocket.ui.components.SectionHeader
 import com.ecut.campuspocket.ui.components.SmartImportReviewDialog
+import com.ecut.campuspocket.ui.components.SmartImportReviewPayload
 import com.ecut.campuspocket.ui.components.ThinDivider
 import com.ecut.campuspocket.ui.components.readCourseLeadMinutes
 import com.ecut.campuspocket.ui.theme.CourseRose
 import com.ecut.campuspocket.ui.theme.ErrorRed
 import com.ecut.campuspocket.ui.theme.TealPrimary
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
@@ -71,6 +77,8 @@ import java.util.Locale
 fun ExamsScreen(
     onBack: () -> Unit,
     onOpenLogin: () -> Unit,
+    /** 打开「AI 设置」页，用于未配置 Key 时的引导条。 */
+    onOpenAiSettings: () -> Unit = {},
     viewModel: ExamsViewModel = viewModel(factory = ExamsViewModel.Factory)
 ) {
     val context = LocalContext.current
@@ -81,6 +89,7 @@ fun ExamsScreen(
     val scheduleCourses by viewModel.courses.collectAsStateWithLifecycle()
     val scheduleAdjustments by viewModel.adjustments.collectAsStateWithLifecycle()
     val today = remember { LocalDate.now() }
+    val currentWeek = remember(today) { SemesterConfig.weekFor(today) }
     val todayIso = remember(today) { today.toString() }
     val upcoming = remember(exams, todayIso) {
         exams.filter { it.examDate.isBlank() || it.examDate >= todayIso }
@@ -92,7 +101,7 @@ fun ExamsScreen(
     var showAddMenu by remember { mutableStateOf(false) }
     var showAddExamDialog by remember { mutableStateOf(false) }
     var editingExam by remember { mutableStateOf<ExamEntity?>(null) }
-    var reviewPayload by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var reviewPayload by remember { mutableStateOf<SmartImportReviewPayload?>(null) }
     var ocrLoading by remember { mutableStateOf(false) }
     var showIcsExportDialog by remember { mutableStateOf(false) }
 
@@ -102,13 +111,82 @@ fun ExamsScreen(
         viewModel.syncLiveUpdate(context)
     }
 
-    val pickImageLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+    fun submitClipboardText(clipText: String) {
+        if (!AppContainer.aiConfigStore.isReady) {
+            reviewPayload = SmartImportReviewPayload(
+                sourceLabel = "剪贴板消息",
+                rawText = clipText
+            )
+            return
+        }
         ocrLoading = true
-        viewModel.showNotice("正在本地离线识别截图文字…")
+        viewModel.showNotice("正在用 AI 增强识别剪贴板内容…")
+        val startDate = SemesterConfig.startDate.toString()
         scope.launch {
+            val result = AppContainer.aiScheduleParserClient.parseText(
+                rawText = clipText,
+                currentSemesterStartDate = startDate,
+                currentWeek = currentWeek
+            )
+            ocrLoading = false
+            viewModel.clearMessage()
+            val drafts = result.getOrNull()
+            if (!drafts.isNullOrEmpty()) {
+                reviewPayload = SmartImportReviewPayload(
+                    sourceLabel = "考试 · AI 增强识别",
+                    rawText = clipText,
+                    drafts = drafts,
+                    aiAssisted = true
+                )
+            } else {
+                reviewPayload = SmartImportReviewPayload(
+                    sourceLabel = "剪贴板消息（本地解析）",
+                    rawText = clipText,
+                    aiHint = "AI 识别未成功，已自动回退本地离线解析" +
+                        "（${(result.exceptionOrNull()?.message ?: "未知原因").take(80)}）"
+                )
+            }
+        }
+    }
+
+    fun submitScreenshotUri(uri: Uri) {
+        val aiReady = AppContainer.aiConfigStore.isReady
+        ocrLoading = true
+        viewModel.showNotice(if (aiReady) "正在用 AI 识别考试截图…" else "正在本地离线识别截图文字…")
+        val startDate = SemesterConfig.startDate.toString()
+        scope.launch {
+            var aiFailed = false
+            if (aiReady) {
+                val bytes = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    }.getOrNull()
+                }
+                if (bytes != null && bytes.isNotEmpty()) {
+                    val result = AppContainer.aiScheduleParserClient.parseImage(
+                        jpegBytes = bytes,
+                        hintText = "这是一张考试安排截图，请优先识别为考试",
+                        currentSemesterStartDate = startDate,
+                        currentWeek = currentWeek
+                    )
+                    val drafts = result.getOrNull()
+                    if (!drafts.isNullOrEmpty()) {
+                        ocrLoading = false
+                        viewModel.clearMessage()
+                        reviewPayload = SmartImportReviewPayload(
+                            sourceLabel = "考试截图 · AI 增强识别",
+                            rawText = "",
+                            drafts = drafts,
+                            aiAssisted = true
+                        )
+                        return@launch
+                    }
+                    aiFailed = true
+                } else {
+                    aiFailed = true
+                }
+            }
+            // AI 未配置 / 读取失败 / 返回异常：一律回退原有离线 OCR + 本地规则。
             OfflineOcrRecognizer.recognizeFromUri(context, uri).fold(
                 onSuccess = { text ->
                     ocrLoading = false
@@ -116,7 +194,11 @@ fun ExamsScreen(
                     if (text.isBlank()) {
                         viewModel.showNotice("未从截图中识别到文字，请换一张清晰截图或改用剪贴板导入")
                     } else {
-                        reviewPayload = "截图离线识别" to text
+                        reviewPayload = SmartImportReviewPayload(
+                            sourceLabel = if (aiFailed) "考试截图离线识别（AI 未成功，已回退）" else "考试截图离线识别",
+                            rawText = text,
+                            aiHint = if (aiFailed) "AI 识别未成功，已自动回退本地离线 OCR" else null
+                        )
                     }
                 },
                 onFailure = { err ->
@@ -125,6 +207,12 @@ fun ExamsScreen(
                 }
             )
         }
+    }
+
+    val pickImageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) submitScreenshotUri(uri)
     }
 
     Column(
@@ -261,7 +349,7 @@ fun ExamsScreen(
                 if (clipText.isBlank()) {
                     viewModel.showNotice("剪贴板为空，请先复制考试或加课通知消息")
                 } else {
-                    reviewPayload = "剪贴板消息" to clipText
+                    submitClipboardText(clipText)
                 }
             },
             onImportScreenshot = {
@@ -273,7 +361,9 @@ fun ExamsScreen(
                 viewModel.showNotice("可在「课表」页右上角 + 添加自定义课程，或直接粘贴文本智能识别")
             },
             onAddExam = { showAddExamDialog = true },
-            onExportCalendar = { showIcsExportDialog = true }
+            onExportCalendar = { showIcsExportDialog = true },
+            aiReady = AppContainer.aiConfigStore.isReady,
+            onOpenAiSettings = onOpenAiSettings
         )
     }
 
@@ -312,11 +402,19 @@ fun ExamsScreen(
         )
     }
 
-    reviewPayload?.let { (sourceLabel, rawText) ->
+    reviewPayload?.let { payload ->
         SmartImportReviewDialog(
-            sourceLabel = sourceLabel,
-            initialRawText = rawText,
+            sourceLabel = payload.sourceLabel,
+            initialRawText = payload.rawText,
             defaultKindHint = ParsedItemKind.EXAM,
+            initialDrafts = payload.drafts,
+            aiAssisted = payload.aiAssisted,
+            aiHint = payload.aiHint,
+            aiReady = AppContainer.aiConfigStore.isReady,
+            onOpenAiSettings = {
+                reviewPayload = null
+                onOpenAiSettings()
+            },
             onDismiss = { reviewPayload = null },
             onConfirm = { approved -> viewModel.saveReviewedDrafts(approved) }
         )

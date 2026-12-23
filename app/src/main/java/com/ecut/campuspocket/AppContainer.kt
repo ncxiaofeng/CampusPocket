@@ -1,6 +1,8 @@
 package com.ecut.campuspocket
 
 import android.content.Context
+import com.ecut.campuspocket.data.ai.AiConfigStore
+import com.ecut.campuspocket.data.ai.AiScheduleParserClient
 import com.ecut.campuspocket.data.AppPreferences
 import com.ecut.campuspocket.data.CredentialVault
 import com.ecut.campuspocket.data.RuntimeConfigStore
@@ -10,6 +12,12 @@ import com.ecut.campuspocket.data.claim.CpClaimV2Client
 import com.ecut.campuspocket.data.claim.DEFAULT_CLAIM_BASE_URL
 import com.ecut.campuspocket.data.claim.OkHttpClaimTransport
 import com.ecut.campuspocket.data.local.CampusDatabase
+import com.ecut.campuspocket.data.parcel.ParcelApiConfigStore
+import com.ecut.campuspocket.data.parcel.ParcelPreferences
+import com.ecut.campuspocket.data.parcel.ParcelRepository
+import com.ecut.campuspocket.data.parcel.ParcelRules
+import com.ecut.campuspocket.data.parcel.ParcelRulesConfig
+import com.ecut.campuspocket.data.parcel.ParcelTrackingClient
 import com.ecut.campuspocket.data.location.DeviceLocationProvider
 import com.ecut.campuspocket.data.remote.ElectricitySource
 import com.ecut.campuspocket.data.remote.chaoxing.ChaoxingClient
@@ -79,6 +87,33 @@ object AppContainer {
 
     val credentialVault: CredentialVault by lazy {
         CredentialVault(requireContext())
+    }
+
+    /**
+     * 可选 AI（BYOK）配置：Base URL / 模型名 / 开关存 SharedPreferences，
+     * API Key 用 Android Keystore AES-GCM 加密存储；绝不内置公共 Key。
+     */
+    val aiConfigStore: AiConfigStore by lazy {
+        AiConfigStore(requireContext())
+    }
+
+    /**
+     * 可选 AI 识别客户端：复用不带学校 Cookie 的连接池，短超时 25 秒，
+     * 未配置 Key 或请求失败时由界面自动回退本地规则 / 离线 OCR。
+     */
+    val aiScheduleParserClient: AiScheduleParserClient by lazy {
+        AiScheduleParserClient(
+            client = baseHttpClient.newBuilder()
+                .cookieJar(okhttp3.CookieJar.NO_COOKIES)
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(25, TimeUnit.SECONDS)
+                .writeTimeout(25, TimeUnit.SECONDS)
+                .callTimeout(25, TimeUnit.SECONDS)
+                .build(),
+            configSource = {
+                runCatching { aiConfigStore.callConfig() }.getOrNull()
+            }
+        )
     }
 
     /** 电费 operatorPwd / U净 HMAC / 慧生活设备盐，运行期配置并加密保存。 */
@@ -258,6 +293,20 @@ object AppContainer {
                 val res = sessionRecoveryManager.recoverJwDirectSession()
                 res is com.ecut.campuspocket.network.SessionRecoveryResult.AlreadyValid ||
                     res is com.ecut.campuspocket.network.SessionRecoveryResult.AutoLoggedIn
+            },
+            proxySessionRecovery = {
+                // 仅在「校外 + 已开启自动登录」时后台恢复零信任门户与教务代理，
+                // 成功后 JwAdapter 会重试当前请求一次；失败按既有冷却回退手动引导。
+                val state = CampusNetworkStatus.state.value
+                if (state !is CampusNetworkState.OnCampus &&
+                    sessionRecoveryManager.isAutoLoginReady()
+                ) {
+                    val res = sessionRecoveryManager.recoverJwProxySession()
+                    res is com.ecut.campuspocket.network.SessionRecoveryResult.AlreadyValid ||
+                        res is com.ecut.campuspocket.network.SessionRecoveryResult.AutoLoggedIn
+                } else {
+                    false
+                }
             }
         ) {
             val state = CampusNetworkStatus.state.value
@@ -353,5 +402,57 @@ object AppContainer {
 
     val jwSyncManager: JwSyncManager by lazy {
         JwSyncManager(jwAdapter, scheduleRepository, gradeRepository, examRepository)
+    }
+
+    // ------------------------------------------------------------------
+    // 快递取件聚合引擎（v6）
+    // ------------------------------------------------------------------
+
+    /**
+     * 快递模块独立偏好：常用手机后 4 位 / 自定义驿站别名 / 拼多多打开模式 / 规则覆盖文本。
+     * 存放在独立 SharedPreferences 文件，**不随教务退出登录清理**（AuthRepository 不感知它）。
+     */
+    val parcelPreferences: ParcelPreferences by lazy {
+        ParcelPreferences(requireContext())
+    }
+
+    /** assets 内置规则 + 用户覆盖文本（覆盖损坏自动回退 assets 原件）。 */
+    val parcelRules: ParcelRules by lazy {
+        ParcelRulesConfig.load(requireContext(), parcelPreferences.rulesOverrideJson)
+    }
+
+    /**
+     * 可选 BYOK 快递查单 API 配置（Keystore AES-GCM 加密保存 AppKey / AppCode）。
+     * 默认 NONE；不配置时完全不影响百度快递 / 快递 100 网页查单。
+     */
+    val parcelApiConfigStore: ParcelApiConfigStore by lazy {
+        ParcelApiConfigStore(requireContext())
+    }
+
+    /** 纯本地多源查单客户端：配置了 BYOK 时优先走用户自己的快递鸟 / 阿里云接口。 */
+    val parcelTrackingClient: ParcelTrackingClient by lazy {
+        ParcelTrackingClient(
+            client = baseHttpClient,
+            rules = parcelRules,
+            apiConfigProvider = { parcelApiConfigStore.loadConfig() }
+        )
+    }
+
+    /**
+     * 快递取件聚合仓库（懒加载）。
+     *
+     * - 数据落 Room `parcels` 表（v6 显式迁移，不动课表 / 登录态 / 电费数据）；
+     * - 规则 provider 每次读取当前覆盖文本，仓库内按覆盖文本缓存并在变化时热重建解析器 / 查单客户端；
+     * - 本工作包不注册 NotificationListenerService / 不写 UI，后续工作包直接复用本仓库。
+     */
+    val parcelRepository: ParcelRepository by lazy {
+        ParcelRepository(
+            dao = database.parcelDao(),
+            rulesProvider = {
+                ParcelRulesConfig.load(requireContext(), parcelPreferences.rulesOverrideJson)
+            },
+            trackingClient = parcelTrackingClient,
+            preferences = parcelPreferences
+        )
     }
 }

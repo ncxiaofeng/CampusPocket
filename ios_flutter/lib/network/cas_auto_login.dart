@@ -195,13 +195,218 @@ class CasAutoLogin {
         loginUrl:
             CasSsoManager.buildServiceLoginUrl(CampusEndpoints.ehallCardServiceUrl),
         casHost: CampusEndpoints.casHost,
+        portalHost: null,
       );
+
+  /// 零信任门户自动登录（aTrust CAS → aTrust 门户）。
+  Future<void> loginPortal(String username, String password) => _loginTarget(
+        username: username,
+        password: password,
+        loginUrl: CampusEndpoints.atrustLoginUrl,
+        casHost: CampusEndpoints.atrustCasHost,
+        portalHost: CampusEndpoints.atrustPortalHost,
+      );
+
+  /// 在已持有零信任门户会话的前提下，静默换取校外教务代理会话。
+  ///
+  /// 请求代理域 SSO 入口并跟随重定向，校验最终落到
+  /// `172-20-130-13.atrust.ecut.edu.cn` 且不是登录页，随后把代理域 Cookie 落库。
+  Future<void> primeJwProxySession() async {
+    final casRows =
+        await _authRepository.loadCookiesForHost(CampusEndpoints.atrustCasHost);
+    final portalRows =
+        await _authRepository.loadCookiesForHost(CampusEndpoints.atrustPortalHost);
+    final casRaw = casRows
+        .where(
+          (r) =>
+              r.domain.toLowerCase() ==
+              CampusEndpoints.atrustCasHost.toLowerCase(),
+        )
+        .map((r) => '${r.name}=${r.value}')
+        .join('; ');
+    final portalRaw = portalRows
+        .where(
+          (r) =>
+              r.domain.toLowerCase() ==
+              CampusEndpoints.atrustPortalHost.toLowerCase(),
+        )
+        .map((r) => '${r.name}=${r.value}')
+        .join('; ');
+    if (portalRaw.isEmpty && !CasSsoManager.hasCasTicket(casRaw)) {
+      throw StateError('尚未完成零信任门户认证，请先在门户里登录一次');
+    }
+
+    var target = CampusEndpoints.jwProxySsoUrl;
+    String lastHost = '未知地址';
+    for (var attempt = 0; attempt < 3; attempt++) {
+      final page = await _httpClient.get(
+        target,
+        headers: const {
+          'User-Agent': CampusEndpoints.desktopUserAgent,
+          'Accept':
+              'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        },
+        followRedirects: true,
+        useCookies: true,
+      );
+      final finalUrl = page.finalUri;
+      lastHost = finalUrl.host;
+      if (_isJwProxySessionReady(page)) {
+        await _saveJwProxySession();
+        return;
+      }
+      // 停在门户 CAS 登录页说明门户会话已失效：绝不拿登录页 Cookie 冒充代理会话。
+      if (finalUrl.host.toLowerCase() ==
+              CampusEndpoints.atrustCasHost.toLowerCase() ||
+          finalUrl.path.toLowerCase().contains('/authserver/')) {
+        throw StateError(
+          loginErrorMessage(page.body) ?? '零信任门户会话已失效，请重新认证门户',
+        );
+      }
+      final redirect = extractClientRedirect(finalUrl, page.body);
+      if (redirect != null) {
+        target = redirect;
+        continue;
+      }
+      // 门户刚写入 Cookie 时页面可能仍停在门户首页，带 Cookie 再请求一次代理 SSO。
+      if (finalUrl.host.toLowerCase() ==
+          CampusEndpoints.atrustPortalHost.toLowerCase()) {
+        target = CampusEndpoints.jwProxySsoUrl;
+        continue;
+      }
+      throw StateError(
+        '教务代理未建立：最终停留在 ${finalUrl.host}${finalUrl.path}',
+      );
+    }
+    throw StateError('教务代理未建立：尝试 3 次后仍停留在 $lastHost');
+  }
+
+  /// 现有零信任门户会话是否仍有效（不提交密码）。
+  Future<bool> checkPortalSessionValid() async {
+    try {
+      final page = await _httpClient.get(
+        CampusEndpoints.atrustLoginUrl,
+        headers: const {
+          'User-Agent': CampusEndpoints.desktopUserAgent,
+          'Accept':
+              'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        },
+        followRedirects: true,
+        useCookies: true,
+      );
+      final finalHost = page.finalUri.host.toLowerCase();
+      final leftCas = finalHost != CampusEndpoints.atrustCasHost.toLowerCase() &&
+          !page.finalUri.path.toLowerCase().contains('/authserver/');
+      if (!leftCas) return false;
+      final portalRows = await _authRepository
+          .loadCookiesForHost(CampusEndpoints.atrustPortalHost);
+      final casRows =
+          await _authRepository.loadCookiesForHost(CampusEndpoints.atrustCasHost);
+      final portalRaw = portalRows
+          .where(
+            (r) =>
+                r.domain.toLowerCase() ==
+                CampusEndpoints.atrustPortalHost.toLowerCase(),
+          )
+          .map((r) => '${r.name}=${r.value}')
+          .join('; ');
+      final casRaw = casRows
+          .where(
+            (r) =>
+                r.domain.toLowerCase() ==
+                CampusEndpoints.atrustCasHost.toLowerCase(),
+          )
+          .map((r) => '${r.name}=${r.value}')
+          .join('; ');
+      if (portalRaw.isEmpty && !CasSsoManager.hasCasTicket(casRaw)) {
+        return false;
+      }
+      await _savePortalCookies(
+        CampusEndpoints.atrustCasHost,
+        CampusEndpoints.atrustPortalHost,
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  bool _isJwProxySessionReady(CampusHttpResponse page) {
+    final finalUrl = page.finalUri;
+    if (finalUrl.host.toLowerCase() !=
+        CampusEndpoints.jwProxyHost.toLowerCase()) {
+      return false;
+    }
+    if (finalUrl.path.toLowerCase().contains('/authserver/')) return false;
+    if (!page.isSuccessful) return false;
+    final path = finalUrl.path.toLowerCase();
+    if (path.contains('login_slogin') || path.contains('login_sso')) {
+      return false;
+    }
+    final body = page.body;
+    if (body.contains('authserver/login') ||
+        body.contains('login_slogin') ||
+        body.contains('统一身份认证') ||
+        _passwordInputRegex.hasMatch(body)) {
+      return false;
+    }
+    return true;
+  }
+
+  Future<void> _saveJwProxySession() async {
+    final rows =
+        await _authRepository.loadCookiesForHost(CampusEndpoints.jwProxyHost);
+    final header = rows
+        .where(
+          (r) =>
+              r.domain.toLowerCase() ==
+              CampusEndpoints.jwProxyHost.toLowerCase(),
+        )
+        .map((r) => '${r.name}=${r.value}')
+        .join('; ');
+    if (header.isEmpty) {
+      throw StateError('教务代理未返回有效 Cookie，请稍后重试');
+    }
+    await _authRepository.saveLoginCookies(
+      systemId: CampusEndpoints.systemJwProxy,
+      primaryHost: CampusEndpoints.jwProxyHost,
+      cookieByHost: {CampusEndpoints.jwProxyHost: header},
+    );
+  }
+
+  /// 跟随门户跳转页里的 meta refresh / JS location（仅允许校内零信任域）。
+  String? extractClientRedirect(Uri base, String body) {
+    final metaTag = _metaRefreshTagRegex.firstMatch(body)?.group(0);
+    final fromMeta = metaTag == null
+        ? null
+        : _metaUrlRegex.firstMatch(metaTag)?.group(1);
+    final js = _jsRedirectRegex.firstMatch(body);
+    final fromJs = (js?.group(1) ?? '').isEmpty ? js?.group(2) : js?.group(1);
+    final raw = (fromMeta ?? fromJs)
+        ?.replaceAll('&amp;', '&')
+        .trim()
+        .replaceAll(RegExp(r'''^['"]+|['"]+$'''), '');
+    if (raw == null || raw.isEmpty) return null;
+    final Uri resolved;
+    try {
+      resolved = base.resolve(raw);
+    } catch (_) {
+      return null;
+    }
+    final host = resolved.host.toLowerCase();
+    final allowed = host == CampusEndpoints.jwProxyHost.toLowerCase() ||
+        host == CampusEndpoints.atrustPortalHost.toLowerCase() ||
+        host == CampusEndpoints.atrustCasHost.toLowerCase() ||
+        host.endsWith('.atrust.ecut.edu.cn');
+    return allowed ? resolved.toString() : null;
+  }
 
   Future<void> _loginTarget({
     required String username,
     required String password,
     required String loginUrl,
     required String casHost,
+    required String? portalHost,
   }) async {
     await _authRepository.clearCookiesForHost(casHost);
     final page = await _httpClient.get(
@@ -214,7 +419,11 @@ class CasAutoLogin {
       useCookies: true,
     );
     if (_isAwayFromCas(page.finalUri, casHost)) {
-      await _saveMasterCookies(casHost);
+      if (portalHost != null) {
+        await _savePortalCookies(casHost, portalHost);
+      } else {
+        await _saveMasterCookies(casHost);
+      }
       return;
     }
 
@@ -253,7 +462,11 @@ class CasAutoLogin {
         loginErrorMessage(resp.body) ?? '自动登录未完成，可能需要验证码或二次验证',
       );
     }
-    await _saveMasterCookies(casHost);
+    if (portalHost != null) {
+      await _savePortalCookies(casHost, portalHost);
+    } else {
+      await _saveMasterCookies(casHost);
+    }
   }
 
   bool _isAwayFromCas(Uri uri, String casHost) =>
@@ -270,6 +483,31 @@ class CasAutoLogin {
       throw StateError('登录成功但未拿到 CASTGC，请手动登录一次');
     }
     await _authRepository.saveCasMasterCookies(raw, fromCasHost: true);
+  }
+
+  /// 保存零信任门户会话：aTrust CAS Cookie + 门户域 Cookie。
+  Future<void> _savePortalCookies(String casHost, String portalHost) async {
+    final casRows = await _authRepository.loadCookiesForHost(casHost);
+    final casRaw = casRows
+        .where((r) => r.domain.toLowerCase() == casHost.toLowerCase())
+        .map((r) => '${r.name}=${r.value}')
+        .join('; ');
+    final portalRows = await _authRepository.loadCookiesForHost(portalHost);
+    final portalRaw = portalRows
+        .where((r) => r.domain.toLowerCase() == portalHost.toLowerCase())
+        .map((r) => '${r.name}=${r.value}')
+        .join('; ');
+    if (portalRaw.isEmpty && !CasSsoManager.hasCasTicket(casRaw)) {
+      throw StateError('门户登录成功但未拿到有效会话，请手动登录一次');
+    }
+    await _authRepository.saveLoginCookies(
+      systemId: CampusEndpoints.systemCas,
+      primaryHost: casHost,
+      cookieByHost: {
+        casHost: casRaw,
+        if (portalRaw.isNotEmpty) portalHost: portalRaw,
+      },
+    );
   }
 
   static CasLoginForm parseLoginForm(String html) {
@@ -402,4 +640,21 @@ class CasAutoLogin {
         len,
         (_) => _randomChars[_random.nextInt(_randomChars.length)],
       ).join();
+
+  static final RegExp _passwordInputRegex = RegExp(
+    r'''<input\b[^>]*type\s*=\s*["']?password["']?''',
+    caseSensitive: false,
+  );
+  static final RegExp _metaRefreshTagRegex = RegExp(
+    r'''<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>''',
+    caseSensitive: false,
+  );
+  static final RegExp _metaUrlRegex = RegExp(
+    r'''url\s*=\s*["']?([^"'>\s]+)''',
+    caseSensitive: false,
+  );
+  static final RegExp _jsRedirectRegex = RegExp(
+    r'''(?:location\.href|window\.location|location\.replace)\s*=\s*["']([^"']+)["']|(?:location\.href|window\.location)\s*\(\s*["']([^"']+)["']''',
+    caseSensitive: false,
+  );
 }

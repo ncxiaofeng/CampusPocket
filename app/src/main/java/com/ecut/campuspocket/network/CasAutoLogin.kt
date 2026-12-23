@@ -28,10 +28,10 @@ class CasAutoLogin(
     private val client: OkHttpClient,
     private val authRepository: AuthRepository,
     private val serviceUrl: String = CampusEndpoints.EHALL_CARD_SERVICE_URL
-) {
+) : PortalAutoLogin {
 
     /** 直连统一身份认证自动登录（authserver.ecut.edu.cn）。 */
-    suspend fun login(username: String, password: String): Result<Unit> =
+    override suspend fun login(username: String, password: String): Result<Unit> =
         loginTarget(
             username = username,
             password = password,
@@ -41,7 +41,7 @@ class CasAutoLogin(
         )
 
     /** 零信任门户自动登录（authserver-ecut-edu-cn-s.atrust.ecut.edu.cn -> atrust1.ecut.edu.cn）。 */
-    suspend fun loginPortal(username: String, password: String): Result<Unit> =
+    override suspend fun loginPortal(username: String, password: String): Result<Unit> =
         loginTarget(
             username = username,
             password = password,
@@ -51,7 +51,7 @@ class CasAutoLogin(
         )
 
     /** 仅检查零信任门户现有会话是否依然有效，不提交密码。 */
-    suspend fun checkPortalSessionValid(): Boolean = withContext(Dispatchers.IO) {
+    override suspend fun checkPortalSessionValid(): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val first = get(CampusEndpoints.ATRUST_LOGIN_URL)
             val leftCas = first.finalUrl.host != ATRUST_CAS_HOST &&
@@ -70,6 +70,103 @@ class CasAutoLogin(
             )
             true
         }.getOrDefault(false)
+    }
+
+    /**
+     * 在已持有零信任门户会话的前提下，后台静默把教务代理会话（`SYSTEM_JW_PROXY`）换出来。
+     *
+     * 用同一个带 [CampusCookieJar] 的 OkHttpClient 请求代理域 SSO 入口：
+     * 跟随重定向并校验最终主机必须是 `172-20-130-13.atrust.ecut.edu.cn`，
+     * 且离开 `/authserver/` 与登录页；拿到代理域完整 Cookie 后持久化。
+     *
+     * 门户 Cookie 失效、验证码或二次验证时返回可读失败原因，由界面回退手动引导。
+     */
+    override suspend fun primeJwProxySession(): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val portalRaw = loadCookieHeader(ATRUST_PORTAL_HOST)
+            val casRaw = loadCookieHeader(ATRUST_CAS_HOST)
+            if (portalRaw.isBlank() && !CasSsoManager.hasCasTicket(casRaw)) {
+                error("尚未完成零信任门户认证，请先在门户里登录一次")
+            }
+
+            var target = CampusEndpoints.JW_PROXY_SSO_URL
+            var last: LoginPageResponse? = null
+            var attempts = 0
+            while (attempts < JW_PROXY_MAX_ATTEMPTS) {
+                val page = get(target)
+                last = page
+                if (isJwProxySessionReady(page)) {
+                    saveJwProxySession()
+                    return@runCatching
+                }
+                val finalUrl = page.finalUrl
+                // 停在门户 CAS 登录页说明门户会话已失效：不要拿登录页 Cookie 冒充教务代理会话。
+                if (finalUrl.host.equals(ATRUST_CAS_HOST, ignoreCase = true) ||
+                    finalUrl.encodedPath.contains("/authserver/", ignoreCase = true)
+                ) {
+                    error(loginErrorMessage(page.body) ?: "零信任门户会话已失效，请重新认证门户")
+                }
+                attempts++
+                // 1) 门户跳转页里的 meta refresh / JS location：跟随它。
+                val redirect = extractClientRedirect(finalUrl, page.body)
+                if (redirect != null) {
+                    target = redirect
+                    continue
+                }
+                // 2) 仍停在门户首页（通常是门户刚写入 Cookie）：带上 Cookie 再请求一次代理 SSO 入口。
+                if (finalUrl.host.equals(ATRUST_PORTAL_HOST, ignoreCase = true)) {
+                    target = CampusEndpoints.JW_PROXY_SSO_URL
+                    continue
+                }
+                error("教务代理未建立：最终停留在 ${finalUrl.host}${finalUrl.encodedPath}")
+            }
+            error("教务代理未建立：尝试 $JW_PROXY_MAX_ATTEMPTS 次后仍停留在 ${last?.finalUrl ?: "未知地址"}")
+        }
+    }
+
+    private fun isJwProxySessionReady(page: LoginPageResponse): Boolean {
+        val finalUrl = page.finalUrl
+        if (!finalUrl.host.equals(CampusEndpoints.JW_PROXY_HOST, ignoreCase = true)) return false
+        if (finalUrl.encodedPath.contains("/authserver/", ignoreCase = true)) return false
+        if (!page.isSuccessful) return false
+        val body = page.body
+        val path = finalUrl.encodedPath.lowercase()
+        if (path.contains("login_slogin") || path.contains("login_sso")) return false
+        return !(body.contains("authserver/login") ||
+            body.contains("login_slogin") ||
+            body.contains("统一身份认证") ||
+            PASSWORD_INPUT_REGEX.containsMatchIn(body))
+    }
+
+    private fun extractClientRedirect(base: HttpUrl, body: String): String? {
+        val metaTag = META_REFRESH_TAG_REGEX.find(body)?.value
+        val fromMeta = metaTag?.let { META_URL_REGEX.find(it)?.groupValues?.getOrNull(1) }
+        val js = JS_REDIRECT_REGEX.find(body)
+        val fromJs = js?.groupValues?.getOrNull(1)?.ifBlank { js.groupValues.getOrNull(2) }
+        val raw = (fromMeta ?: fromJs)
+            ?.replace("&amp;", "&")
+            ?.trim()
+            ?.trim('\'', '"')
+        if (raw.isNullOrBlank()) return null
+        val resolved = base.resolve(raw) ?: return null
+        // 只跟随校内零信任域，避免被页面里的任意链接带离。
+        val host = resolved.host.lowercase()
+        val allowed = host == CampusEndpoints.JW_PROXY_HOST ||
+            host == ATRUST_PORTAL_HOST ||
+            host == ATRUST_CAS_HOST ||
+            host.endsWith(".atrust.ecut.edu.cn")
+        return resolved.toString().takeIf { allowed }
+    }
+
+    private suspend fun saveJwProxySession() {
+        val cookieHeader = loadCookieHeader(CampusEndpoints.JW_PROXY_HOST)
+        if (cookieHeader.isBlank()) {
+            error("教务代理未返回有效 Cookie，请稍后重试")
+        }
+        authRepository.saveProxySession(
+            host = CampusEndpoints.JW_PROXY_HOST,
+            cookieHeader = cookieHeader
+        )
     }
 
     private suspend fun loginTarget(
@@ -250,6 +347,27 @@ class CasAutoLogin(
 
         private const val RANDOM_CHARS =
             "ABCDEFGHJKMNPQRSTWXYZabcdefhijkmnprstwxyz2345678"
+
+        /** 代理换票最多尝试次数：页面停在门户跳转页时最多再跟随 2 次。 */
+        private const val JW_PROXY_MAX_ATTEMPTS = 3
+
+        private val PASSWORD_INPUT_REGEX = Regex(
+            """<input\b[^>]*type\s*=\s*["']?password["']?""",
+            RegexOption.IGNORE_CASE
+        )
+        private val META_REFRESH_TAG_REGEX = Regex(
+            """<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>""",
+            RegexOption.IGNORE_CASE
+        )
+        private val META_URL_REGEX = Regex(
+            """url\s*=\s*([^"'>\s;]+)""",
+            RegexOption.IGNORE_CASE
+        )
+        private val JS_REDIRECT_REGEX = Regex(
+            """(?:window\.)?location(?:\.href)?\s*=\s*["']([^"']+)["']|""" +
+                """location\.replace\(\s*["']([^"']+)["']\s*\)""",
+            RegexOption.IGNORE_CASE
+        )
 
         private val random = SecureRandom()
 

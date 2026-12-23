@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import com.ecut.campuspocket.network.SessionRecoveryCredentials
 import org.json.JSONObject
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -23,13 +24,15 @@ data class SavedLoginCredentials(
  * AES-GCM 密钥加密，密钥不可导出，明文只在本机内存中短暂存在。
  * 关闭自动登录时会立即删除密文和 Keystore 密钥。
  */
-class CredentialVault(context: Context) {
+class CredentialVault(context: Context) : SessionRecoveryCredentials {
 
     private val prefs = context.applicationContext
         .getSharedPreferences("campus_pocket_vault", Context.MODE_PRIVATE)
 
-    val hasCredentials: Boolean
+    override val hasCredentials: Boolean
         get() = !prefs.getString(KEY_PAYLOAD, null).isNullOrBlank()
+
+    override suspend fun loadCredentials(): SavedLoginCredentials? = load()
 
     fun save(credentials: SavedLoginCredentials) {
         val plain = JSONObject()

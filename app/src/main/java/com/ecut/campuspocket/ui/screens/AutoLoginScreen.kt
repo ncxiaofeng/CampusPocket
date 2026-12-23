@@ -236,6 +236,7 @@ fun AutoLoginScreen(
                         Text(
                             "统一认证或零信任门户会话失效时，App 会用这里的账号密码在后台完成官方认证，" +
                                 "自动覆盖课表、成绩、电费、校园卡及零信任门户/办事大厅无感进入。" +
+                                "校外时还会自动静默保活零信任门户与教务代理会话，直接点课表/成绩/考试就能用。" +
                                 "密码不会上传，也不会写入日志；关闭开关会立即删除密文和密钥。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant

@@ -92,6 +92,15 @@ object CampusEndpoints {
             "?url=kbcx%2fxskbcx_cxXskbcxIndex.html%3fgnmkdm%3dN253508%26layout%3ddefault"
 
     /**
+     * 零信任 WebVPN 代理下的教务 SSO 入口。
+     * 与校内直连 [JW_SSO_URL] 同路径，只是主机映射为 `172-20-130-13.atrust.ecut.edu.cn`。
+     * 已持有门户会话时后台 GET 该地址即可静默拿到代理域教务 Cookie。
+     */
+    const val JW_PROXY_SSO_URL =
+        JW_PROXY_BASE_URL + "/sso/jziotlogin" +
+            "?url=kbcx%2fxskbcx_cxXskbcxIndex.html%3fgnmkdm%3dN253508%26layout%3ddefault"
+
+    /**
      * 空闲教室查询页（正方 cdjy 模块）。
      * 该模块各校功能号不同，先按 N2155 打开；若提示无权限，再尝试 N2151。
      * 走 /sso/jziotlogin 入口：本地 JSESSIONID 失效但 CASTGC 仍有效时可自动换票，

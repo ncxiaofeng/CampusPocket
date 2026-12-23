@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -12,6 +13,7 @@ import androidx.core.app.NotificationManagerCompat
 import com.ecut.campuspocket.AppContainer
 import com.ecut.campuspocket.MainActivity
 import com.ecut.campuspocket.R
+import com.ecut.campuspocket.data.parcel.ParcelRecord
 import com.ecut.campuspocket.data.remote.ujing.UjingOrder
 import com.ecut.campuspocket.navigation.Routes
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,6 +56,17 @@ object LiveUpdateManager {
      * 2. 用户可能在洗衣服的同时正在上课，两条胶囊必须能共存互不覆盖。
      */
     const val GROUP_LAUNDRY_LIVE = "campus_laundry"
+
+    /**
+     * 快递待取实况通知分组。
+     *
+     * 与课程 / 考试 / 洗衣实况位**完全独立**：独立通知 ID + 独立分组，更新或取消快递胶囊
+     * 绝不会覆盖正在上课 / 考试的学业实况位。
+     */
+    const val GROUP_PARCEL_LIVE = "campus_parcel"
+
+    /** 快递待取实况通知的固定 ID（与所有课程 `live_course|...` 哈希 ID 错开）。 */
+    const val PARCEL_LIVE_NOTIFICATION_ID = 20261224
 
     /**
      * 洗衣实况常规进度刷新闹钟的固定 `PendingIntent` requestCode。
@@ -185,6 +198,9 @@ object LiveUpdateManager {
 
     private val _laundryLiveActive = MutableStateFlow(false)
     val laundryLiveActive: StateFlow<Boolean> = _laundryLiveActive.asStateFlow()
+
+    private val _parcelLiveActive = MutableStateFlow(false)
+    val parcelLiveActive: StateFlow<Boolean> = _parcelLiveActive.asStateFlow()
 
     enum class CoursePhase {
         UPCOMING,
@@ -1660,6 +1676,99 @@ object LiveUpdateManager {
         )
     }
 
+    // -----------------------------------------------------------------------------------------
+    // 快递待取实况通知（独立 ID / 独立分组，不占用学业实况位）
+    // -----------------------------------------------------------------------------------------
+
+    /**
+     * 快递待取胶囊文案：`待取 N 件 · 驿站 取件码`。
+     *
+     * - 无待取包裹返回 null（调用方应撤下通知）；
+     * - 展示最近到达的那一条的驿站与取件码，缺失时兜底「驿站」「取件码待补」；
+     * - 纯函数，便于 JVM 单测直接断言。
+     */
+    fun composeParcelLiveText(pending: List<ParcelRecord>): String? {
+        if (pending.isEmpty()) return null
+        val first = pending.sortedWith(
+            compareByDescending<ParcelRecord> { it.arrivedAt ?: 0L }
+                .thenByDescending { it.updatedAt }
+        ).first()
+        val station = first.stationName?.trim().orEmpty().ifEmpty { "驿站" }
+        val code = first.pickupCode?.trim().orEmpty().ifEmpty { "取件码待补" }
+        return "待取 ${pending.size} 件 · $station $code"
+    }
+
+    /**
+     * 同步快递待取实况通知：
+     * - `pending` 为空 → 自动取消（全部核销归零后不会残留僵尸胶囊）；
+     * - 有待取包裹 → 使用独立通知 ID 推送，点击深链直达亮码页；
+     * - 未授予通知权限时安全降级为不推送。
+     */
+    fun syncParcelPending(context: Context, pending: List<ParcelRecord>): Boolean {
+        if (pending.isEmpty()) {
+            cancelParcelPending(context)
+            return false
+        }
+        if (!ReminderNotifier.canPostNotifications(context)) {
+            _parcelLiveActive.value = false
+            return false
+        }
+        val text = composeParcelLiveText(pending) ?: return false
+        ReminderNotifier.ensureChannels(context)
+
+        val intent = Intent(context, MainActivity::class.java).apply {
+            // 双保险：既走既有的一次性路由 Extra，也带 campuspocket://parcel/codes 深链。
+            data = Uri.parse("campuspocket://parcel/codes")
+            putExtra(MainActivity.EXTRA_OPEN_ROUTE, Routes.PARCEL_CODES)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            PARCEL_LIVE_NOTIFICATION_ID,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val builder = NotificationCompat.Builder(context, ReminderNotifier.CHANNEL_PARCEL)
+            .setSmallIcon(R.drawable.ic_launcher_frozen_monochrome)
+            .setContentTitle("快递待取 · ${pending.size} 件")
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setColor(COLOR_TEAL)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setGroup(GROUP_PARCEL_LIVE)
+            // 独立实况位：ongoing 且只响一次，状态变化时静默覆盖
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(pendingIntent)
+            .setRequestPromotedOngoing(true)
+
+        var posted = false
+        runCatching {
+            NotificationManagerCompat.from(context)
+                .notify(PARCEL_LIVE_NOTIFICATION_ID, builder.build())
+            posted = true
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to post parcel pending notification", err)
+        }
+        _parcelLiveActive.value = posted
+        return posted
+    }
+
+    /** 撤下快递待取实况通知（不影响课程 / 考试 / 洗衣实况位）。 */
+    fun cancelParcelPending(context: Context) {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(PARCEL_LIVE_NOTIFICATION_ID)
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to cancel parcel pending notification", err)
+        }
+        _parcelLiveActive.value = false
+    }
+
     internal fun shouldThrottle(
         notificationId: Int,
         nowMillis: Long,
@@ -1683,6 +1792,7 @@ object LiveUpdateManager {
         lastLaundryRequest = null
         _liveNotificationActive.value = false
         _laundryLiveActive.value = false
+        _parcelLiveActive.value = false
     }
 
     /** 清理某笔订单的进度地板（订单结束时调用，避免下一笔复用同一 orderId 时起点错乱）。 */

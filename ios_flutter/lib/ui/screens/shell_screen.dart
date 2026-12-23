@@ -9,6 +9,7 @@ import '../theme/glass_theme.dart';
 import '../widgets/markdown_content.dart';
 import '../widgets/zhihuishu_floating_overlay.dart';
 import 'about_screen.dart';
+import 'ai_settings_screen.dart';
 import 'auto_login_screen.dart';
 import 'campus_card_screen.dart';
 import 'campus_web_page_screen.dart';
@@ -22,6 +23,7 @@ import 'library_screen.dart';
 import 'login_webview_screen.dart';
 import 'more_screen.dart';
 import 'notices_screen.dart';
+import 'parcel_screen.dart';
 import 'runtime_config_screen.dart';
 import 'schedule_screen.dart';
 import 'today_screen.dart';
@@ -106,6 +108,10 @@ class _ShellScreenState extends State<ShellScreen> with WidgetsBindingObserver {
     );
     if (ok == true && mounted) {
       await widget.appState.refreshSessionFlags();
+      if (target.systemId == CampusEndpoints.systemCas) {
+        // 零信任门户登录完成后立即预热校外教务代理会话。
+        await widget.appState.primeJwProxyIfPossible();
+      }
       if (target.systemId == CampusEndpoints.systemCasMaster ||
           target.systemId == CampusEndpoints.systemJw) {
         _syncJw();
@@ -215,6 +221,12 @@ class _ShellScreenState extends State<ShellScreen> with WidgetsBindingObserver {
             Icons.school_outlined,
             const Color(0xFF0D9488),
             () => _push(ZhihuishuScreen(appState: widget.appState)),
+          ),
+          (
+            '快递取件',
+            Icons.local_shipping_rounded,
+            const Color(0xFF10B981),
+            () => _push(ParcelScreen(appState: widget.appState)),
           ),
           (
             '空闲教室',
@@ -341,6 +353,10 @@ class _ShellScreenState extends State<ShellScreen> with WidgetsBindingObserver {
             onOpenZhihuishu: () =>
                 _push(ZhihuishuScreen(appState: widget.appState)),
             onSync: _syncJw,
+            onOpenParcel: () =>
+                _push(ParcelScreen(appState: widget.appState)),
+            onOpenAiSettings: () =>
+                _push(AiSettingsScreen(appState: widget.appState)),
           ),
           ScheduleScreen(appState: widget.appState, onSync: _syncJw),
           CampusCardScreen(
@@ -379,6 +395,11 @@ class _ShellScreenState extends State<ShellScreen> with WidgetsBindingObserver {
                 _push(RuntimeConfigScreen(appState: widget.appState)),
             onOpenAbout: () => _push(AboutScreen(appState: widget.appState)),
             onSync: _syncJw,
+            onOpenParcel: () =>
+                _push(ParcelScreen(appState: widget.appState)),
+            onOpenAiSettings: () =>
+                _push(AiSettingsScreen(appState: widget.appState)),
+            onOpenCampusCard: () => setState(() => _tabIndex = 2),
           ),
         ];
 

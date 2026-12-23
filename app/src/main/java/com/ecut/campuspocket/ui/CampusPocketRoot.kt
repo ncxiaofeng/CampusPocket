@@ -51,6 +51,7 @@ import androidx.compose.material.icons.outlined.DateRange
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LocalLaundryService
 import androidx.compose.material.icons.outlined.LocalLibrary
+import androidx.compose.material.icons.outlined.LocalShipping
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.PrivacyTip
@@ -128,6 +129,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.ecut.campuspocket.AppContainer
 import com.ecut.campuspocket.BuildConfig
+import com.ecut.campuspocket.data.notifications.LiveUpdateManager
 import com.ecut.campuspocket.data.remote.update.AppUpdateInfo
 import com.ecut.campuspocket.data.remote.update.UpdateChecker
 import com.ecut.campuspocket.navigation.Routes
@@ -140,6 +142,8 @@ import com.ecut.campuspocket.network.CampusNetworkStatus
 import com.ecut.campuspocket.network.CasAutoLogin
 import com.ecut.campuspocket.network.SessionRecoveryResult
 import com.ecut.campuspocket.ui.screens.AboutScreen
+import com.ecut.campuspocket.ui.screens.AiSettingsScreen
+import com.ecut.campuspocket.ui.screens.ApiSettingsSection
 import com.ecut.campuspocket.ui.screens.AutoLoginScreen
 import com.ecut.campuspocket.ui.screens.CampusCardScreen
 import com.ecut.campuspocket.ui.screens.CampusRunScreen
@@ -156,6 +160,8 @@ import com.ecut.campuspocket.ui.screens.LoginWebViewScreen
 import com.ecut.campuspocket.ui.screens.MoreScreen
 import com.ecut.campuspocket.ui.screens.MissingConfigScreen
 import com.ecut.campuspocket.ui.screens.NoticesScreen
+import com.ecut.campuspocket.ui.screens.ParcelIdentityCodeScreen
+import com.ecut.campuspocket.ui.screens.ParcelScreen
 import com.ecut.campuspocket.ui.screens.PlaceholderScreen
 import com.ecut.campuspocket.ui.screens.RuntimeConfigScreen
 import com.ecut.campuspocket.ui.screens.ScheduleScreen
@@ -169,7 +175,29 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+/**
+ * 零信任教务代理后台预热的轻节流：
+ * 冷启动与「检测到校外」两个入口可能同时触发，串行执行且 60 秒内只跑一次，
+ * 避免重复并发网络请求与验证码风控。
+ */
+private object JwProxyWarmupThrottle {
+    private const val INTERVAL_MS = 60_000L
+    private val mutex = Mutex()
+    private var lastAttemptAt = 0L
+
+    suspend fun run(block: suspend () -> Unit) {
+        mutex.withLock {
+            val now = System.currentTimeMillis()
+            if (now - lastAttemptAt < INTERVAL_MS) return
+            lastAttemptAt = now
+            block()
+        }
+    }
+}
 
 private data class TabItem(
     val route: String,
@@ -323,13 +351,29 @@ fun CampusPocketRoot(
         result.getOrNull()?.let { autoUpdateInfo = it }
     }
 
-    // 开启了「自动登录」时，启动后静默检查/恢复一次统一认证会话。
+    // 开启了「自动登录」时，启动后静默检查/恢复一次统一认证会话，并预热校外教务代理会话。
     LaunchedEffect(Unit) {
         if (AppContainer.preferences.autoLoginEnabled &&
             AppContainer.credentialVault.hasCredentials
         ) {
             withContext(Dispatchers.IO) {
                 runCatching { AppContainer.sessionRecoveryManager.recoverCasSession() }
+                JwProxyWarmupThrottle.run {
+                    runCatching { AppContainer.sessionRecoveryManager.recoverJwProxySession() }
+                }
+            }
+        }
+    }
+
+    // 检测到校外时再静默预热一次零信任教务代理会话（与冷启动入口共用节流，不会并发重复）。
+    LaunchedEffect(networkState) {
+        if (networkState is CampusNetworkState.OffCampus &&
+            AppContainer.sessionRecoveryManager.isAutoLoginReady()
+        ) {
+            withContext(Dispatchers.IO) {
+                JwProxyWarmupThrottle.run {
+                    runCatching { AppContainer.sessionRecoveryManager.recoverJwProxySession() }
+                }
             }
         }
     }
@@ -366,6 +410,16 @@ fun CampusPocketRoot(
                 Routes.ADVANCED_CONFIG + "?claimCode=" + Uri.encode(claimCode)
             }
             navController.navigate(route) { launchSingleTop = true }
+        }
+    }
+
+    // 快递待取实况通知联动：待取列表变化时实时同步独立通知（归零自动取消）。
+    // 通知监听服务在后台也会调用 ParcelLiveSync，这里保证前台操作（核销 / 删除 / 扫码）立即生效。
+    LaunchedEffect(Unit) {
+        AppContainer.parcelRepository.observePendingPickup().collect { pending ->
+            withContext(Dispatchers.IO) {
+                LiveUpdateManager.syncParcelPending(AppContainer.applicationContext, pending)
+            }
         }
     }
 
@@ -630,6 +684,13 @@ fun CampusPocketRoot(
                         // 顶部通栏横幅已下沉到 TodayHeader 的玻璃胶囊：
                         // 已认证 + 代理就绪时首页不再有绿条，网络入口只剩这里的轻量玻璃菜单。
                         onOpenVpnPortal = { navController.navigate(Routes.VPN_PORTAL) },
+                        onOpenParcelHome = { navController.navigate(Routes.PARCEL_HOME) },
+                        onOpenParcelCodes = { provider ->
+                            navController.navigate(
+                                Routes.PARCEL_CODES +
+                                    if (provider.isNullOrBlank()) "" else "?focus=$provider"
+                            )
+                        },
                         vpnAuthenticated = vpnCredential != null
                     )
                 }
@@ -647,7 +708,10 @@ fun CampusPocketRoot(
                 }
             }
             composable(Routes.SCHEDULE) {
-                ScheduleScreen(onOpenLogin = { navController.navigate(Routes.LOGIN) })
+                ScheduleScreen(
+                    onOpenLogin = { navController.navigate(Routes.LOGIN) },
+                    onOpenAiSettings = { navController.navigate(Routes.AI_SETTINGS) }
+                )
             }
             composable(Routes.MORE) {
                 MoreScreen(
@@ -777,7 +841,8 @@ fun CampusPocketRoot(
             composable(Routes.EXAMS) {
                 ExamsScreen(
                     onBack = { navController.popBackStack() },
-                    onOpenLogin = { navController.navigate(Routes.LOGIN) }
+                    onOpenLogin = { navController.navigate(Routes.LOGIN) },
+                    onOpenAiSettings = { navController.navigate(Routes.AI_SETTINGS) }
                 )
             }
             composable(Routes.CLASSROOMS) {
@@ -935,6 +1000,29 @@ fun CampusPocketRoot(
             composable(Routes.RUN) {
                 CampusRunScreen(onBack = { navController.popBackStack() })
             }
+            composable(Routes.PARCEL_HOME) {
+                ParcelScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenCodes = { provider ->
+                        navController.navigate(
+                            Routes.PARCEL_CODES +
+                                if (provider.isNullOrBlank()) "" else "?focus=$provider"
+                        )
+                    },
+                    onOpenApiSettings = {
+                        navController.navigate(Routes.AI_SETTINGS + "?section=parcel")
+                    }
+                )
+            }
+            composable(
+                route = Routes.PARCEL_CODES + "?focus={focus}",
+                arguments = listOf(navArgument("focus") { defaultValue = "" })
+            ) { entry ->
+                ParcelIdentityCodeScreen(
+                    focusProvider = entry.arguments?.getString("focus").orEmpty(),
+                    onBack = { navController.popBackStack() }
+                )
+            }
             composable(Routes.PRIVACY) {
                 PlaceholderScreen(
                     title = "隐私说明",
@@ -961,6 +1049,20 @@ fun CampusPocketRoot(
             }
             composable(Routes.AUTO_LOGIN) {
                 AutoLoginScreen(onBack = { navController.popBackStack() })
+            }
+            composable(
+                route = Routes.AI_SETTINGS + "?section={section}",
+                arguments = listOf(navArgument("section") { defaultValue = "" })
+            ) { entry ->
+                val section = entry.arguments?.getString("section").orEmpty()
+                AiSettingsScreen(
+                    onBack = { navController.popBackStack() },
+                    initialSection = if (section == "parcel") {
+                        ApiSettingsSection.PARCEL_API
+                    } else {
+                        ApiSettingsSection.AI
+                    }
+                )
             }
             composable(Routes.CHAOXING) {
                 ChaoxingScreen(
@@ -1202,6 +1304,7 @@ private fun QuickActionsSheet(
         QuickActionItem("学习通", Routes.CHAOXING, Icons.Outlined.Assignment, Color(0xFF4A7BD0)),
         QuickActionItem("智慧树", Routes.ZHIHUISHU, Icons.Outlined.PlayCircle, Color(0xFF0EA5E9)),
         QuickActionItem("图书馆", Routes.LIBRARY, Icons.Outlined.LocalLibrary, Color(0xFF7C5CC4)),
+        QuickActionItem("快递取件", Routes.PARCEL_HOME, Icons.Outlined.LocalShipping, Color(0xFF0EA5E9)),
         QuickActionItem(
             "U净洗衣",
             Routes.LAUNDRY,

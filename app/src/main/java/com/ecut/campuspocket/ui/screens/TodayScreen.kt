@@ -87,7 +87,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ecut.campuspocket.AppContainer
 import com.ecut.campuspocket.BuildConfig
 import com.ecut.campuspocket.data.ClassTimes
+import com.ecut.campuspocket.data.calendar.FestivalInsightEngine
+import com.ecut.campuspocket.data.calendar.WeatherAdviceEngine
 import com.ecut.campuspocket.data.local.CourseEntity
+import com.ecut.campuspocket.data.parcel.ParcelRecord
 import com.ecut.campuspocket.data.notifications.LiveUpdateManager
 import com.ecut.campuspocket.data.notifications.ReminderNotifier
 import com.ecut.campuspocket.ui.components.LiveUpdateStatusPill
@@ -113,12 +116,14 @@ import com.ecut.campuspocket.network.CampusNetworkState
 import com.ecut.campuspocket.network.CampusNetworkStatus
 import com.ecut.campuspocket.ui.LocalTopBannerHeight
 import com.ecut.campuspocket.ui.components.AppCard
+import com.ecut.campuspocket.ui.components.CalendarInsightDialog
 import com.ecut.campuspocket.ui.components.IconBadge
 import com.ecut.campuspocket.ui.components.MiniBarChart
 import com.ecut.campuspocket.ui.components.liquidGlassBottomBarContentInset
 import com.ecut.campuspocket.ui.components.SectionHeader
 import com.ecut.campuspocket.ui.components.StatusDot
 import com.ecut.campuspocket.ui.components.ThinDivider
+import com.ecut.campuspocket.ui.components.TodayCalendarGreetingCard
 import com.ecut.campuspocket.ui.components.WeatherAtmosphereState
 import com.ecut.campuspocket.ui.components.glassBodyBrush
 import com.ecut.campuspocket.ui.components.glassBorderBrush
@@ -275,6 +280,8 @@ fun TodayScreen(
     onOpenUjing: () -> Unit = {},
     onOpenHyperWeather: () -> Unit = {},
     onOpenVpnPortal: () -> Unit = {},
+    onOpenParcelHome: () -> Unit = {},
+    onOpenParcelCodes: (String?) -> Unit = {},
     onOpenCampusRun: () -> Unit = {},
     modifier: Modifier = Modifier,
     vpnAuthenticated: Boolean = false,
@@ -304,7 +311,24 @@ fun TodayScreen(
             else -> "晚上好"
         }
     }
+    // 首页深度问候：纯本地农历 / 节气 / 节日与天气建议，不触发任何网络请求。
+    // 节日主题开关通过 StateFlow 下发：用户在「更多」或问候卡菜单里关闭后，
+    // 这里与根布局的 CampusPocketTheme 都会立即回到常规主题。
+    val seasonalThemeEnabled by AppContainer.preferences.seasonalThemeEnabledFlow
+        .collectAsStateWithLifecycle()
+    val calendarInsight = remember(today, seasonalThemeEnabled) {
+        FestivalInsightEngine.insight(today, seasonalThemeEnabled)
+    }
+    val weatherAdvice = remember(weatherViewModel.snapshot, today) {
+        WeatherAdviceEngine.suggestions(weatherViewModel.snapshot, today)
+    }
+    var showCalendarInsightDialog by rememberSaveable { mutableStateOf(false) }
     val courses by scheduleViewModel.courses.collectAsStateWithLifecycle()
+    // 快递待取提醒卡：直接订阅仓库待取 Flow，有待取时在首页插入紧凑卡片。
+    val parcelPendingFlow = remember { AppContainer.parcelRepository.observePendingPickup() }
+    val parcelPending by parcelPendingFlow.collectAsStateWithLifecycle(
+        initialValue = emptyList<ParcelRecord>()
+    )
     val exams by scheduleViewModel.exams.collectAsStateWithLifecycle()
     val adjustments by scheduleViewModel.adjustments.collectAsStateWithLifecycle()
     val countdownUiState by scheduleViewModel.todayCountdownUiState.collectAsStateWithLifecycle()
@@ -532,6 +556,17 @@ fun TodayScreen(
             )
         }
 
+        item(key = "today_calendar_greeting") {
+            TodayCalendarGreetingCard(
+                insight = calendarInsight,
+                weatherAdvice = weatherAdvice,
+                onOpenCalendarInsight = { showCalendarInsightDialog = true },
+                onDisableSeasonalTheme = {
+                    AppContainer.preferences.seasonalThemeEnabled = false
+                }
+            )
+        }
+
         item(key = "today_schedule_weather") {
             TodayScheduleWeatherCard(
                 today = today,
@@ -553,6 +588,16 @@ fun TodayScreen(
                 onOpenSchedule = onOpenSchedule,
                 onOpenHyperWeather = onOpenHyperWeather
             )
+        }
+
+        if (parcelPending.isNotEmpty()) {
+            item(key = "parcel_pending") {
+                ParcelHomeReminderCard(
+                    pending = parcelPending,
+                    onOpenHome = onOpenParcelHome,
+                    onOpenCodes = onOpenParcelCodes
+                )
+            }
         }
 
         item(key = "edu_platforms") {
@@ -687,6 +732,18 @@ fun TodayScreen(
                     Text("暂不开启")
                 }
             }
+        )
+    }
+
+    if (showCalendarInsightDialog) {
+        CalendarInsightDialog(
+            insight = calendarInsight,
+            seasonalThemeEnabled = seasonalThemeEnabled,
+            weatherAdvice = weatherAdvice,
+            onToggleSeasonalTheme = { enabled ->
+                AppContainer.preferences.seasonalThemeEnabled = enabled
+            },
+            onDismiss = { showCalendarInsightDialog = false }
         )
     }
 }

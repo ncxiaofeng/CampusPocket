@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    桌面长按静态快捷方式：一键直达快递双平台亮码页。
+    intent 走 campuspocket://parcel/codes 深链，由 MainActivity 解析后导航。
+-->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutId="parcel_codes"
+        android:shortcutLongLabel="@string/parcel_shortcut_codes_long"
+        android:shortcutShortLabel="@string/parcel_shortcut_codes_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="campuspocket://parcel/codes"
+            android:targetClass="com.ecut.campuspocket.MainActivity"
+            android:targetPackage="com.ecut.campuspocket" />
+    </shortcut>
+</shortcuts>

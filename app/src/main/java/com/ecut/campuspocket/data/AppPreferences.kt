@@ -1,6 +1,7 @@
 package com.ecut.campuspocket.data
 
 import android.content.Context
+import com.ecut.campuspocket.network.SessionRecoverySettings
 import com.ecut.campuspocket.ui.liquid.LiquidGlassQuality
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,7 +30,7 @@ data class LaundryCacheSnapshot(
  *
  * 凭据/密码不放在这里：会话 Cookie 在 SQLCipher 库里，密码在 [CredentialVault]。
  */
-class AppPreferences(context: Context) {
+class AppPreferences(context: Context) : SessionRecoverySettings {
 
     private val prefs = context.applicationContext
         .getSharedPreferences("campus_pocket_prefs", Context.MODE_PRIVATE)
@@ -42,6 +43,27 @@ class AppPreferences(context: Context) {
      * 持久化仍由 SharedPreferences 负责（重启后从磁盘读回）。
      */
     private val liquidGlassQualityState = MutableStateFlow(readLiquidGlassQuality())
+
+    /**
+     * 节日限定主题（圣诞 / 农历新年）的响应式镜像。
+     *
+     * 默认开启；关闭时根布局会立刻撤回节日配色与背景装饰，恢复常规液态玻璃主题。
+     * 只在特定日期窗口内生效，其余日期即便开关为 true 也始终是常规主题。
+     */
+    private val seasonalThemeEnabledState = MutableStateFlow(readSeasonalThemeEnabled())
+
+    private fun readSeasonalThemeEnabled(): Boolean =
+        prefs.getBoolean(KEY_SEASONAL_THEME_ENABLED, true)
+
+    var seasonalThemeEnabled: Boolean
+        get() = readSeasonalThemeEnabled()
+        set(value) {
+            prefs.edit().putBoolean(KEY_SEASONAL_THEME_ENABLED, value).apply()
+            seasonalThemeEnabledState.value = value
+        }
+
+    /** [seasonalThemeEnabled] 的只读响应式流：设置页 / 问候卡菜单切换后立即发射。 */
+    val seasonalThemeEnabledFlow: StateFlow<Boolean> = seasonalThemeEnabledState
 
     /**
      * 液态玻璃画质档位：强 / 均衡 / 精简（默认 [LiquidGlassQuality.BALANCED]）。
@@ -76,7 +98,7 @@ class AppPreferences(context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_AUTO_CHECK_UPDATES, value).apply()
 
     /** 是否启用「加密保存账号密码 + 会话失效时自动登录」。默认关闭。 */
-    var autoLoginEnabled: Boolean
+    override var autoLoginEnabled: Boolean
         get() = prefs.getBoolean(KEY_AUTO_LOGIN, false)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_LOGIN, value).apply()
 
@@ -347,7 +369,7 @@ class AppPreferences(context: Context) {
         }
 
     /** 自动登录失败后的冷却截止时间，避免反复触发风控。 */
-    var autoLoginBlockedUntil: Long
+    override var autoLoginBlockedUntil: Long
         get() = prefs.getLong(KEY_AUTO_LOGIN_BLOCKED_UNTIL, 0L)
         set(value) = prefs.edit().putLong(KEY_AUTO_LOGIN_BLOCKED_UNTIL, value).apply()
 
@@ -521,6 +543,7 @@ class AppPreferences(context: Context) {
         private const val KEY_GRADE_ALERTS_SEEDED = "grade_alerts_seeded"
         private const val KEY_LIVE_CAPSULE_ENABLED = "live_capsule_enabled"
         private const val KEY_LIQUID_GLASS_QUALITY = "liquid_glass_quality"
+        private const val KEY_SEASONAL_THEME_ENABLED = "seasonal_theme_enabled"
         private const val KEY_CAMPUS_RUN_CARD_ENABLED = "campus_run_card_enabled"
         private const val KEY_LAST_BUSY_HUILIFE = "last_busy_huilife_devices"
         private const val KEY_LAST_UJING_FULL = "last_ujing_store_full"

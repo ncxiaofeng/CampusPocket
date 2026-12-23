@@ -56,6 +56,20 @@ import java.time.LocalDate
 private val dayLabels = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
 /**
+ * 智能识别审核弹窗载荷：
+ * - [drafts] 非空表示已经由 AI 识别完成（[aiAssisted] = true 时标注「AI 已识别」）；
+ * - [drafts] 为空时由弹窗内本地规则重新解析 [rawText]；
+ * - [aiHint] 用于提示「AI 失败已自动回退本地」。
+ */
+data class SmartImportReviewPayload(
+    val sourceLabel: String,
+    val rawText: String,
+    val drafts: List<ParsedScheduleDraft>? = null,
+    val aiAssisted: Boolean = false,
+    val aiHint: String? = null
+)
+
+/**
  * 点击「+」后的快捷菜单：剪贴板智能识别 / 截图离线识别 / 手动添加课程 / 手动添加考试。
  *
  * @param onExportCalendar 非 null 时额外展示「导出日历 (.ics)」入口；
@@ -69,7 +83,10 @@ fun AddScheduleEntryDialog(
     onAddCourse: () -> Unit,
     onAddExam: () -> Unit,
     onHolidayAdjust: (() -> Unit)? = null,
-    onExportCalendar: (() -> Unit)? = null
+    onExportCalendar: (() -> Unit)? = null,
+    /** 是否已配置可用的 AI（BYOK）；未配置时底部展示免费配置引导。 */
+    aiReady: Boolean = false,
+    onOpenAiSettings: (() -> Unit)? = null
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -142,9 +159,54 @@ fun AddScheduleEntryDialog(
                         }
                     )
                 }
+                if (onOpenAiSettings != null) {
+                    if (!aiReady) {
+                        AiEnhanceGuideBar(
+                            onClick = {
+                                onDismiss()
+                                onOpenAiSettings()
+                            }
+                        )
+                    } else {
+                        ActionOptionRow(
+                            badge = "AI",
+                            title = "AI 增强识别已启用",
+                            subtitle = "调整服务商 / 模型 / API Key；识别失败会自动回退本地",
+                            onClick = {
+                                onDismiss()
+                                onOpenAiSettings()
+                            }
+                        )
+                    }
+                }
             }
         }
     )
+}
+
+/** 未配置 AI Key 时的轻量引导条：格式太杂认不准？配置免费 AI 增强识别 → */
+@Composable
+fun AiEnhanceGuideBar(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(TealPrimary.copy(alpha = 0.08f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "格式太杂认不准？配置免费 AI 增强识别 →",
+            style = MaterialTheme.typography.labelSmall,
+            color = TealPrimary,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f)
+        )
+    }
 }
 
 @Composable
@@ -551,6 +613,15 @@ fun SmartImportReviewDialog(
     sourceLabel: String,
     initialRawText: String,
     defaultKindHint: ParsedItemKind? = null,
+    /** AI 已识别好的草稿；为空时回退原有本地离线解析。 */
+    initialDrafts: List<ParsedScheduleDraft>? = null,
+    /** 本次结果是否来自 AI（用于标注「AI 已识别，请核对后保存」）。 */
+    aiAssisted: Boolean = false,
+    /** AI 失败回退本地时的轻提示。 */
+    aiHint: String? = null,
+    /** 未配置 AI Key 时展示引导条。 */
+    aiReady: Boolean = false,
+    onOpenAiSettings: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onConfirm: (List<ParsedScheduleDraft>) -> Unit
 ) {
@@ -558,10 +629,11 @@ fun SmartImportReviewDialog(
     var showRawEditor by remember { mutableStateOf(false) }
     var drafts by remember {
         mutableStateOf(
-            ScheduleTextParser.parse(
-                rawText = initialRawText,
-                defaultKindHint = defaultKindHint
-            )
+            initialDrafts?.takeIf { it.isNotEmpty() }
+                ?: ScheduleTextParser.parse(
+                    rawText = initialRawText,
+                    defaultKindHint = defaultKindHint
+                )
         )
     }
 
@@ -582,7 +654,11 @@ fun SmartImportReviewDialog(
                     softWrap = false
                 )
                 Text(
-                    text = "$sourceLabel · 请核对修改后再加入",
+                    text = if (aiAssisted) {
+                        "$sourceLabel · AI 已识别，请核对后保存"
+                    } else {
+                        "$sourceLabel · 请核对修改后再加入"
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -655,6 +731,14 @@ fun SmartImportReviewDialog(
                     }
                 }
 
+                if (!aiHint.isNullOrBlank()) {
+                    Text(
+                        text = aiHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
                 if (showRawEditor || drafts.isEmpty()) {
                     OutlinedTextField(
                         value = rawText,
@@ -709,6 +793,10 @@ fun SmartImportReviewDialog(
                             drafts = drafts.toMutableList().also { it.removeAt(index) }
                         }
                     )
+                }
+
+                if (!aiReady && onOpenAiSettings != null) {
+                    AiEnhanceGuideBar(onClick = onOpenAiSettings)
                 }
             }
         },

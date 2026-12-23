@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.platform.LocalContext
@@ -38,16 +39,23 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.ecut.campuspocket.R
+import com.ecut.campuspocket.data.calendar.SeasonalTheme
 import com.ecut.campuspocket.ui.theme.BackdropDarkBottom
 import com.ecut.campuspocket.ui.theme.BackdropDarkMid
 import com.ecut.campuspocket.ui.theme.BackdropDarkTop
 import com.ecut.campuspocket.ui.theme.BackdropLightBottom
 import com.ecut.campuspocket.ui.theme.BackdropLightMid
 import com.ecut.campuspocket.ui.theme.BackdropLightTop
+import com.ecut.campuspocket.ui.theme.ChampagneGlow
+import com.ecut.campuspocket.ui.theme.ChristmasBerry
+import com.ecut.campuspocket.ui.theme.ChristmasPine
 import com.ecut.campuspocket.ui.theme.GlowBlue
 import com.ecut.campuspocket.ui.theme.GlowRose
 import com.ecut.campuspocket.ui.theme.GlowTeal
 import com.ecut.campuspocket.ui.theme.GlowViolet
+import com.ecut.campuspocket.ui.theme.LocalSeasonalTheme
+import com.ecut.campuspocket.ui.theme.LunarGoldGlow
+import com.ecut.campuspocket.ui.theme.LunarVermilion
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -223,8 +231,12 @@ private fun cloudLayer(
 fun WeatherAtmosphereBackdrop(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val dark = isGlassDark()
+    val seasonalTheme = LocalSeasonalTheme.current
+    val seasonalActive = seasonalTheme != SeasonalTheme.NONE
     val atmosphere by WeatherAtmosphereState.state.collectAsStateWithLifecycle()
-    val targetPalette = remember(atmosphere, dark) { paletteFor(atmosphere, dark) }
+    val targetPalette = remember(atmosphere, dark, seasonalTheme) {
+        paletteFor(atmosphere, dark, seasonalTheme)
+    }
 
     val topColorState = animateColorAsState(targetPalette.top, tween(900), label = "skyTop")
     val midColorState = animateColorAsState(targetPalette.mid, tween(900), label = "skyMid")
@@ -238,8 +250,10 @@ fun WeatherAtmosphereBackdrop(modifier: Modifier = Modifier) {
     // 注意：仅在 Canvas DrawScope 中读取 .floatValue，避免每帧触发 Recomposition！
     val elapsedSecState = remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(lifecycleOwner, atmosphere.scene, motionEnabled) {
-        if (!motionEnabled || atmosphere.scene == WeatherScene.DEFAULT) return@LaunchedEffect
+    LaunchedEffect(lifecycleOwner, atmosphere.scene, motionEnabled, seasonalActive) {
+        if (!motionEnabled || (atmosphere.scene == WeatherScene.DEFAULT && !seasonalActive)) {
+            return@LaunchedEffect
+        }
         val isParticleScene = atmosphere.scene == WeatherScene.RAIN ||
             atmosphere.scene == WeatherScene.THUNDER ||
             atmosphere.scene == WeatherScene.SNOW
@@ -263,7 +277,7 @@ fun WeatherAtmosphereBackdrop(modifier: Modifier = Modifier) {
 
     // 极轻微重力视差（普通可变字段，写入零 Recomposition，仅在 Draw 阶段读取）
     val parallax = rememberWeatherParallaxHolder(
-        enabled = motionEnabled && atmosphere.scene != WeatherScene.DEFAULT
+        enabled = motionEnabled && (atmosphere.scene != WeatherScene.DEFAULT || seasonalActive)
     )
 
     val agslRenderer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -350,6 +364,11 @@ fun WeatherAtmosphereBackdrop(modifier: Modifier = Modifier) {
                 WeatherScene.THUNDER -> drawRainStreaks(t, dark, seeds, PrecipitationIntensity.HEAVY, tiltX, tiltY)
                 else -> Unit
             }
+            // 4. 限时节日氛围：暖金 / 流金微光 + 极轻的雪粒或金尘。
+            //    全部位于所有页面文字与卡片之下，且只有柔光与圆点，不画任何细线。
+            if (seasonalActive) {
+                drawSeasonalBackdrop(seasonalTheme, dark, t, tiltX, tiltY, seeds)
+            }
         } else {
             // Android 12 及以下纯 Canvas 回退引擎：同样使用饱和色板 + 真实云贴图。
             val w = size.width
@@ -364,6 +383,9 @@ fun WeatherAtmosphereBackdrop(modifier: Modifier = Modifier) {
             drawGlow(glow3, w * (0.74f + driftX * 0.7f), h * (0.76f - driftY), w * 0.88f, baseAlpha * 0.80f)
             if (atmosphere.scene == WeatherScene.DEFAULT) {
                 drawGlow(GlowRose, w * 0.08f, h * 0.86f, w * 0.65f, baseAlpha)
+                if (seasonalActive) {
+                    drawSeasonalBackdrop(seasonalTheme, dark, t, tiltX, tiltY, seeds)
+                }
                 return@Canvas
             }
             // 云贴图与 AGSL 分支共用同一张参数表：两条渲染路径的天空观感保持一致。
@@ -383,6 +405,9 @@ fun WeatherAtmosphereBackdrop(modifier: Modifier = Modifier) {
                 WeatherScene.THUNDER -> drawRainAtmosphere(t, dark, seeds, PrecipitationIntensity.HEAVY, thunder = true, tiltX, tiltY)
                 WeatherScene.SNOW -> drawSnowAtmosphere(t, dark, seeds, atmosphere.intensity, tiltX, tiltY)
                 WeatherScene.DEFAULT -> Unit
+            }
+            if (seasonalActive) {
+                drawSeasonalBackdrop(seasonalTheme, dark, t, tiltX, tiltY, seeds)
             }
         }
     }
@@ -789,6 +814,112 @@ private fun DrawScope.drawSnowAtmosphere(
 }
 
 /**
+ * 限时节日背景氛围：克制暖金 / 流金柔光 + 极轻的雪粒或金尘。
+ *
+ * 全部画在天气天空与卡片内容之下，只有径向柔光与圆点，**不画任何线条**，
+ * 因此不会出现超出 26dp 卡片圆角的细线，也不会遮挡正文、破坏对比度。
+ */
+private fun DrawScope.drawSeasonalBackdrop(
+    theme: SeasonalTheme,
+    dark: Boolean,
+    t: Float,
+    tiltX: Float,
+    tiltY: Float,
+    seeds: List<ParticleSeed>
+) {
+    val w = size.width
+    val h = size.height
+    if (w <= 0f || h <= 0f) return
+    val drift = sin(t * 0.12f) * w * 0.035f
+
+    if (theme == SeasonalTheme.CHRISTMAS) {
+        // 冬日暖金微光：左上暖灯、右侧松林间的暮色。
+        drawGlow(
+            ChampagneGlow,
+            w * (0.18f + tiltX * 0.015f),
+            h * (0.08f + tiltY * 0.010f),
+            w * 0.88f,
+            if (dark) 0.20f else 0.13f
+        )
+        drawGlow(
+            ChristmasPine,
+            w * 0.94f - drift,
+            h * 0.62f,
+            w * 0.80f,
+            if (dark) 0.16f else 0.08f
+        )
+        drawGlow(
+            ChristmasBerry,
+            w * 0.58f + drift * 0.5f,
+            h * 0.30f,
+            w * 0.44f,
+            if (dark) 0.07f else 0.045f
+        )
+        // 轻柔小雪：只在画面上半部分飘落，数量少、半径小。
+        val count = minOf(18, seeds.size)
+        val snow = if (dark) Color(0xFFF7EFE1) else Color.White
+        for (i in 0 until count) {
+            val s = seeds[i]
+            val speed = 0.045f + 0.055f * s.depth
+            val yProgress = (s.y + t * s.speed * speed) % 1.10f - 0.05f
+            val sway = sin(t * 0.55f + s.phase) * w * 0.020f
+            val xPos = (s.x + tiltX * 0.018f * s.depth) * w + sway
+            val yPos = (yProgress * 0.55f + tiltY * 0.012f * s.depth) * h
+            val radius = (0.8f + 1.3f * s.depth) * density
+            val alpha = (if (dark) 0.22f else 0.30f) * (0.35f + 0.65f * s.depth)
+            drawCircle(
+                color = snow.copy(alpha = alpha),
+                radius = radius,
+                center = Offset(xPos, yPos)
+            )
+        }
+        return
+    }
+
+    // 农历新年：宣纸暖白 / 深绛夜色上的朱砂柔光与流金。
+    drawGlow(
+        LunarVermilion,
+        w * (0.16f + drift * 0.4f),
+        h * (0.10f + tiltY * 0.010f),
+        w * 0.86f,
+        if (dark) 0.16f else 0.10f
+    )
+    drawGlow(
+        LunarGoldGlow,
+        w * 0.88f - drift * 0.4f,
+        h * 0.42f,
+        w * 0.78f,
+        if (dark) 0.20f else 0.14f
+    )
+    drawGlow(
+        LunarVermilion,
+        w * 0.54f,
+        h * 0.90f,
+        w * 0.84f,
+        if (dark) 0.12f else 0.07f
+    )
+    // 细金尘：缓慢上浮，透明度很低。
+    val count = minOf(20, seeds.size)
+    val gold = if (dark) LunarGoldGlow else Color(0xFFD9B36D)
+    for (i in 0 until count) {
+        val s = seeds[i]
+        val speed = 0.035f + 0.055f * s.depth
+        val raw = (s.y - t * s.speed * speed) % 1.10f
+        val yProgress = if (raw < 0f) raw + 1.10f else raw
+        val sway = sin(t * 0.45f + s.phase) * w * 0.017f
+        val xPos = (s.x + tiltX * 0.015f * s.depth) * w + sway
+        val yPos = (yProgress - 0.05f) * h
+        val radius = (0.7f + 1.0f * s.depth) * density
+        val alpha = (if (dark) 0.26f else 0.32f) * (0.35f + 0.65f * s.depth)
+        drawCircle(
+            color = gold.copy(alpha = alpha),
+            radius = radius,
+            center = Offset(xPos, yPos)
+        )
+    }
+}
+
+/**
  * 实景天空的**电影感饱和色板**。
  *
  * 五套色板全部按「白天 / 夜间」两档硬编码，饱和度与明度都比旧版的近白灰调明显拉高：
@@ -799,9 +930,13 @@ private fun DrawScope.drawSnowAtmosphere(
  * 云层染色（[cloudLayersFor]）与本表**严格对齐**：同一个场景的云色都取自该场景的
  * 天空主色系，白天偏冷白、夜间偏深蓝灰，云与天的色温不会互相打架。
  */
-private fun paletteFor(atmosphere: WeatherAtmosphere, dark: Boolean): WeatherPalette {
+private fun paletteFor(
+    atmosphere: WeatherAtmosphere,
+    dark: Boolean,
+    seasonalTheme: SeasonalTheme = SeasonalTheme.NONE
+): WeatherPalette {
     val night = atmosphere.isNight
-    return when (atmosphere.scene) {
+    val palette = when (atmosphere.scene) {
         // 默认（真实天气尚未回填）：沿用主题背景色，避免闪一帧假天空。
         WeatherScene.DEFAULT -> if (dark) {
             WeatherPalette(BackdropDarkTop, BackdropDarkMid, BackdropDarkBottom, GlowTeal, GlowBlue, GlowViolet)
@@ -955,6 +1090,66 @@ private fun paletteFor(atmosphere: WeatherAtmosphere, dark: Boolean): WeatherPal
             )
         }
     }
+    if (seasonalTheme == SeasonalTheme.NONE) return palette
+    return tintPaletteForSeason(palette, seasonalTheme, dark)
+}
+
+/**
+ * 节日主题只对天空色板做柔和的暖调替换，不改动任何天气场景结构：
+ * 圣诞 → 雪松白 / 深松林夜空 + 香槟金；农历新年 → 宣纸暖白 / 深绛夜色 + 流金。
+ * 与天气场景 0.75 混合，保留一点实况天气的层次。
+ */
+private fun tintPaletteForSeason(
+    palette: WeatherPalette,
+    theme: SeasonalTheme,
+    dark: Boolean
+): WeatherPalette {
+    val baseTop: Color
+    val baseMid: Color
+    val baseBottom: Color
+    val glow1: Color
+    val glow2: Color
+    val glow3: Color
+    when (theme) {
+        SeasonalTheme.CHRISTMAS -> {
+            if (dark) {
+                baseTop = Color(0xFF081511)
+                baseMid = Color(0xFF0D221A)
+                baseBottom = Color(0xFF1A2A20)
+            } else {
+                baseTop = Color(0xFFF4F8F4)
+                baseMid = Color(0xFFEDF3EE)
+                baseBottom = Color(0xFFF6EFE6)
+            }
+            glow1 = ChampagneGlow
+            glow2 = ChristmasPine
+            glow3 = ChristmasBerry
+        }
+        SeasonalTheme.LUNAR_NEW_YEAR -> {
+            if (dark) {
+                baseTop = Color(0xFF1A0D10)
+                baseMid = Color(0xFF241216)
+                baseBottom = Color(0xFF2C1815)
+            } else {
+                baseTop = Color(0xFFFFF9F3)
+                baseMid = Color(0xFFFCF0E6)
+                baseBottom = Color(0xFFF8E5DB)
+            }
+            glow1 = LunarVermilion
+            glow2 = LunarGoldGlow
+            glow3 = LunarGoldGlow
+        }
+        SeasonalTheme.NONE -> return palette
+    }
+    val alpha = if (dark) 0.78f else 0.80f
+    return WeatherPalette(
+        top = lerp(palette.top, baseTop, alpha),
+        mid = lerp(palette.mid, baseMid, alpha),
+        bottom = lerp(palette.bottom, baseBottom, alpha),
+        glowPrimary = lerp(palette.glowPrimary, glow1, 0.65f),
+        glowSecondary = lerp(palette.glowSecondary, glow2, 0.55f),
+        glowAccent = lerp(palette.glowAccent, glow3, 0.50f)
+    )
 }
 
 // ---------------------------------------------------------------------------

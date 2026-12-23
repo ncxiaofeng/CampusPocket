@@ -24,7 +24,7 @@ import java.net.URLEncoder
 class CasSsoManager(
     private val authRepository: AuthRepository,
     private val client: OkHttpClient
-) {
+) : CasServiceSessions {
 
     private val bootstrapMutex = Mutex()
 
@@ -51,7 +51,7 @@ class CasSsoManager(
      *
      * @return true 表示最终回到了 service（换票成功）；false 表示主凭据缺失或已过期。
      */
-    suspend fun ensureServiceSession(serviceUrl: String): Boolean = withContext(Dispatchers.IO) {
+    override suspend fun ensureServiceSession(serviceUrl: String): Boolean = withContext(Dispatchers.IO) {
         if (!hasMasterSession()) return@withContext false
         bootstrapMutex.withLock {
             val request = Request.Builder()

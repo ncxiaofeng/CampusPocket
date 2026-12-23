@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 
 import '../../app_state.dart';
+import '../../core/calendar_insight.dart';
 import '../../core/class_times.dart';
 import '../../core/schedule_adjustments.dart';
 import '../../data/models.dart';
+import '../../data/parcel/parcel_station_grouper.dart';
 import '../../network/campus_network_status.dart';
 import '../../network/electricity_client.dart';
 import '../../network/weather_client.dart';
@@ -27,6 +29,8 @@ class TodayScreen extends StatelessWidget {
   final VoidCallback onOpenChaoxing;
   final VoidCallback onOpenZhihuishu;
   final VoidCallback onSync;
+  final VoidCallback onOpenParcel;
+  final VoidCallback onOpenAiSettings;
 
   const TodayScreen({
     super.key,
@@ -46,6 +50,8 @@ class TodayScreen extends StatelessWidget {
     required this.onOpenChaoxing,
     required this.onOpenZhihuishu,
     required this.onSync,
+    required this.onOpenParcel,
+    required this.onOpenAiSettings,
   });
 
   static const _weekdays = ['一', '二', '三', '四', '五', '六', '日'];
@@ -105,6 +111,8 @@ class TodayScreen extends StatelessWidget {
         children: [
           _buildHeader(context, now, week),
           const SizedBox(height: 12),
+          _buildCalendarInsightCard(context, now),
+          const SizedBox(height: 12),
           if (appState.sessionExpired) ...[
             _AlertBanner(
               color: GlassColors.danger,
@@ -143,6 +151,10 @@ class TodayScreen extends StatelessWidget {
           if (appState.runtimeConfig.hasElectricity) ...[
             const SizedBox(height: 14),
             _buildElectricityCard(context),
+          ],
+          if (appState.parcelRepository.pendingPickup.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            _buildParcelReminderCard(context),
           ],
           const SizedBox(height: 14),
           _buildLearningCard(context),
@@ -224,6 +236,334 @@ class TodayScreen extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildCalendarInsightCard(BuildContext context, DateTime now) {
+    final insight = FestivalInsightEngine.insight(
+      now,
+      seasonalThemeEnabled: appState.seasonalThemeEnabled,
+    );
+    final advice = WeatherAdviceEngine.suggestions(
+      appState.weather,
+      date: now,
+    );
+    final seasonal = insight.seasonalTheme;
+    final accent = seasonal == SeasonalTheme.christmas
+        ? GlassColors.christmasBerry
+        : Theme.of(context).colorScheme.primary;
+
+    return GlassCard(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      onTap: () => _showCalendarInsightDialog(context, insight, advice),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      insight.lunar.monthDay,
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w700,
+                        color: GlassColors.ink(context),
+                      ),
+                    ),
+                    _InsightBadge(text: insight.badge, color: accent),
+                  ],
+                ),
+              ),
+              if (seasonal != SeasonalTheme.none) ...[
+                const SizedBox(width: 8),
+                _SeasonalCapsule(
+                  label: insight.seasonalTheme.capsuleLabel,
+                  color: accent,
+                  onTap: () => _showSeasonalMenu(context, insight, advice),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            insight.greetingWith(advice),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 13.5,
+              height: 1.45,
+              color: GlassColors.ink(context),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '查看今日日历与生活贴士 ›',
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: Theme.of(context).colorScheme.primary,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showSeasonalMenu(
+    BuildContext context,
+    CalendarInsight insight,
+    List<String> advice,
+  ) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          child: GlassCard(
+            radius: 28,
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ListTile(
+                  leading: Icon(
+                    Icons.calendar_month_rounded,
+                    color: Theme.of(ctx).colorScheme.primary,
+                  ),
+                  title: const Text('查看今日节日习俗'),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    _showCalendarInsightDialog(context, insight, advice);
+                  },
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: Icon(
+                    Icons.visibility_off_outlined,
+                    color: GlassColors.muted(ctx),
+                  ),
+                  title: const Text('关闭节日主题'),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    appState.updateSeasonalThemeEnabled(false);
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showCalendarInsightDialog(
+    BuildContext context,
+    CalendarInsight insight,
+    List<String> advice,
+  ) async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) {
+        final theme = Theme.of(ctx);
+        final isDark = GlassColors.isDark(ctx);
+        return Dialog(
+          backgroundColor: Colors.transparent,
+          insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 32),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440),
+            // 弹窗不能复用半透明 GlassCard：背后首页卡片会直接透上来造成文字重叠。
+            // 使用完全不透明的高对比度表面，保证深浅色 / 节日主题下正文清晰可读。
+            child: Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: isDark
+                    ? const Color(0xFF151E2E)
+                    : const Color(0xFFF7FAFC),
+                borderRadius: BorderRadius.circular(26),
+                border: Border.all(
+                  color: isDark ? Colors.white.withValues(alpha: 0.20) : Colors.white,
+                  width: 1,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: isDark ? 0.45 : 0.18),
+                    blurRadius: 28,
+                    offset: const Offset(0, 14),
+                  ),
+                ],
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.calendar_month_rounded,
+                          size: 20,
+                          color: theme.colorScheme.primary,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '今日日历与生活贴士',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w700,
+                              color: GlassColors.ink(ctx),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      '${insight.date.year}年${insight.date.month}月${insight.date.day}日',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: GlassColors.muted(ctx),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '${insight.lunar.fullText} · 生肖${insight.lunar.zodiac}',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        color: GlassColors.ink(ctx),
+                      ),
+                    ),
+                    if (insight.festival != null) ...[
+                      const SizedBox(height: 12),
+                      _InsightDialogSection(
+                        title: '今日节日 · ${insight.festival!.title}',
+                        body: insight.festival!.custom,
+                      ),
+                    ],
+                    if (insight.solarTerm != null) ...[
+                      const SizedBox(height: 12),
+                      _InsightDialogSection(
+                        title: '节气 · ${insight.solarTerm!.name}',
+                        body:
+                            '${insight.solarTerm!.custom}\n时令建议：${insight.solarTerm!.advice}',
+                      ),
+                    ],
+                    if (insight.festival == null &&
+                        insight.solarTerm == null) ...[
+                      const SizedBox(height: 12),
+                      _InsightDialogSection(
+                        title: '今日习俗',
+                        body: insight.summaryCustom,
+                      ),
+                    ],
+                    if (insight.upcoming.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        '近三日预告',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: theme.colorScheme.primary,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      for (final upcoming in insight.upcoming)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Text(
+                            '${upcoming.date.month}月${upcoming.date.day}日 · ${upcoming.title}（${upcoming.daysUntil}天后）：${upcoming.custom}',
+                            style: TextStyle(
+                              fontSize: 12,
+                              height: 1.45,
+                              color: GlassColors.muted(ctx),
+                            ),
+                          ),
+                        ),
+                    ],
+                    const SizedBox(height: 12),
+                    Text(
+                      '天气与生活建议',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: theme.colorScheme.primary,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    if (advice.isEmpty)
+                      Text(
+                        '天气数据暂未更新，出门前记得看一眼窗外。',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: GlassColors.muted(ctx),
+                        ),
+                      )
+                    else
+                      for (final tip in advice)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: Text(
+                            '· $tip',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              height: 1.45,
+                              color: GlassColors.ink(ctx),
+                            ),
+                          ),
+                        ),
+                    if (insight.seasonalWindowActive) ...[
+                      const SizedBox(height: 12),
+                      Divider(
+                        height: 1,
+                        color: theme.colorScheme.onSurface.withValues(alpha: 0.18),
+                      ),
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton(
+                          onPressed: () {
+                            appState.updateSeasonalThemeEnabled(
+                              !appState.seasonalThemeEnabled,
+                            );
+                            Navigator.of(ctx).pop();
+                          },
+                          child: Text(
+                            appState.seasonalThemeEnabled
+                                ? '关闭节日主题（恢复常规）'
+                                : '开启${insight.seasonalTheme.displayName}',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '节日主题仅在圣诞（12/23–12/26）与农历新年（腊月廿八至正月初七、正月十五）开放。',
+                        style: TextStyle(
+                          fontSize: 11,
+                          height: 1.4,
+                          color: GlassColors.muted(ctx),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 8),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        child: const Text('关闭'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -777,6 +1117,57 @@ class TodayScreen extends StatelessWidget {
     );
   }
 
+  Widget _buildParcelReminderCard(BuildContext context) {
+    final pending = appState.parcelRepository.pendingPickup;
+    final groups = ParcelStationGrouper.group(pending);
+    final summary = ParcelStationGrouper.reminderSummary(pending);
+    final first = groups.isEmpty ? null : groups.first;
+    return GlassCard(
+      onTap: onOpenParcel,
+      padding: const EdgeInsets.all(14),
+      child: Row(
+        children: [
+          IconBadge(
+            icon: Icons.local_shipping_rounded,
+            color: const Color(0xFF10B981),
+            size: 38,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '待取快递 ${pending.length} 件',
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w700,
+                    color: GlassColors.ink(context),
+                  ),
+                ),
+                Text(
+                  first != null
+                      ? '${summary ?? first.title} · 点击查看取件码'
+                      : '点击查看取件码',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: GlassColors.muted(context),
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+          Icon(
+            Icons.chevron_right_rounded,
+            color: GlassColors.muted(context),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildQuickServicesGrid(BuildContext context) {
     final items = [
       ('成绩查询', Icons.bar_chart_rounded, const Color(0xFF6366F1), onOpenGrades),
@@ -809,6 +1200,8 @@ class TodayScreen extends StatelessWidget {
       ),
       ('学习通', Icons.assignment_outlined, GlassColors.primary, onOpenChaoxing),
       ('智慧树', Icons.school_outlined, const Color(0xFF0D9488), onOpenZhihuishu),
+      ('快递取件', Icons.local_shipping_rounded, const Color(0xFF10B981), onOpenParcel),
+      ('AI 识别设置', Icons.auto_awesome_rounded, const Color(0xFF8B5CF6), onOpenAiSettings),
     ];
     return GlassCard(
       child: Column(
@@ -1036,6 +1429,109 @@ class _TodayExamTile extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _InsightBadge extends StatelessWidget {
+  final String text;
+  final Color color;
+
+  const _InsightBadge({required this.text, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(50),
+        border: Border.all(color: color.withValues(alpha: 0.18)),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: color,
+        ),
+      ),
+    );
+  }
+}
+
+class _SeasonalCapsule extends StatelessWidget {
+  final String label;
+  final Color color;
+  final VoidCallback onTap;
+
+  const _SeasonalCapsule({
+    required this.label,
+    required this.color,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.10),
+          borderRadius: BorderRadius.circular(50),
+          border: Border.all(color: color.withValues(alpha: 0.26)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.auto_awesome_rounded, size: 12, color: color),
+            const SizedBox(width: 3),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: color,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _InsightDialogSection extends StatelessWidget {
+  final String title;
+  final String body;
+
+  const _InsightDialogSection({required this.title, required this.body});
+
+  @override
+  Widget build(BuildContext context) {
+    final primary = Theme.of(context).colorScheme.primary;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          title,
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+            color: primary,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          body,
+          style: TextStyle(
+            fontSize: 12.5,
+            height: 1.5,
+            color: GlassColors.ink(context),
+          ),
+        ),
+      ],
     );
   }
 }

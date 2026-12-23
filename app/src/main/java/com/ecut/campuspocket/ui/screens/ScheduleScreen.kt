@@ -2,6 +2,7 @@
 
 package com.ecut.campuspocket.ui.screens
 
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -70,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.ecut.campuspocket.AppContainer
 import com.ecut.campuspocket.data.ClassTimes
 import com.ecut.campuspocket.data.SemesterConfig
 import com.ecut.campuspocket.data.local.CourseEntity
@@ -89,6 +91,7 @@ import com.ecut.campuspocket.ui.components.IcsExportDialog
 import com.ecut.campuspocket.ui.components.ScheduleGrid
 import com.ecut.campuspocket.ui.components.ScheduleGridGeometry
 import com.ecut.campuspocket.ui.components.SmartImportReviewDialog
+import com.ecut.campuspocket.ui.components.SmartImportReviewPayload
 import com.ecut.campuspocket.ui.components.isGlassDark
 import com.ecut.campuspocket.ui.components.liquidGlassBottomBarContentInset
 import com.ecut.campuspocket.ui.components.readCourseLeadMinutes
@@ -98,8 +101,10 @@ import com.ecut.campuspocket.ui.liquid.liquidModalSheetContainerColor
 import com.ecut.campuspocket.ui.liquid.liquidModalSheetScrimColor
 import com.ecut.campuspocket.ui.liquid.liquidPressFeedback
 import com.ecut.campuspocket.ui.theme.ErrorRed
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
@@ -128,6 +133,8 @@ private fun demoBlocks(palette: List<Color>): List<CourseBlock> {
 fun ScheduleScreen(
     modifier: Modifier = Modifier,
     onOpenLogin: () -> Unit = {},
+    /** 打开「AI 设置」页，用于未配置 Key 时的引导条。 */
+    onOpenAiSettings: () -> Unit = {},
     viewModel: ScheduleViewModel = viewModel(factory = ScheduleViewModel.Factory)
 ) {
     val context = LocalContext.current
@@ -147,7 +154,7 @@ fun ScheduleScreen(
     var showWeekPicker by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
     var showSemesterDialog by remember { mutableStateOf(false) }
-    var reviewPayload by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var reviewPayload by remember { mutableStateOf<SmartImportReviewPayload?>(null) }
     var ocrLoading by remember { mutableStateOf(false) }
     // 当前时间（30s 刷新一次）：只用于左侧时间轴的当前节次高亮与今日列微光短线。
     var nowTime by remember { mutableStateOf(LocalTime.now()) }
@@ -200,13 +207,82 @@ fun ScheduleScreen(
         adjustments.associateBy { it.targetDate }
     }
 
-    val pickImageLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+    fun submitClipboardText(clipText: String) {
+        if (!AppContainer.aiConfigStore.isReady) {
+            reviewPayload = SmartImportReviewPayload(
+                sourceLabel = "剪贴板消息",
+                rawText = clipText
+            )
+            return
+        }
         ocrLoading = true
-        viewModel.showNotice("正在本地离线识别截图文字…")
+        viewModel.showNotice("正在用 AI 增强识别剪贴板内容…")
+        val startDate = SemesterConfig.startDate.toString()
         scope.launch {
+            val result = AppContainer.aiScheduleParserClient.parseText(
+                rawText = clipText,
+                currentSemesterStartDate = startDate,
+                currentWeek = currentWeek
+            )
+            ocrLoading = false
+            viewModel.clearMessage()
+            val drafts = result.getOrNull()
+            if (!drafts.isNullOrEmpty()) {
+                reviewPayload = SmartImportReviewPayload(
+                    sourceLabel = "剪贴板 · AI 增强识别",
+                    rawText = clipText,
+                    drafts = drafts,
+                    aiAssisted = true
+                )
+            } else {
+                reviewPayload = SmartImportReviewPayload(
+                    sourceLabel = "剪贴板消息（本地解析）",
+                    rawText = clipText,
+                    aiHint = "AI 识别未成功，已自动回退本地离线解析" +
+                        "（${(result.exceptionOrNull()?.message ?: "未知原因").take(80)}）"
+                )
+            }
+        }
+    }
+
+    fun submitScreenshotUri(uri: Uri) {
+        val aiReady = AppContainer.aiConfigStore.isReady
+        ocrLoading = true
+        viewModel.showNotice(if (aiReady) "正在用 AI 识别截图…" else "正在本地离线识别截图文字…")
+        val startDate = SemesterConfig.startDate.toString()
+        scope.launch {
+            var aiFailed = false
+            if (aiReady) {
+                val bytes = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    }.getOrNull()
+                }
+                if (bytes != null && bytes.isNotEmpty()) {
+                    val result = AppContainer.aiScheduleParserClient.parseImage(
+                        jpegBytes = bytes,
+                        hintText = null,
+                        currentSemesterStartDate = startDate,
+                        currentWeek = currentWeek
+                    )
+                    val drafts = result.getOrNull()
+                    if (!drafts.isNullOrEmpty()) {
+                        ocrLoading = false
+                        viewModel.clearMessage()
+                        reviewPayload = SmartImportReviewPayload(
+                            sourceLabel = "截图 · AI 增强识别",
+                            rawText = "",
+                            drafts = drafts,
+                            aiAssisted = true
+                        )
+                        return@launch
+                    }
+                    aiFailed = true
+                } else {
+                    aiFailed = true
+                }
+            }
+            // AI 未配置 / 读取失败 / 返回异常：一律回退原有离线 OCR + 本地规则。
             OfflineOcrRecognizer.recognizeFromUri(context, uri).fold(
                 onSuccess = { text ->
                     ocrLoading = false
@@ -214,7 +290,11 @@ fun ScheduleScreen(
                     if (text.isBlank()) {
                         viewModel.showNotice("未从截图中识别到文字，请换一张清晰截图或改用剪贴板导入")
                     } else {
-                        reviewPayload = "截图离线识别" to text
+                        reviewPayload = SmartImportReviewPayload(
+                            sourceLabel = if (aiFailed) "截图离线识别（AI 未成功，已回退）" else "截图离线识别",
+                            rawText = text,
+                            aiHint = if (aiFailed) "AI 识别未成功，已自动回退本地离线 OCR" else null
+                        )
                     }
                 },
                 onFailure = { err ->
@@ -223,6 +303,12 @@ fun ScheduleScreen(
                 }
             )
         }
+    }
+
+    val pickImageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) submitScreenshotUri(uri)
     }
 
     val weekStart = SemesterConfig.weekStart(week)
@@ -617,7 +703,7 @@ fun ScheduleScreen(
                 if (clipText.isBlank()) {
                     viewModel.showNotice("剪贴板为空，请先复制加课或考试通知消息")
                 } else {
-                    reviewPayload = "剪贴板消息" to clipText
+                    submitClipboardText(clipText)
                 }
             },
             onImportScreenshot = {
@@ -628,7 +714,9 @@ fun ScheduleScreen(
             onAddCourse = { showAddCourseDialog = true },
             onAddExam = { showAddExamDialog = true },
             onHolidayAdjust = { showHolidayDialog = true },
-            onExportCalendar = { showIcsExportDialog = true }
+            onExportCalendar = { showIcsExportDialog = true },
+            aiReady = AppContainer.aiConfigStore.isReady,
+            onOpenAiSettings = onOpenAiSettings
         )
     }
 
@@ -715,10 +803,18 @@ fun ScheduleScreen(
         )
     }
 
-    reviewPayload?.let { (sourceLabel, rawText) ->
+    reviewPayload?.let { payload ->
         SmartImportReviewDialog(
-            sourceLabel = sourceLabel,
-            initialRawText = rawText,
+            sourceLabel = payload.sourceLabel,
+            initialRawText = payload.rawText,
+            initialDrafts = payload.drafts,
+            aiAssisted = payload.aiAssisted,
+            aiHint = payload.aiHint,
+            aiReady = AppContainer.aiConfigStore.isReady,
+            onOpenAiSettings = {
+                reviewPayload = null
+                onOpenAiSettings()
+            },
             onDismiss = { reviewPayload = null },
             onConfirm = { approved -> viewModel.saveReviewedDrafts(approved) }
         )

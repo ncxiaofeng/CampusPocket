@@ -1,7 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'app_state.dart';
+import 'core/calendar_insight.dart';
+import 'data/platform_bridges.dart';
+import 'ui/screens/parcel_identity_code_screen.dart';
+import 'ui/screens/parcel_screen.dart';
 import 'ui/screens/shell_screen.dart';
 import 'ui/theme/glass_theme.dart';
 
@@ -26,14 +32,53 @@ class CampusPocketIosApp extends StatefulWidget {
 
 class _CampusPocketIosAppState extends State<CampusPocketIosApp>
     with WidgetsBindingObserver {
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  StreamSubscription<ParcelOpenRequest>? _parcelLinkSubscription;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // 快递深链：iOS 快捷指令 / 系统分享可通过 campuspocket://parcel/... 直接入库。
+    ParcelLinkBridge.setHandler(widget.appState.handleParcelLink);
+    _parcelLinkSubscription =
+        widget.appState.parcelOpenRequests.listen(_onParcelOpenRequest);
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final initial = await ParcelLinkBridge.getInitialLink();
+      if (initial != null && mounted) {
+        await widget.appState.handleParcelLink(initial);
+      }
+    });
+  }
+
+  void _onParcelOpenRequest(ParcelOpenRequest request) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final navigator = _navigatorKey.currentState;
+      if (navigator == null) return;
+      if (request.target == ParcelOpenTarget.codes) {
+        navigator.push(
+          MaterialPageRoute<void>(
+            builder: (_) => ParcelIdentityCodeScreen(
+              appState: widget.appState,
+              focusProvider: request.provider,
+            ),
+          ),
+        );
+      } else {
+        navigator.push(
+          MaterialPageRoute<void>(
+            builder: (_) => ParcelScreen(appState: widget.appState),
+          ),
+        );
+      }
+    });
   }
 
   @override
   void dispose() {
+    _parcelLinkSubscription?.cancel();
+    ParcelLinkBridge.setHandler(null);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -59,13 +104,29 @@ class _CampusPocketIosAppState extends State<CampusPocketIosApp>
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: '冻小梨',
-      debugShowCheckedModeBanner: false,
-      themeMode: ThemeMode.system,
-      theme: buildCampusTheme(Brightness.light),
-      darkTheme: buildCampusTheme(Brightness.dark),
-      home: ShellScreen(appState: widget.appState),
+    return AnimatedBuilder(
+      animation: widget.appState,
+      builder: (context, _) {
+        final seasonalTheme = FestivalInsightEngine.seasonalTheme(
+          DateTime.now(),
+          enabled: widget.appState.seasonalThemeEnabled,
+        );
+        return MaterialApp(
+          title: '冻小梨',
+          debugShowCheckedModeBanner: false,
+          navigatorKey: _navigatorKey,
+          themeMode: ThemeMode.system,
+          theme: buildCampusTheme(
+            Brightness.light,
+            seasonalTheme: seasonalTheme,
+          ),
+          darkTheme: buildCampusTheme(
+            Brightness.dark,
+            seasonalTheme: seasonalTheme,
+          ),
+          home: ShellScreen(appState: widget.appState),
+        );
+      },
     );
   }
 }

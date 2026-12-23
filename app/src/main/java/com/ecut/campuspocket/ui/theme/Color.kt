@@ -43,6 +43,24 @@ val GlowBlue = Color(0xFF60A5FA)
 val GlowViolet = Color(0xFFA78BFA)
 val GlowRose = Color(0xFFF9A8D4)
 
+// 圣诞限定：克制的高级冬日松绿 + 温暖浆果红 + 香槟金微光。
+val ChristmasPine = Color(0xFF1F5C4A)
+val ChristmasPineNight = Color(0xFF0C1A15)
+val ChristmasPineContainer = Color(0xFFDCEBE3)
+val ChristmasBerry = Color(0xFF9C3344)
+val ChristmasBerryContainer = Color(0xFFF4DCE0)
+val ChampagneGold = Color(0xFFA67C3D)
+val ChampagneGoldContainer = Color(0xFFF3E7D2)
+val ChampagneGlow = Color(0xFFF2DCAE)
+
+// 农历新年限定：雅致朱砂绯红 + 香槟流金。
+val LunarVermilion = Color(0xFFB02A2A)
+val LunarVermilionNight = Color(0xFF1A0E11)
+val LunarVermilionContainer = Color(0xFFF5DADA)
+val LunarGold = Color(0xFFB07C37)
+val LunarGoldContainer = Color(0xFFF4E4C8)
+val LunarGoldGlow = Color(0xFFF1D9A8)
+
 // 非课表区域使用的服务点缀色（粉彩）
 val CourseTeal = Color(0xFFA7F3D9)
 val CourseBlue = Color(0xFFBFDBFE)

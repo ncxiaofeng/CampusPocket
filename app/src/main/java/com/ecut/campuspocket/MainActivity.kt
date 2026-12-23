@@ -5,7 +5,18 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ecut.campuspocket.data.calendar.FestivalInsightEngine
 import com.ecut.campuspocket.data.claim.ClaimDeepLink
+import com.ecut.campuspocket.data.parcel.ParcelDeepLink
+import com.ecut.campuspocket.data.parcel.ParcelImportBus
+import com.ecut.campuspocket.navigation.Routes
 import com.ecut.campuspocket.navigation.sanitizeIncomingRoute
 import com.ecut.campuspocket.navigation.shouldConsumeRouteOnCreate
 import com.ecut.campuspocket.ui.CampusPocketRoot
@@ -76,6 +87,8 @@ class MainActivity : ComponentActivity() {
         // 重建场景下先把上一位「已消费目标」接回来，供下面的去重判定使用。
         lastConsumedRoute = savedInstanceState?.getString(STATE_LAST_CONSUMED_ROUTE)
         lastConsumedClaimLink = savedInstanceState?.getString(STATE_LAST_CONSUMED_CLAIM)
+        lastConsumedParcelRoute = savedInstanceState?.getString(STATE_LAST_CONSUMED_PARCEL)
+        lastConsumedShare = savedInstanceState?.getString(STATE_LAST_CONSUMED_SHARE)
 
         if (shouldConsumeRouteOnCreate(
                 hasSavedInstanceState = savedInstanceState != null,
@@ -98,8 +111,32 @@ class MainActivity : ComponentActivity() {
             intent?.data = null
         }
 
+        // 快递深链：campuspocket://parcel/home 与 campuspocket://parcel/codes。
+        val parcelLink = intent?.dataString?.let { ParcelDeepLink.routeFor(it) }
+        if (parcelLink != null && parcelLink != lastConsumedParcelRoute) {
+            lastConsumedParcelRoute = parcelLink
+            intent?.data = null
+            openRouteChannel.trySend(parcelLink)
+        } else if (parcelLink != null) {
+            intent?.data = null
+        }
+
+        // 系统分享导入快递文本（ACTION_SEND text/plain）：一次性事件，避免重建时重复导入。
+        consumeParcelShare(intent, fromCreate = savedInstanceState != null)
+
         setContent {
-            CampusPocketTheme {
+            // 节日限定主题：只在圣诞 / 农历新年的特定日期窗口开放；
+            // 用户关闭开关后 StateFlow 立即发射，根布局在下一帧就回到常规主题。
+            val seasonalThemeEnabled by AppContainer.preferences.seasonalThemeEnabledFlow
+                .collectAsStateWithLifecycle()
+            var today by remember { mutableStateOf(java.time.LocalDate.now()) }
+            LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+                today = java.time.LocalDate.now()
+            }
+            val seasonalTheme = remember(today, seasonalThemeEnabled) {
+                FestivalInsightEngine.seasonalTheme(today, seasonalThemeEnabled)
+            }
+            CampusPocketTheme(seasonalTheme = seasonalTheme) {
                 CampusPocketRoot(openRouteEvents = openRouteEvents, claimLinkEvents = claimLinkEvents)
             }
         }
@@ -111,7 +148,14 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         // Activity 已存活，这是一次真正的「新点击」，无条件消费。
         consumeRouteFrom(intent)
-        intent.dataString?.takeIf { ClaimDeepLink.parse(it) != null }?.let { consumeClaimLink(it) }
+        val incomingData = intent.dataString
+        incomingData?.takeIf { ClaimDeepLink.parse(it) != null }?.let { consumeClaimLink(it) }
+        ParcelDeepLink.routeFor(incomingData)?.let { route ->
+            lastConsumedParcelRoute = route
+            intent.data = null
+            openRouteChannel.trySend(route)
+        }
+        consumeParcelShare(intent, fromCreate = false)
     }
 
     /**
@@ -122,6 +166,8 @@ class MainActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
         lastConsumedRoute?.let { outState.putString(STATE_LAST_CONSUMED_ROUTE, it) }
         lastConsumedClaimLink?.let { outState.putString(STATE_LAST_CONSUMED_CLAIM, it) }
+        lastConsumedParcelRoute?.let { outState.putString(STATE_LAST_CONSUMED_PARCEL, it) }
+        lastConsumedShare?.let { outState.putString(STATE_LAST_CONSUMED_SHARE, it) }
     }
 
     /** 最近一次已生效的落点路由（仅用于重建后去重，不参与任何 UI 决策）。 */
@@ -129,6 +175,12 @@ class MainActivity : ComponentActivity() {
 
     /** 最近一次已消费的领取码深链（仅用于重建后去重）。 */
     private var lastConsumedClaimLink: String? = null
+
+    /** 最近一次已消费的快递深链路由（仅用于重建后去重）。 */
+    private var lastConsumedParcelRoute: String? = null
+
+    /** 最近一次已导入的分享文本（仅用于重建后去重）。 */
+    private var lastConsumedShare: String? = null
 
     /**
      * 从 [source] 里取出一次落点路由并立刻擦除 Extra。
@@ -145,6 +197,23 @@ class MainActivity : ComponentActivity() {
             // CONFLATED + trySend：永不阻塞主线程，也永远不会让点击事件丢失。
             openRouteChannel.trySend(route)
         }
+    }
+
+    /**
+     * 系统分享（`ACTION_SEND` + `text/plain`）导入快递文本：
+     * 交给 [ParcelImportBus] 缓冲，并导航到快递页消费。取出后立即擦除 Extra。
+     */
+    private fun consumeParcelShare(source: Intent?, fromCreate: Boolean) {
+        val target = source ?: return
+        if (target.action != Intent.ACTION_SEND) return
+        val text = target.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+        target.removeExtra(Intent.EXTRA_TEXT)
+        if (text.isEmpty()) return
+        if (fromCreate && text == lastConsumedShare) return
+        lastConsumedShare = text
+        ParcelImportBus.offer(text)
+        lastConsumedRoute = Routes.PARCEL_HOME
+        openRouteChannel.trySend(Routes.PARCEL_HOME)
     }
 
     /** 从 [rawUrl] 取出领取码并投递一次（空串 = 官网默认「返回 App」按钮，无码）。 */
@@ -164,5 +233,11 @@ class MainActivity : ComponentActivity() {
 
         /** 保存「上次消费过的领取码深链」，作用同上。 */
         private const val STATE_LAST_CONSUMED_CLAIM = "state_last_consumed_claim"
+
+        /** 保存「上次消费过的快递深链路由」，作用同上。 */
+        private const val STATE_LAST_CONSUMED_PARCEL = "state_last_consumed_parcel"
+
+        /** 保存「上次导入过的分享文本」，作用同上。 */
+        private const val STATE_LAST_CONSUMED_SHARE = "state_last_consumed_share"
     }
 }

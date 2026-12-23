@@ -15,9 +15,10 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         ElectricityRecordEntity::class,
         CourseEntity::class,
         GradeEntity::class,
-        ExamEntity::class
+        ExamEntity::class,
+        ParcelEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class CampusDatabase : RoomDatabase() {
@@ -27,6 +28,7 @@ abstract class CampusDatabase : RoomDatabase() {
     abstract fun courseDao(): CourseDao
     abstract fun gradeDao(): GradeDao
     abstract fun examDao(): ExamDao
+    abstract fun parcelDao(): ParcelDao
 
     companion object {
         private const val DB_NAME = "campus_pocket.db"
@@ -89,6 +91,56 @@ abstract class CampusDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v5 → v6：新增快递取件聚合表 `parcels` 与业务索引。
+         *
+         * **显式迁移**，只 CREATE 新表 / 新索引，绝不清空现有表：
+         * 用户已保存的课表、成绩、考试、登录态与电费历史在升级后原样保留。
+         * SQL 与 `ParcelEntity` 的 Room 生成 schema（`app/schemas/.../6.json`）逐列一致。
+         */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `parcels` (" +
+                        "`id` TEXT NOT NULL, " +
+                        "`trackingNo` TEXT, " +
+                        "`trackingTail4` TEXT, " +
+                        "`carrierCode` TEXT, " +
+                        "`platform` TEXT NOT NULL, " +
+                        "`pickupCode` TEXT, " +
+                        "`stationName` TEXT, " +
+                        "`stationRawName` TEXT, " +
+                        "`status` TEXT NOT NULL, " +
+                        "`lastTrackSummary` TEXT, " +
+                        "`lastTracksJson` TEXT, " +
+                        "`lastSyncedAt` INTEGER NOT NULL, " +
+                        "`arrivedAt` INTEGER, " +
+                        "`pickedUpAt` INTEGER, " +
+                        "`rawSource` TEXT NOT NULL, " +
+                        "`phoneTail4` TEXT, " +
+                        "`note` TEXT, " +
+                        "`createdAt` INTEGER NOT NULL, " +
+                        "`updatedAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`id`))"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_parcels_trackingNo` ON `parcels` (`trackingNo`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_parcels_trackingTail4` ON `parcels` (`trackingTail4`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_parcels_pickupCode` ON `parcels` (`pickupCode`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_parcels_stationName` ON `parcels` (`stationName`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_parcels_status` ON `parcels` (`status`)"
+                )
+            }
+        }
+
         fun create(context: Context): CampusDatabase {
             System.loadLibrary("sqlcipher")
             val appContext = context.applicationContext
@@ -105,7 +157,7 @@ abstract class CampusDatabase : RoomDatabase() {
                 DB_NAME
             )
                 .openHelperFactory(factory)
-                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .fallbackToDestructiveMigration()
                 .build()
         }

@@ -32,4 +32,9 @@
     <!-- ===================== 闪动校园只读无障碍同步 ===================== -->
     <string name="shandong_run_accessibility_label">冻小梨 · 闪动校园只读同步</string>
     <string name="shandong_run_accessibility_description">仅在您打开「闪动校园」跑步页面时只读抄录屏幕已显示的次数与里程，用于更新冻小梨校园跑进度卡。不监听其他应用、不执行自动点击、不做虚拟定位，也不上传任何数据。</string>
+
+    <!-- ===================== 快递取件与身份码 ===================== -->
+    <string name="parcel_notification_listener_label">冻小梨 · 快递取件通知抓码</string>
+    <string name="parcel_shortcut_codes_short">快递亮双码</string>
+    <string name="parcel_shortcut_codes_long">快递亮双码 · 淘宝 / 菜鸟 + 多多驿站</string>
 </resources>

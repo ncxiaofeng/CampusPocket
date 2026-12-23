@@ -116,6 +116,11 @@ class CampusEndpoints {
       'http://172.20.130.13/sso/jziotlogin'
       '?url=kbcx%2fxskbcx_cxXskbcxIndex.html%3fgnmkdm%3dN253508%26layout%3ddefault';
 
+  /// 零信任 WebVPN 代理下的教务 SSO 入口（与校内直连同路径，主机为 atrust 映射域）。
+  static const String jwProxySsoUrl =
+      '$jwProxyBaseUrl/sso/jziotlogin'
+      '?url=kbcx%2fxskbcx_cxXskbcxIndex.html%3fgnmkdm%3dN253508%26layout%3ddefault';
+
   static const String jwClassroomUrl =
       '$jwBaseUrl/sso/jziotlogin'
       '?url=cdjy%2fcdjy_cxKxcdlb.html%3fgnmkdm%3dN2155%26layout%3ddefault';

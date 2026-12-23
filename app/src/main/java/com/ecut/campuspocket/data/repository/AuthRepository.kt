@@ -194,6 +194,25 @@ class AuthRepository(
         }
     }
 
+    /**
+     * 保存零信任 WebVPN 教务代理会话。
+     *
+     * 只写 `ecut_jw_proxy` 凭据记录，不重写 CookieJar 已按 path 落库的 Cookie：
+     * 代理域的 `/sso` 与 `/jwglxt` 可能各有一个 JSESSIONID，按路径保存才能两者都命中。
+     * CookieJar 在 cookie 表为空时会回退读取这里的 Cookie 串。
+     */
+    suspend fun saveProxySession(host: String, cookieHeader: String) {
+        if (host.isBlank() || cookieHeader.isBlank()) return
+        authDao.upsert(
+            AuthCredentialEntity(
+                systemId = CampusEndpoints.SYSTEM_JW_PROXY,
+                domain = host,
+                cookie = dedupeCookiePairs(cookieHeader),
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
     suspend fun clearSystem(systemId: String, hosts: Collection<String>) {
         authDao.delete(systemId)
         hosts.forEach { cookieDao.deleteForDomain(it) }

@@ -15,11 +15,42 @@ import ActivityKit
   private var activeScanner: CampusQrScannerController?
   private var ocrBridge: CampusOfflineOcrBridge?
 
+  /// 亮码页提亮前的系统原始亮度（仅在本 App 主动提亮时保存）。
+  static var savedBrightness: CGFloat?
+  /// 快递深链通道（运行中由原生主动推送给 Dart）。
+  static var parcelLinkChannel: FlutterMethodChannel?
+  /// 冷启动暂存的快递深链 URL（由 Dart `getInitialLink` 消费一次）。
+  static var pendingParcelLink: String?
+
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  /// 兼容非 UIScene 路径的 URL 打开回调。
+  override func application(
+    _ app: UIApplication,
+    open url: URL,
+    options: [UIApplication.OpenURLOptionsKey: Any] = [:]
+  ) -> Bool {
+    if AppDelegate.handleParcelURL(url) {
+      return true
+    }
+    return super.application(app, open: url, options: options)
+  }
+
+  /// 处理 `campuspocket://parcel/...` 深链；返回 true 表示已消费。
+  @discardableResult
+  static func handleParcelURL(_ url: URL) -> Bool {
+    guard url.scheme?.lowercased() == "campuspocket" else { return false }
+    let raw = url.absoluteString
+    pendingParcelLink = raw
+    if let channel = parcelLinkChannel {
+      channel.invokeMethod("open", arguments: raw)
+    }
+    return true
   }
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
@@ -218,6 +249,62 @@ import ActivityKit
       default:
         result(FlutterMethodNotImplemented)
       }
+    }
+
+    // 6. 亮码页屏幕亮度 / 防息屏桥接：提亮到 0.95 并保持常亮，退出/退后台恢复原值。
+    let screenChannel = FlutterMethodChannel(
+      name: "com.ecut.campuspocket/screen",
+      binaryMessenger: messenger
+    )
+    screenChannel.setMethodCallHandler { call, result in
+      let args = call.arguments as? [String: Any] ?? [:]
+      switch call.method {
+      case "setBrightness":
+        let value = (args["value"] as? NSNumber)?.doubleValue ?? 0.95
+        if AppDelegate.savedBrightness == nil {
+          AppDelegate.savedBrightness = UIScreen.main.brightness
+        }
+        UIScreen.main.brightness = CGFloat(max(0.0, min(1.0, value)))
+        result(nil)
+      case "restoreBrightness":
+        if let saved = AppDelegate.savedBrightness {
+          UIScreen.main.brightness = saved
+          AppDelegate.savedBrightness = nil
+        }
+        result(nil)
+      case "setKeepAwake":
+        UIApplication.shared.isIdleTimerDisabled = (args["enabled"] as? Bool) ?? false
+        result(nil)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+    NotificationCenter.default.addObserver(
+      forName: UIApplication.didEnterBackgroundNotification,
+      object: nil,
+      queue: .main
+    ) { _ in
+      if let saved = AppDelegate.savedBrightness {
+        UIScreen.main.brightness = saved
+        AppDelegate.savedBrightness = nil
+      }
+      UIApplication.shared.isIdleTimerDisabled = false
+    }
+
+    // 7. 快递深链桥接：campuspocket://parcel/import?source=ios_shortcut&text=...
+    let parcelLinkChannel = FlutterMethodChannel(
+      name: "com.ecut.campuspocket/parcel_links",
+      binaryMessenger: messenger
+    )
+    AppDelegate.parcelLinkChannel = parcelLinkChannel
+    parcelLinkChannel.setMethodCallHandler { call, result in
+      guard call.method == "getInitialLink" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      let pending = AppDelegate.pendingParcelLink
+      AppDelegate.pendingParcelLink = nil
+      result(pending)
     }
   }
 

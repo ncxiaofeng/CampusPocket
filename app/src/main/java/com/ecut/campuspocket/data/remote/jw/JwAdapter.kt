@@ -122,6 +122,11 @@ class JwAdapter(
     private val client: OkHttpClient,
     private val ssoManager: CasSsoManager? = null,
     private val sessionRecovery: (suspend () -> Boolean)? = null,
+    /**
+     * 校外 WebVPN 代理会话自愈入口（由 AppContainer 注入：
+     * 仅在自动登录已就绪且当前不在校园网时返回 true）。单次教务请求最多重试 1 次。
+     */
+    private val proxySessionRecovery: (suspend () -> Boolean)? = null,
     /** 按优先级返回候选基地址（校内直连 / WebVPN 代理）。 */
     private val baseUrlsProvider: suspend () -> List<JwBaseUrl>
 ) {
@@ -140,6 +145,25 @@ class JwAdapter(
         val all = baseUrlsProvider().distinctBy { it.url }
         val preferred = preferredBaseUrl ?: return all
         return all.sortedBy { if (it.url == preferred) 0 else 1 }
+    }
+
+    /**
+     * 校外代理会话失效（[ProxySessionRequiredException] / 代理 [SessionExpiredException]）时，
+     * 最多自动恢复并重试当前请求 1 次；恢复后仍失败直接抛出，绝不递归调用自身。
+     */
+    private suspend fun <T> proxyHealable(block: suspend () -> T): T {
+        return try {
+            block()
+        } catch (first: ProxySessionRequiredException) {
+            if (recoverProxySessionOnce()) block() else throw first
+        } catch (first: SessionExpiredException) {
+            if (recoverProxySessionOnce()) block() else throw first
+        }
+    }
+
+    private suspend fun recoverProxySessionOnce(): Boolean {
+        val recovery = proxySessionRecovery ?: return false
+        return runCatching { recovery() }.getOrDefault(false)
     }
 
     /**
@@ -198,7 +222,7 @@ class JwAdapter(
         preferredBaseUrl == CampusEndpoints.JW_PROXY_BASE_URL
 
 
-    suspend fun fetchSchedule(): JwScheduleResult = withContext(Dispatchers.IO) {
+    suspend fun fetchSchedule(): JwScheduleResult = proxyHealable { withContext(Dispatchers.IO) {
         val page = get(SCHEDULE_PAGE)
         val (xnm, xqm) = parseSelectedTerm(page)
         val body = FormBody.Builder()
@@ -217,12 +241,12 @@ class JwAdapter(
             toCourse(item)
         }
         JwScheduleResult(xnm = xnm, xqm = xqm, courses = courses)
-    }
+    } }
 
     /**
      * 查询全部学期成绩。传空 xnm/xqm 时教务返回所有已出分课程。
      */
-    suspend fun fetchGrades(): List<JwGrade> = withContext(Dispatchers.IO) {
+    suspend fun fetchGrades(): List<JwGrade> = proxyHealable { withContext(Dispatchers.IO) {
         val body = FormBody.Builder()
             .add("xnm", "")
             .add("xqm", "")
@@ -245,12 +269,12 @@ class JwAdapter(
             val item = element.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
             toGrade(item)
         }
-    }
+    } }
 
     /**
      * 查询当前学期的考试安排（含考场、座位号）。
      */
-    suspend fun fetchExams(): List<JwExam> = withContext(Dispatchers.IO) {
+    suspend fun fetchExams(): List<JwExam> = proxyHealable { withContext(Dispatchers.IO) {
         val page = get(EXAM_PAGE)
         val (xnm, xqm) = parseSelectedTerm(page)
         val body = FormBody.Builder()
@@ -277,12 +301,12 @@ class JwAdapter(
             val item = element.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
             toExam(item, term)
         }
-    }
+    } }
 
     /**
      * 读取空闲教室页的校区、楼号与当前学年学期。
      */
-    suspend fun fetchClassroomFilters(): JwClassroomFilters = withContext(Dispatchers.IO) {
+    suspend fun fetchClassroomFilters(): JwClassroomFilters = proxyHealable { withContext(Dispatchers.IO) {
         val html = get(CLASSROOM_PAGE)
         val campuses = JwParser.parseSelectOptions(html, "xqh_id")
         val buildings = JwParser.parseSelectOptions(html, "lh")
@@ -301,7 +325,7 @@ class JwAdapter(
             xnm = JwParser.parseInputValue(html, "xnm") ?: fallback.first,
             xqm = JwParser.parseInputValue(html, "xqm") ?: fallback.second
         )
-    }
+    } }
 
     /**
      * 切换校区后重新加载该校区楼号。
@@ -310,7 +334,7 @@ class JwAdapter(
         xnm: String,
         xqm: String,
         campusId: String
-    ): List<JwClassroomBuilding> = withContext(Dispatchers.IO) {
+    ): List<JwClassroomBuilding> = proxyHealable { withContext(Dispatchers.IO) {
         val path = "$CLASSROOM_BUILDING_API?xqh_id=$campusId&xnm=$xnm&xqm=$xqm&gnmkdm=N2155"
         val json = get(path)
         val root = parseObject(json)
@@ -323,7 +347,7 @@ class JwAdapter(
         }
         // 接口只返回具体楼号，补一个“全部”选项，方便清空筛选。
         listOf(JwClassroomBuilding("", "全部")) + buildings.filter { it.id.isNotBlank() }
-    }
+    } }
 
     /**
      * 查询某一周、星期几、哪些节次空闲的教室。
@@ -338,7 +362,7 @@ class JwAdapter(
         week: Int,
         weekday: Int,
         periodMask: Int
-    ): List<JwClassroom> = withContext(Dispatchers.IO) {
+    ): List<JwClassroom> = proxyHealable { withContext(Dispatchers.IO) {
         val weekMask = 1 shl (week.coerceIn(1, 20) - 1)
         val result = mutableListOf<JwClassroom>()
         var page = 1
@@ -382,7 +406,7 @@ class JwAdapter(
             page++
         }
         result
-    }
+    } }
 
     /**
      * 查询学生通知公告。
@@ -397,7 +421,7 @@ class JwAdapter(
         keyword: String = "",
         page: Int = 0,
         pageSize: Int = NOTICE_PAGE_SIZE
-    ): List<JwNotice> = withContext(Dispatchers.IO) {
+    ): List<JwNotice> = proxyHealable { withContext(Dispatchers.IO) {
         val start = page.coerceAtLeast(0) * pageSize
         val body = FormBody.Builder()
             .add("njdm", start.toString())
@@ -423,12 +447,12 @@ class JwAdapter(
             val item = element.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
             toNotice(item)
         }
-    }
+    } }
 
     /**
      * 读取单条公告详情。列表接口通常已返回正文，仅在正文缺失时兜底。
      */
-    suspend fun fetchNoticeDetail(xwbh: String): JwNotice? = withContext(Dispatchers.IO) {
+    suspend fun fetchNoticeDetail(xwbh: String): JwNotice? = proxyHealable { withContext(Dispatchers.IO) {
         if (xwbh.isBlank()) return@withContext null
         val id = URLEncoder.encode(xwbh, "UTF-8")
         val json = postForm(
@@ -437,7 +461,7 @@ class JwAdapter(
             NOTICE_LIST_API
         )
         toNotice(parseObject(json))
-    }
+    } }
 
     private suspend fun get(path: String): String {
         var proxyAttempted = false

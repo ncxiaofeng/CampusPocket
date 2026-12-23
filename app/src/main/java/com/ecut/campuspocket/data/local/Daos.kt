@@ -160,3 +160,86 @@ interface GradeDao {
         insertAll(grades)
     }
 }
+
+/**
+ * 快递取件聚合表 DAO（v6 新增）。
+ *
+ * 查询方法刻意覆盖引擎三级去重所需的入口：完整单号、单号后 4 位、取件码 + 时间窗，
+ * 以及首页卡片用的全部 / 待取 / 在途 / 已取 Flow。业务仓库不应绕过本 DAO 直接操作 parcels。
+ */
+@Dao
+interface ParcelDao {
+
+    @Query("SELECT * FROM parcels ORDER BY updatedAt DESC")
+    fun observeAll(): Flow<List<ParcelEntity>>
+
+    @Query(
+        "SELECT * FROM parcels WHERE status = 'READY_FOR_PICKUP' " +
+            "ORDER BY arrivedAt DESC, updatedAt DESC"
+    )
+    fun observePendingPickup(): Flow<List<ParcelEntity>>
+
+    @Query(
+        "SELECT * FROM parcels WHERE status IN ('IN_TRANSIT', 'OUT_FOR_DELIVERY') " +
+            "ORDER BY updatedAt DESC"
+    )
+    fun observeInTransit(): Flow<List<ParcelEntity>>
+
+    @Query(
+        "SELECT * FROM parcels WHERE status = 'PICKED_UP' " +
+            "ORDER BY pickedUpAt DESC, updatedAt DESC"
+    )
+    fun observePickedUp(): Flow<List<ParcelEntity>>
+
+    @Query("SELECT * FROM parcels ORDER BY updatedAt DESC")
+    suspend fun getAll(): List<ParcelEntity>
+
+    @Query("SELECT * FROM parcels WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): ParcelEntity?
+
+    /** 三级去重 ①：完整单号强匹配。 */
+    @Query("SELECT * FROM parcels WHERE trackingNo = :trackingNo")
+    suspend fun findByTrackingNo(trackingNo: String): List<ParcelEntity>
+
+    /** 三级去重 ②：单号后 4 位候选（是否同承运商由合并器判断）。 */
+    @Query("SELECT * FROM parcels WHERE trackingTail4 = :tail4")
+    suspend fun findByTrackingTail4(tail4: String): List<ParcelEntity>
+
+    /** 三级去重 ③：同一取件码在时间窗内的多渠道记录。 */
+    @Query("SELECT * FROM parcels WHERE pickupCode = :pickupCode AND arrivedAt >= :sinceMillis")
+    suspend fun findByPickupCodeSince(pickupCode: String, sinceMillis: Long): List<ParcelEntity>
+
+    /** 某时间之后更新过的记录（同步 / 清理辅助）。 */
+    @Query("SELECT * FROM parcels WHERE updatedAt >= :sinceMillis ORDER BY updatedAt DESC")
+    suspend fun updatedSince(sinceMillis: Long): List<ParcelEntity>
+
+    @Upsert
+    suspend fun upsert(parcel: ParcelEntity)
+
+    @Upsert
+    suspend fun upsertAll(parcels: List<ParcelEntity>)
+
+    /** 批量核销（按 id 集合）。 */
+    @Query(
+        "UPDATE parcels SET status = 'PICKED_UP', pickedUpAt = :pickedUpAt, updatedAt = :pickedUpAt " +
+            "WHERE id IN (:ids)"
+    )
+    suspend fun markPickedUp(ids: List<String>, pickedUpAt: Long): Int
+
+    /** 批量按驿站核销：把该驿站当前全部待取包裹标记为已取。 */
+    @Query(
+        "UPDATE parcels SET status = 'PICKED_UP', pickedUpAt = :pickedUpAt, updatedAt = :pickedUpAt " +
+            "WHERE stationName = :stationName AND status = 'READY_FOR_PICKUP'"
+    )
+    suspend fun markPickedUpByStation(stationName: String, pickedUpAt: Long): Int
+
+    @Query("DELETE FROM parcels WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    /** 清理已取归档：只删除 `PICKED_UP` 记录，不影响待取 / 在途。 */
+    @Query("DELETE FROM parcels WHERE status = 'PICKED_UP'")
+    suspend fun clearPickedUp()
+
+    @Query("DELETE FROM parcels")
+    suspend fun clear()
+}

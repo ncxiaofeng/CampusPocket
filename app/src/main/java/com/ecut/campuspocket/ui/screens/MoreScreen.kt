@@ -27,15 +27,31 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.BlurOn
+import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.Campaign
+import androidx.compose.material.icons.outlined.Celebration
+import androidx.compose.material.icons.outlined.CreditCard
+import androidx.compose.material.icons.outlined.DirectionsRun
+import androidx.compose.material.icons.outlined.EventNote
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
-import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LibraryBooks
+import androidx.compose.material.icons.outlined.LocalLaundryService
+import androidx.compose.material.icons.outlined.LocalShipping
+import androidx.compose.material.icons.outlined.MeetingRoom
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.OndemandVideo
+import androidx.compose.material.icons.outlined.PrivacyTip
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material.icons.outlined.VpnLock
+import androidx.compose.material.icons.outlined.WaterDrop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -59,6 +75,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -123,6 +140,15 @@ private data class MoreItem(
     val trailingPill: Boolean = false,
     val danger: Boolean = false,
     val icon: ImageVector? = null,
+    val switchValue: Boolean? = null,
+    val onClick: () -> Unit
+)
+
+/** 宫格入口：独立彩色圆角矢量图标 + 简短标题，无副标题，减少纵向堆砌。 */
+private data class MoreGridItem(
+    val icon: ImageVector,
+    val color: Color,
+    val title: String,
     val onClick: () -> Unit
 )
 
@@ -141,8 +167,36 @@ fun MoreScreen(
     // 与设置项共享同一份 StateFlow：切换档位后这里的 trailing 文案实时回显。
     val liquidGlassQuality by AppContainer.preferences.liquidGlassQualityFlow
         .collectAsStateWithLifecycle()
+    val seasonalThemeEnabled by AppContainer.preferences.seasonalThemeEnabledFlow
+        .collectAsStateWithLifecycle()
+    // 1) 学习与教务：4 列液态玻璃宫格（2 行 × 4 = 8 项），短标题 + 独立彩色圆角矢量图标。
+    val studyGrid = listOf(
+        MoreGridItem(Icons.Outlined.MenuBook, CourseBlue, "学习通") { onNavigate(Routes.CHAOXING) },
+        MoreGridItem(Icons.Outlined.OndemandVideo, CourseTeal, "智慧树") { onNavigate(Routes.ZHIHUISHU) },
+        MoreGridItem(Icons.Outlined.BarChart, CourseLavender, "成绩查询") { onNavigate(Routes.GRADES) },
+        MoreGridItem(Icons.Outlined.EventNote, CourseRose, "考试安排") { onNavigate(Routes.EXAMS) },
+        MoreGridItem(Icons.Outlined.MeetingRoom, CourseTeal, "空闲教室") { onNavigate(Routes.CLASSROOMS) },
+        MoreGridItem(Icons.Outlined.Campaign, CourseRose, "通知公告") { onNavigate(Routes.NOTICES) },
+        MoreGridItem(Icons.Outlined.LibraryBooks, CourseBlue, "图书馆") { onNavigate(Routes.LIBRARY) },
+        MoreGridItem(Icons.Outlined.Public, CourseTeal, "办事大厅") { onNavigate(Routes.EHALL) }
+    )
+
+    // 2) 校园生活：3 列液态玻璃宫格（2 行 × 3 = 6 项）；快递取件用专属物流图标与独立配色。
+    val lifeGrid = listOf(
+        MoreGridItem(Icons.Outlined.LocalShipping, Color(0xFF0EA5E9), "快递取件") {
+            onNavigate(Routes.PARCEL_HOME)
+        },
+        MoreGridItem(Icons.Outlined.Bolt, WarningAmber, "电费查询") { onNavigate(Routes.ELECTRICITY) },
+        MoreGridItem(Icons.Outlined.CreditCard, TealPrimary, "校园卡") { onNavigate(Routes.CAMPUS_CARD) },
+        MoreGridItem(Icons.Outlined.LocalLaundryService, Color(0xFF6366F1), "U净洗衣") {
+            onNavigate(Routes.LAUNDRY)
+        },
+        MoreGridItem(Icons.Outlined.WaterDrop, CourseTeal, "慧生活798") { onNavigate(Routes.WATER) },
+        MoreGridItem(Icons.Outlined.DirectionsRun, CourseRose, "校园跑") { onNavigate(Routes.RUN) }
+    )
+
     val groups = listOf(
-        "账号与同步" to listOf(
+        "账号与校外访问" to listOf(
             MoreItem(
                 badge = "同",
                 badgeColor = TealPrimary,
@@ -158,7 +212,8 @@ fun MoreScreen(
             MoreItem(
                 badge = "零",
                 badgeColor = Color(0xFF607D8B),
-                title = "零信任 VPN",
+                icon = Icons.Outlined.VpnLock,
+                title = "零信任 VPN / 门户",
                 subtitle = if (vpnLoggedIn) {
                     "统一认证会话已保存"
                 } else {
@@ -172,7 +227,7 @@ fun MoreScreen(
                 badge = "登",
                 badgeColor = WarningAmber,
                 icon = Icons.Outlined.Key,
-                title = "自动登录",
+                title = "自动登录与校外保活",
                 subtitle = "可选：本机加密保存账号密码，会话失效时自动重登",
                 trailing = "设置"
             ) { onNavigate(Routes.AUTO_LOGIN) },
@@ -193,53 +248,24 @@ fun MoreScreen(
             },
             MoreItem("同", CourseBlue, "数据同步", "课表、成绩、考试、电费", "立即同步") { onNavigate(Routes.SYNC) }
         ),
-        "学习空间" to listOf(
-            MoreItem(
-                badge = "习",
-                badgeColor = CourseBlue,
-                icon = Icons.Outlined.MenuBook,
-                title = "学习通",
-                subtitle = "作业、考试与签到提醒"
-            ) { onNavigate(Routes.CHAOXING) },
-            MoreItem(
-                badge = "智",
-                badgeColor = CourseTeal,
-                icon = Icons.Outlined.OndemandVideo,
-                title = "智慧树",
-                subtitle = "网课进度、见面课签到与挂课助手"
-            ) { onNavigate(Routes.ZHIHUISHU) },
-            MoreItem("绩", CourseLavender, "成绩查询", "学期成绩与绩点", null) { onNavigate(Routes.GRADES) },
-            MoreItem("考", CourseRose, "考试安排", "考场与考试时间", null) { onNavigate(Routes.EXAMS) },
-            MoreItem("教", CourseTeal, "空闲教室", "按教学楼查询空教室", null) { onNavigate(Routes.CLASSROOMS) },
-            MoreItem("告", CourseRose, "通知公告", "教务通知与教学安排", null) { onNavigate(Routes.NOTICES) },
-            MoreItem("图", CourseBlue, "图书馆空位", "座位余量与预约入口", null) { onNavigate(Routes.LIBRARY) },
-            MoreItem("厅", CourseTeal, "网上办事大厅", "教务 / 校园卡 / 通知等官方入口", null) { onNavigate(Routes.EHALL) }
-        ),
-        "生活服务" to listOf(
-            MoreItem("电", WarningAmber, "电费查询", "照明 / 空调分项用电", null) { onNavigate(Routes.ELECTRICITY) },
-            MoreItem("卡", TealPrimary, "校园卡", "余额与消费流水", null) { onNavigate(Routes.CAMPUS_CARD) },
-            MoreItem("洗", CourseBlue, "U净洗衣", "查询洗衣机空闲状态", null) { onNavigate(Routes.LAUNDRY) },
-            MoreItem("水", CourseTeal, "慧生活798", "余额 / 设备 / 一键启动", null) { onNavigate(Routes.WATER) },
-            MoreItem(
-                "跑",
-                CourseRose,
-                "校园跑进度",
-                "本地打卡与目标跟踪 · 闪动校园只读同步（预留）",
-                null
-            ) { onNavigate(Routes.RUN) }
-        ),
-        // v5 T3：设置类入口单独成组，并把「液态玻璃画质」放到组内第一行——
-        // 滚到这里一眼就能看到，右侧胶囊直接回显当前档位（强 / 均衡（默认）/ 精简）。
-        "更多设置" to listOf(
+        "外观与提醒" to listOf(
             MoreItem(
                 badge = "玻",
                 badgeColor = CourseBlue,
                 icon = Icons.Outlined.BlurOn,
-                title = "液态玻璃画质",
+                title = "液态玻璃画质档位",
                 subtitle = "强 / 均衡（默认）/ 精简三档 · 低版本自动降级静态玻璃",
                 trailing = liquidGlassQuality.displayName,
                 trailingPill = true
             ) { showGlassQuality = true },
+            MoreItem(
+                badge = "节",
+                badgeColor = CourseRose,
+                icon = Icons.Outlined.Celebration,
+                title = "节日限定主题开关（圣诞 / 农历新年）",
+                subtitle = "仅在特定节日期间开放，关闭后立刻恢复常规主题；不影响农历 / 节气问候",
+                switchValue = seasonalThemeEnabled
+            ) { AppContainer.preferences.seasonalThemeEnabled = !seasonalThemeEnabled },
             MoreItem(
                 badge = "醒",
                 badgeColor = TealPrimary,
@@ -247,26 +273,41 @@ fun MoreScreen(
                 title = "通知与实况胶囊",
                 subtitle = "课程提醒 · 出分提醒 · 设备空闲 · 电费预警 · 流体云/超级岛适配",
                 trailing = "设置"
-            ) { showAlertSettings = true },
+            ) { showAlertSettings = true }
+        ),
+        "扩展与关于" to listOf(
+            MoreItem(
+                badge = "API",
+                badgeColor = CourseTeal,
+                icon = Icons.Outlined.AutoAwesome,
+                title = "API 密钥与外部增强（AI 识别 · 快递查单）",
+                subtitle = "可选免费 BYOK：AI 识别 + 快递鸟 / 阿里云查单 API，密钥本地加密",
+                trailing = if (
+                    AppContainer.aiConfigStore.isReady ||
+                    AppContainer.parcelApiConfigStore.isReady
+                ) "已启用" else "去配置"
+            ) { onNavigate(Routes.AI_SETTINGS) },
             MoreItem(
                 badge = "配",
                 badgeColor = WarningAmber,
                 icon = Icons.Outlined.Tune,
-                title = "高级配置",
+                title = "高级配置（电费 / 798）",
                 subtitle = "电费 / 798一键启停（U净已免配置）",
                 trailing = "设置"
             ) { onNavigate(Routes.ADVANCED_CONFIG) },
             MoreItem(
                 badge = "隐",
                 badgeColor = Color(0xFF607D8B),
+                icon = Icons.Outlined.PrivacyTip,
                 title = "隐私说明",
                 subtitle = "凭据如何保存在本机"
             ) { onNavigate(Routes.PRIVACY) },
             MoreItem(
                 badge = "关",
                 badgeColor = Color(0xFF607D8B),
+                icon = Icons.Outlined.Info,
                 title = "关于 冻小梨",
-                subtitle = "v${BuildConfig.VERSION_NAME} · 仅限校内网使用"
+                subtitle = "v${BuildConfig.VERSION_NAME} · 纯本地校园聚合"
             ) { onNavigate(Routes.ABOUT) }
         )
     )
@@ -354,37 +395,17 @@ fun MoreScreen(
             }
         }
 
+        item(key = "study_grid") {
+            MoreGridGroup(title = "学习与教务", items = studyGrid, columns = 4)
+        }
+
+        item(key = "life_grid") {
+            MoreGridGroup(title = "校园生活", items = lifeGrid, columns = 3)
+        }
+
         groups.forEach { (title, items) ->
             item(key = title) {
                 MoreGroup(title = title, items = items)
-            }
-        }
-
-        item(key = "privacy_note") {
-            AppCard(containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.06f)) {
-                Row(verticalAlignment = Alignment.Top) {
-                    Icon(
-                        imageVector = Icons.Outlined.Lock,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .padding(top = 1.dp)
-                            .size(18.dp)
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Column {
-                        Text(
-                            text = "密码默认不保存",
-                            style = MaterialTheme.typography.titleSmall
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = "登录在官方网页中完成，App 默认仅保存加密后的会话 Cookie。只有你在「自动登录」里主动开启，才会用 Android Keystore 加密保存账号密码。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
             }
         }
 
@@ -417,7 +438,7 @@ fun MoreScreen(
                     StatusDot(MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), size = 5.dp)
                     Spacer(Modifier.width(5.dp))
                     Text(
-                        text = "仅在校园网环境可用",
+                        text = "课表 · 成绩 · 校园生活，凭据仅保存在本机",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                     )
@@ -458,6 +479,47 @@ private fun MoreGroup(title: String, items: List<MoreItem>) {
                     MoreRow(item)
                     if (index != items.lastIndex) {
                         ThinDivider(Modifier.padding(start = MoreDividerInset))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 液态玻璃宫格分组：固定列数的彩色圆角矢量图标 + 短标题。
+ * 与 [MoreGroup] 一样只使用普通背景 / 渐变 / 1dp 描边，不产生离屏模糊图层。
+ */
+@Composable
+private fun MoreGridGroup(title: String, items: List<MoreGridItem>, columns: Int) {
+    Column {
+        SectionHeader(title = title)
+        Spacer(Modifier.height(10.dp))
+        AppCard(contentPadding = 0.dp) {
+            Column(Modifier.padding(vertical = 4.dp)) {
+                items.chunked(columns).forEach { rowItems ->
+                    Row(Modifier.fillMaxWidth()) {
+                        rowItems.forEach { item ->
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable(onClick = item.onClick)
+                                    .padding(vertical = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                IconBadge(icon = item.icon, color = item.color, size = 42.dp)
+                                Spacer(Modifier.height(7.dp))
+                                Text(
+                                    text = item.title,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        repeat(columns - rowItems.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             }
@@ -818,7 +880,13 @@ private fun MoreRow(item: MoreItem) {
                 )
             }
         }
-        if (item.trailing != null) {
+        if (item.switchValue != null) {
+            Spacer(Modifier.width(8.dp))
+            Switch(
+                checked = item.switchValue == true,
+                onCheckedChange = { item.onClick() }
+            )
+        } else if (item.trailing != null) {
             Spacer(Modifier.width(8.dp))
             if (item.trailingPill) {
                 // 当前档位 / 状态用轻量胶囊回显：比裸文字更容易在分组里被扫到。
@@ -832,12 +900,14 @@ private fun MoreRow(item: MoreItem) {
                 )
             }
         }
-        Spacer(Modifier.width(6.dp))
-        Text(
-            text = "›",
-            fontSize = 19.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-        )
+        if (item.switchValue == null) {
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "›",
+                fontSize = 19.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+            )
+        }
     }
 }
 

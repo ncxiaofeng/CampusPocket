@@ -24,6 +24,21 @@
 	<string>????</string>
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.ecut.campuspocket.deeplink</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>campuspocket</string>
+			</array>
+		</dict>
+	</array>
+	<key>FlutterDeepLinkingEnabled</key>
+	<false/>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>LSApplicationQueriesSchemes</key>
@@ -31,8 +46,15 @@
 		<string>alipays</string>
 		<string>alipay</string>
 		<string>atrust</string>
+		<string>cainiao</string>
 		<string>cpdaily</string>
 		<string>mqqapi</string>
+		<string>openapp.jdmobile</string>
+		<string>pinduoduo</string>
+		<string>shortcuts</string>
+		<string>snssdk1128</string>
+		<string>taobao</string>
+		<string>tbopen</string>
 	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>

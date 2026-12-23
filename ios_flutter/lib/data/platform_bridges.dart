@@ -118,6 +118,105 @@ class OfflineOcrBridge {
   }
 }
 
+/// iOS 亮码页屏幕亮度 / 防息屏原生通道封装。
+///
+/// 进入身份码亮码页时把 `UIScreen.main.brightness` 提到 0.95 并开启
+/// `isIdleTimerDisabled`；退出 / 退后台立即恢复原始亮度与息屏策略。
+class ScreenBrightnessBridge {
+  static const MethodChannel _channel = MethodChannel(
+    'com.ecut.campuspocket/screen',
+  );
+
+  static Future<void> setBrightness(double value) async {
+    try {
+      await _channel.invokeMethod<void>('setBrightness', {
+        'value': value.clamp(0.0, 1.0),
+      });
+    } on MissingPluginException {
+      // 非 iOS 或测试环境忽略
+    } catch (_) {}
+  }
+
+  /// 恢复进入亮码页前保存的原始亮度。
+  static Future<void> restoreBrightness() async {
+    try {
+      await _channel.invokeMethod<void>('restoreBrightness');
+    } on MissingPluginException {
+      // 非 iOS 或测试环境忽略
+    } catch (_) {}
+  }
+
+  static Future<void> setKeepAwake(bool enabled) async {
+    try {
+      await _channel.invokeMethod<void>('setKeepAwake', {
+        'enabled': enabled,
+      });
+    } on MissingPluginException {
+      // 非 iOS 或测试环境忽略
+    } catch (_) {}
+  }
+
+  /// 进入亮码页：提亮 + 保持常亮。
+  static Future<void> raiseForIdentityCode() async {
+    await setBrightness(0.95);
+    await setKeepAwake(true);
+  }
+
+  /// 离开亮码页 / 退后台：恢复亮度 + 允许息屏。
+  static Future<void> restoreAfterIdentityCode() async {
+    await restoreBrightness();
+    await setKeepAwake(false);
+  }
+}
+
+/// iOS 快递深链（`campuspocket://parcel/...`）原生通道封装。
+///
+/// - 冷启动：`getInitialLink` 取出原生暂存的 URL；
+/// - 运行中：原生通过 `open` 方法把新 URL 推给 Dart 侧已注册的回调。
+class ParcelLinkBridge {
+  static const MethodChannel _channel = MethodChannel(
+    'com.ecut.campuspocket/parcel_links',
+  );
+
+  static Future<void> Function(String url)? _handler;
+
+  /// 注册运行中深链回调；传 null 表示注销。
+  static void setHandler(Future<void> Function(String url)? handler) {
+    _handler = handler;
+    try {
+      _channel.setMethodCallHandler(handler == null ? null : _onCall);
+    } on MissingPluginException {
+      // 非 iOS 或测试环境忽略
+    } catch (_) {}
+  }
+
+  static Future<dynamic> _onCall(MethodCall call) async {
+    if (call.method == 'open') {
+      final url = call.arguments?.toString() ?? '';
+      final handler = _handler;
+      if (url.isNotEmpty && handler != null) {
+        try {
+          await handler(url);
+        } catch (_) {}
+      }
+    }
+    return null;
+  }
+
+  /// 取出 App 冷启动时收到的深链 URL（消费一次）。
+  static Future<String?> getInitialLink() async {
+    try {
+      final raw = await _channel.invokeMethod<String>('getInitialLink');
+      final clean = raw?.trim() ?? '';
+      return clean.isEmpty ? null : clean;
+    } on MissingPluginException {
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
 /// iOS ActivityKit 灵动岛 / 锁屏实况活动原生通道封装。
 ///
 /// 纯本地驱动，不依赖 APNs 远程推送。Dart 层仅传递课程倒计时元数据，

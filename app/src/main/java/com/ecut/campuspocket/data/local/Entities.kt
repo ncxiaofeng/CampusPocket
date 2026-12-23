@@ -102,6 +102,59 @@ data class ExamEntity(
 )
 
 /**
+ * 快递取件聚合记录（v6 新增）。
+ *
+ * 一张卡片 = 一个包裹：完整单号 / 单号后 4 位 / 承运商 / 取件码 / 驿站名 / 状态 / 近期轨迹。
+ * 同一包裹的多渠道（短信、通知、WebView 同步、剪贴板、分享、手动）由
+ * `ParcelMerger` 三级去重合单后落到同一条记录，不新增重复卡片。
+ *
+ * 字段全部用字符串存储枚举（`status` / `platform` / `rawSource`），
+ * 便于 Room 显式迁移与向前兼容；未知值由 `ParcelRecord` 映射层安全回退。
+ */
+@Entity(
+    tableName = "parcels",
+    indices = [
+        Index("trackingNo"),
+        Index("trackingTail4"),
+        Index("pickupCode"),
+        Index("stationName"),
+        Index("status")
+    ]
+)
+data class ParcelEntity(
+    /** UUID 主键。 */
+    @PrimaryKey val id: String,
+    val trackingNo: String? = null,
+    /** 单号后 4 位（不含前缀），用于在途记录与取件通知合单。 */
+    val trackingTail4: String? = null,
+    val carrierCode: String? = null,
+    /** 电商 / 驿站来源平台：TAOBAO_CAINIAO / PDD / JD / DOUYIN / VIPSHOP / OTHER。 */
+    val platform: String = "OTHER",
+    val pickupCode: String? = null,
+    /** 归一化后的驿站名（去省市区 / 学校名 / 括号与标点差异）。 */
+    val stationName: String? = null,
+    /** 短信 / 通知里原始匹配到的驿站名。 */
+    val stationRawName: String? = null,
+    /** IN_TRANSIT / OUT_FOR_DELIVERY / READY_FOR_PICKUP / PICKED_UP。 */
+    val status: String = "IN_TRANSIT",
+    /** 最新一条物流轨迹文案（详情页 / 卡片副标题）。 */
+    val lastTrackSummary: String? = null,
+    /** 近期轨迹列表 JSON（字符串数组），详情页展示。 */
+    val lastTracksJson: String? = null,
+    val lastSyncedAt: Long = 0L,
+    /** 到达驿站 / 快递柜的时间（用于 24h 多渠道去重窗口）。 */
+    val arrivedAt: Long? = null,
+    val pickedUpAt: Long? = null,
+    /** MANUAL / NOTIFICATION / SMS / WEBVIEW_SYNC / CLIPBOARD / SHARE。 */
+    val rawSource: String = "MANUAL",
+    /** 关联的收件手机尾号 4 位。 */
+    val phoneTail4: String? = null,
+    val note: String? = null,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L
+)
+
+/**
  * 成绩缓存（仅课程成绩，不保存学生姓名 / 学号）。
  */
 @Entity(tableName = "grades")

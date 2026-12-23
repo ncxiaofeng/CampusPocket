@@ -3,6 +3,8 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 
+import '../../core/calendar_insight.dart';
+
 /// 冻小梨液态玻璃配色与公用视觉组件（支持浅色 / 深色系统主题）。
 class GlassColors {
   static const Color primary = Color(0xFF10B981);
@@ -15,6 +17,17 @@ class GlassColors {
   static const Color purpleGlow = Color(0xFFC4B5FD);
   static const Color danger = Color(0xFFEF4444);
   static const Color warning = Color(0xFFF59E0B);
+
+  // 限时节日主题的克制配色：松绿 / 浆果红 / 香槟金，以及朱砂 / 流金。
+  static const Color christmasPine = Color(0xFF1F5C4A);
+  static const Color christmasPineNight = Color(0xFF0C1A15);
+  static const Color christmasBerry = Color(0xFF9C3344);
+  static const Color champagneGold = Color(0xFFA67C3D);
+  static const Color champagneGlow = Color(0xFFF2DCAE);
+  static const Color lunarVermilion = Color(0xFFB02A2A);
+  static const Color lunarVermilionNight = Color(0xFF1A0E11);
+  static const Color lunarGold = Color(0xFFB07C37);
+  static const Color lunarGoldGlow = Color(0xFFF1D9A8);
 
   static const List<Color> coursePalette = [
     Color(0xFF3B82F6),
@@ -37,16 +50,47 @@ class GlassColors {
       isDark(context) ? mutedDark : mutedLight;
 }
 
-ThemeData buildCampusTheme(Brightness brightness) {
+/// 当前生效的节日主题，通过 [ThemeData.extensions] 下发到所有一二级页面。
+class SeasonalThemeData extends ThemeExtension<SeasonalThemeData> {
+  final SeasonalTheme theme;
+
+  const SeasonalThemeData({this.theme = SeasonalTheme.none});
+
+  bool get isActive => theme != SeasonalTheme.none;
+
+  @override
+  SeasonalThemeData copyWith({SeasonalTheme? theme}) =>
+      SeasonalThemeData(theme: theme ?? this.theme);
+
+  @override
+  SeasonalThemeData lerp(SeasonalThemeData? other, double t) {
+    if (other == null) return this;
+    return SeasonalThemeData(theme: t < 0.5 ? theme : other.theme);
+  }
+}
+
+SeasonalTheme seasonalThemeOf(BuildContext context) =>
+    Theme.of(context).extension<SeasonalThemeData>()?.theme ??
+    SeasonalTheme.none;
+
+ThemeData buildCampusTheme(
+  Brightness brightness, {
+  SeasonalTheme seasonalTheme = SeasonalTheme.none,
+}) {
   final isDark = brightness == Brightness.dark;
+  final baseScheme = ColorScheme.fromSeed(
+    seedColor: GlassColors.primary,
+    brightness: brightness,
+  );
+  final colorScheme = seasonalTheme == SeasonalTheme.none
+      ? baseScheme
+      : _seasonalColorScheme(baseScheme, seasonalTheme, isDark);
   return ThemeData(
     useMaterial3: true,
     brightness: brightness,
-    colorScheme: ColorScheme.fromSeed(
-      seedColor: GlassColors.primary,
-      brightness: brightness,
-    ),
+    colorScheme: colorScheme,
     scaffoldBackgroundColor: Colors.transparent,
+    extensions: [SeasonalThemeData(theme: seasonalTheme)],
     appBarTheme: AppBarTheme(
       backgroundColor: Colors.transparent,
       elevation: 0,
@@ -59,6 +103,102 @@ ThemeData buildCampusTheme(Brightness brightness) {
       ),
     ),
   );
+}
+
+ColorScheme _seasonalColorScheme(
+  ColorScheme base,
+  SeasonalTheme theme,
+  bool isDark,
+) {
+  if (theme == SeasonalTheme.christmas) {
+    if (isDark) {
+      return base.copyWith(
+        primary: const Color(0xFFA8D5BE),
+        onPrimary: const Color(0xFF0A2C22),
+        primaryContainer: const Color(0xFF164A3B),
+        onPrimaryContainer: const Color(0xFFD6EEE0),
+        secondary: const Color(0xFFE8A3A9),
+        onSecondary: const Color(0xFF3C0F16),
+        secondaryContainer: const Color(0xFF5A1E29),
+        onSecondaryContainer: const Color(0xFFFFD9DC),
+        tertiary: const Color(0xFFE8C88E),
+        onTertiary: const Color(0xFF3D2E13),
+        tertiaryContainer: const Color(0xFF5A4524),
+        onTertiaryContainer: const Color(0xFFF8E7C6),
+        surface: const Color(0xFF0C1A15),
+        onSurface: const Color(0xFFDDEAE3),
+        surfaceContainerHighest: const Color(0xFF1F332B),
+        onSurfaceVariant: const Color(0xFFB4C9BF),
+        outline: const Color(0xFF849C91),
+        outlineVariant: const Color(0xFF2C4238),
+      );
+    }
+    return base.copyWith(
+      primary: GlassColors.christmasPine,
+      onPrimary: Colors.white,
+      primaryContainer: const Color(0xFFDCEBE3),
+      onPrimaryContainer: const Color(0xFF0C2E25),
+      secondary: GlassColors.christmasBerry,
+      onSecondary: Colors.white,
+      secondaryContainer: const Color(0xFFF4DCE0),
+      onSecondaryContainer: const Color(0xFF4A1420),
+      tertiary: GlassColors.champagneGold,
+      onTertiary: Colors.white,
+      tertiaryContainer: const Color(0xFFF3E7D2),
+      onTertiaryContainer: const Color(0xFF3A2A12),
+      surface: const Color(0xFFF7FBF8),
+      onSurface: const Color(0xFF18251F),
+      surfaceContainerHighest: const Color(0xFFE4EEE8),
+      onSurfaceVariant: const Color(0xFF56665D),
+      outline: const Color(0xFF73857B),
+      outlineVariant: const Color(0xFFD2E0D7),
+    );
+  }
+  if (theme == SeasonalTheme.lunarNewYear) {
+    if (isDark) {
+      return base.copyWith(
+        primary: const Color(0xFFE8C48C),
+        onPrimary: const Color(0xFF38270E),
+        primaryContainer: const Color(0xFF5A2626),
+        onPrimaryContainer: const Color(0xFFFFE1D6),
+        secondary: const Color(0xFFD97777),
+        onSecondary: const Color(0xFF3C0F12),
+        secondaryContainer: const Color(0xFF6A1F23),
+        onSecondaryContainer: const Color(0xFFFFD9D6),
+        tertiary: const Color(0xFFF0D5AA),
+        onTertiary: const Color(0xFF3D2A10),
+        tertiaryContainer: const Color(0xFF5A3E1F),
+        onTertiaryContainer: const Color(0xFFF8E7C6),
+        surface: const Color(0xFF1A0E11),
+        onSurface: const Color(0xFFF3E6DC),
+        surfaceContainerHighest: const Color(0xFF32201F),
+        onSurfaceVariant: const Color(0xFFD4BBB1),
+        outline: const Color(0xFFA8887B),
+        outlineVariant: const Color(0xFF3E2928),
+      );
+    }
+    return base.copyWith(
+      primary: GlassColors.lunarVermilion,
+      onPrimary: Colors.white,
+      primaryContainer: const Color(0xFFF5DADA),
+      onPrimaryContainer: const Color(0xFF471313),
+      secondary: GlassColors.lunarGold,
+      onSecondary: Colors.white,
+      secondaryContainer: const Color(0xFFF4E4C8),
+      onSecondaryContainer: const Color(0xFF3F2A0E),
+      tertiary: const Color(0xFF8F1F1F),
+      onTertiary: Colors.white,
+      tertiaryContainer: const Color(0xFFF2D3D3),
+      onTertiaryContainer: const Color(0xFF400D0D),
+      surface: const Color(0xFFFFFBF6),
+      onSurface: const Color(0xFF2B1D19),
+      surfaceContainerHighest: const Color(0xFFF2E6DA),
+      onSurfaceVariant: const Color(0xFF6A5549),
+      outline: const Color(0xFF8C7769),
+      outlineVariant: const Color(0xFFE5D4C5),
+    );
+  }
+  return base;
 }
 
 /// 动态实景天气 + 流体光斑渐变背景（支持深浅色与小/中/大雨雪分级）。
@@ -75,6 +215,7 @@ class CampusBackdrop extends StatefulWidget {
 class _CampusBackdropState extends State<CampusBackdrop>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
+  SeasonalTheme _seasonalTheme = SeasonalTheme.none;
 
   @override
   void initState() {
@@ -83,17 +224,31 @@ class _CampusBackdropState extends State<CampusBackdrop>
       vsync: this,
       duration: const Duration(seconds: 12),
     );
-    if (widget.weatherCode != null) {
-      _controller.repeat();
+    _syncAnimation();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final next = seasonalThemeOf(context);
+    if (next != _seasonalTheme) {
+      _seasonalTheme = next;
+      _syncAnimation();
     }
   }
 
   @override
   void didUpdateWidget(covariant CampusBackdrop oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.weatherCode != null && !_controller.isAnimating) {
+    _syncAnimation();
+  }
+
+  void _syncAnimation() {
+    final shouldAnimate =
+        widget.weatherCode != null || _seasonalTheme != SeasonalTheme.none;
+    if (shouldAnimate && !_controller.isAnimating) {
       _controller.repeat();
-    } else if (widget.weatherCode == null && _controller.isAnimating) {
+    } else if (!shouldAnimate && _controller.isAnimating) {
       _controller.stop();
     }
   }
@@ -108,7 +263,12 @@ class _CampusBackdropState extends State<CampusBackdrop>
   Widget build(BuildContext context) {
     final isDark = GlassColors.isDark(context);
     final code = widget.weatherCode;
-    final colors = _skyColorsForCode(code, isDark);
+    final seasonal = _seasonalTheme;
+    final baseColors = _skyColorsForCode(code, isDark);
+    final colors = seasonal == SeasonalTheme.none
+        ? baseColors
+        : _seasonalSkyColors(baseColors, code, seasonal, isDark);
+    final glows = _glowColors(seasonal, isDark);
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 800),
@@ -124,26 +284,17 @@ class _CampusBackdropState extends State<CampusBackdrop>
           Positioned(
             top: -90,
             right: -70,
-            child: _GlowCircle(
-              size: 280,
-              color: isDark ? const Color(0x3310B981) : const Color(0x5534D399),
-            ),
+            child: _GlowCircle(size: 280, color: glows[0]),
           ),
           Positioned(
             bottom: 160,
             left: -110,
-            child: _GlowCircle(
-              size: 320,
-              color: isDark ? const Color(0x338B5CF6) : const Color(0x55C4B5FD),
-            ),
+            child: _GlowCircle(size: 320, color: glows[1]),
           ),
           Positioned(
             top: 300,
             right: -40,
-            child: _GlowCircle(
-              size: 220,
-              color: isDark ? const Color(0x2A38BDF8) : const Color(0x447DD3FC),
-            ),
+            child: _GlowCircle(size: 220, color: glows[2]),
           ),
           if (code != null)
             Positioned.fill(
@@ -162,10 +313,99 @@ class _CampusBackdropState extends State<CampusBackdrop>
                 ),
               ),
             ),
+          // 节日的暖金微光 / 柔雪与流金只叠在底层天气之上、所有文字与卡片之下，
+          // 不拦截触摸，也不会盖住任何内容；全部是柔光与微粒，不画任何线条。
+          if (seasonal != SeasonalTheme.none)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: AnimatedBuilder(
+                  animation: _controller,
+                  builder: (_, __) => CustomPaint(
+                    painter: _SeasonalAtmospherePainter(
+                      progress: _controller.value,
+                      theme: seasonal,
+                      isDark: isDark,
+                    ),
+                  ),
+                ),
+              ),
+            ),
           widget.child,
         ],
       ),
     );
+  }
+
+  static List<Color> _glowColors(SeasonalTheme theme, bool isDark) {
+    switch (theme) {
+      case SeasonalTheme.christmas:
+        return isDark
+            ? const [
+                Color(0x4DF2DCAE),
+                Color(0x3D1F5C4A),
+                Color(0x339C3344),
+              ]
+            : const [
+                Color(0x44F2DCAE),
+                Color(0x331F5C4A),
+                Color(0x229C3344),
+              ];
+      case SeasonalTheme.lunarNewYear:
+        return isDark
+            ? const [
+                Color(0x4DF1D9A8),
+                Color(0x4DB02A2A),
+                Color(0x30B07C37),
+              ]
+            : const [
+                Color(0x44F1D9A8),
+                Color(0x33B02A2A),
+                Color(0x2EB07C37),
+              ];
+      case SeasonalTheme.none:
+        return isDark
+            ? const [
+                Color(0x3310B981),
+                Color(0x338B5CF6),
+                Color(0x2A38BDF8),
+              ]
+            : const [
+                Color(0x5534D399),
+                Color(0x55C4B5FD),
+                Color(0x447DD3FC),
+              ];
+    }
+  }
+
+  static List<Color> _seasonalBaseColors(SeasonalTheme theme, bool isDark) {
+    switch (theme) {
+      case SeasonalTheme.christmas:
+        return isDark
+            ? const [Color(0xFF081511), Color(0xFF0D221A), Color(0xFF1A2A20)]
+            : const [Color(0xFFF5F9F5), Color(0xFFEDF4EF), Color(0xFFF8F2EA)];
+      case SeasonalTheme.lunarNewYear:
+        return isDark
+            ? const [Color(0xFF1A0D10), Color(0xFF241216), Color(0xFF2C1815)]
+            : const [Color(0xFFFFF9F3), Color(0xFFFCF0E6), Color(0xFFF8E5DB)];
+      case SeasonalTheme.none:
+        return const [];
+    }
+  }
+
+  static List<Color> _seasonalSkyColors(
+    List<Color> weatherColors,
+    int? weatherCode,
+    SeasonalTheme theme,
+    bool isDark,
+  ) {
+    final base = _seasonalBaseColors(theme, isDark);
+    if (base.isEmpty) return weatherColors;
+    if (weatherCode == null) return base;
+    final blend = isDark ? 0.52 : 0.44;
+    return [
+      for (var i = 0; i < 3; i++)
+        Color.lerp(weatherColors[i], base[i], blend) ?? weatherColors[i],
+    ];
   }
 
   static List<Color> _skyColorsForCode(int? code, bool isDark) {
@@ -319,6 +559,136 @@ class _WeatherAtmospherePainter extends CustomPainter {
         oldDelegate.weatherCode != weatherCode ||
         oldDelegate.isDark != isDark ||
         oldDelegate.isNight != isNight;
+  }
+}
+
+class _SeasonalAtmospherePainter extends CustomPainter {
+  final double progress;
+  final SeasonalTheme theme;
+  final bool isDark;
+
+  const _SeasonalAtmospherePainter({
+    required this.progress,
+    required this.theme,
+    required this.isDark,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (theme == SeasonalTheme.none) return;
+    final t = progress * 12.0;
+    if (theme == SeasonalTheme.christmas) {
+      _glow(
+        canvas,
+        Offset(size.width * 0.16, size.height * 0.08),
+        size.width * 0.86,
+        GlassColors.champagneGlow,
+        isDark ? 0.20 : 0.12,
+      );
+      _glow(
+        canvas,
+        Offset(size.width * 0.90, size.height * 0.58),
+        size.width * 0.82,
+        GlassColors.christmasPine,
+        isDark ? 0.18 : 0.09,
+      );
+      _glow(
+        canvas,
+        Offset(size.width * 0.62, size.height * 0.30),
+        size.width * 0.42,
+        GlassColors.christmasBerry,
+        isDark ? 0.08 : 0.05,
+      );
+      // 轻柔小雪：只画极小的柔焦雪粒，不画线、不挡文字。
+      final paint = Paint()..style = PaintingStyle.fill;
+      final snowColor = isDark ? const Color(0xFFF4ECDD) : Colors.white;
+      for (var i = 0; i < 32; i++) {
+        final h1 = _frac(math.sin(i * 12.9898 + 1.23) * 43758.5453);
+        final h2 = _frac(math.sin(i * 78.233 + 4.56) * 24634.6345);
+        final depth = 0.35 + 0.65 * _frac(math.sin(i * 39.425 + 7.89) * 19532.1);
+        final yProg = (h2 + t * (0.008 + 0.012 * depth)) % 1.12 - 0.06;
+        final sway = math.sin(t * 0.55 + h1 * 6.28) * size.width * 0.022;
+        paint.color = snowColor.withValues(
+          alpha: (isDark ? 0.23 : 0.18) * (0.40 + 0.60 * depth),
+        );
+        canvas.drawCircle(
+          Offset(h1 * size.width + sway, yProg * size.height),
+          0.8 + 1.4 * depth,
+          paint,
+        );
+      }
+      return;
+    }
+
+    _glow(
+      canvas,
+      Offset(size.width * 0.18, size.height * 0.10),
+      size.width * 0.82,
+      GlassColors.lunarVermilion,
+      isDark ? 0.14 : 0.08,
+    );
+    _glow(
+      canvas,
+      Offset(size.width * 0.84, size.height * 0.44),
+      size.width * 0.70,
+      GlassColors.lunarGoldGlow,
+      isDark ? 0.18 : 0.13,
+    );
+    _glow(
+      canvas,
+      Offset(size.width * 0.56, size.height * 0.88),
+      size.width * 0.80,
+      GlassColors.lunarVermilion,
+      isDark ? 0.10 : 0.06,
+    );
+    // 流金微粒：缓慢上浮的细金尘，数量与透明度都刻意压得很轻。
+    final paint = Paint()..style = PaintingStyle.fill;
+    final dustColor = isDark
+        ? const Color(0xFFF1D9A8)
+        : const Color(0xFFD9B36D);
+    for (var i = 0; i < 24; i++) {
+      final h1 = _frac(math.sin(i * 21.137 + 2.7) * 15731.743);
+      final h2 = _frac(math.sin(i * 63.991 + 5.1) * 29371.117);
+      final depth = 0.35 + 0.65 * _frac(math.sin(i * 17.351 + 1.4) * 8137.77);
+      final yProg = (h2 - t * (0.010 + 0.015 * depth)) % 1.12;
+      final sway = math.sin(t * 0.45 + h1 * 6.28) * size.width * 0.018;
+      paint.color = dustColor.withValues(
+        alpha: (isDark ? 0.28 : 0.22) * (0.40 + 0.60 * depth),
+      );
+      canvas.drawCircle(
+        Offset(h1 * size.width + sway, yProg * size.height),
+        0.7 + 1.0 * depth,
+        paint,
+      );
+    }
+  }
+
+  void _glow(
+    Canvas canvas,
+    Offset center,
+    double radius,
+    Color color,
+    double alpha,
+  ) {
+    final paint = Paint()
+      ..shader = RadialGradient(
+        colors: [
+          color.withValues(alpha: alpha),
+          color.withValues(alpha: 0),
+        ],
+        stops: const [0, 0.78],
+        radius: 0.78,
+      ).createShader(Rect.fromCircle(center: center, radius: radius));
+    canvas.drawCircle(center, radius, paint);
+  }
+
+  static double _frac(double v) => v - v.floorToDouble();
+
+  @override
+  bool shouldRepaint(covariant _SeasonalAtmospherePainter oldDelegate) {
+    return oldDelegate.progress != progress ||
+        oldDelegate.theme != theme ||
+        oldDelegate.isDark != isDark;
   }
 }
 
@@ -925,9 +1295,8 @@ class _NavTabButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = GlassColors.isDark(context);
     final color = selected
-        ? (isDark ? GlassColors.primaryLight : GlassColors.primary)
+        ? Theme.of(context).colorScheme.primary
         : GlassColors.muted(context);
     return InkWell(
       onTap: onTap,
@@ -961,7 +1330,7 @@ class _GlassAddIsland extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     const size = LiquidGlassBottomBar.addIslandSize;
-    final iconColor = isDark ? GlassColors.primaryLight : GlassColors.primary;
+    final iconColor = Theme.of(context).colorScheme.primary;
 
     return Container(
       width: size,

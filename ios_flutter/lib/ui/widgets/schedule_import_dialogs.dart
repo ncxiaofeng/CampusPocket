@@ -7,6 +7,7 @@ import '../../core/schedule_text_parser.dart';
 import '../../core/semester_config.dart';
 import '../../data/models.dart';
 import '../../data/platform_bridges.dart';
+import '../screens/ai_settings_screen.dart';
 import '../theme/glass_theme.dart';
 
 const _dayLabels = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
@@ -450,6 +451,7 @@ Future<void> showSmartImportReviewDialog({
   final messenger = ScaffoldMessenger.of(context);
   final rawCtrl = TextEditingController(text: initialRawText);
   var showRawEditor = false;
+  var aiBusy = false;
   var drafts = ScheduleTextParser.parse(
     initialRawText,
     defaultKindHint: defaultKindHint,
@@ -462,6 +464,48 @@ Future<void> showSmartImportReviewDialog({
       builder: (ctx, setState) {
         final selectedCount =
             drafts.where((d) => d.selected && d.title.trim().isNotEmpty).length;
+
+        Future<void> runAiEnhance() async {
+          if (!appState.aiReady) {
+            if (ctx.mounted) {
+              await Navigator.of(ctx).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => AiSettingsScreen(appState: appState),
+                ),
+              );
+            }
+            if (!appState.aiReady) {
+              messenger.showSnackBar(
+                const SnackBar(
+                  content: Text('请先在「AI 识别设置」中填写免费 API Key'),
+                ),
+              );
+              return;
+            }
+          }
+          if (aiBusy) return;
+          setState(() => aiBusy = true);
+          try {
+            final result = await appState.parseScheduleTextWithAi(
+              rawCtrl.text.trim(),
+            );
+            if (!ctx.mounted) return;
+            setState(() {
+              drafts = result;
+              aiBusy = false;
+            });
+            messenger.showSnackBar(
+              SnackBar(content: Text('AI 增强识别出 ${result.length} 条待审核')),
+            );
+          } catch (e) {
+            if (!ctx.mounted) return;
+            setState(() => aiBusy = false);
+            messenger.showSnackBar(
+              SnackBar(content: Text('AI 识别失败，已保留本地解析：$e')),
+            );
+          }
+        }
+
         return AlertDialog(
           insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
           title: Column(
@@ -507,6 +551,24 @@ Future<void> showSmartImportReviewDialog({
                         child: Text(showRawEditor ? '收起原文' : '编辑原文重解析'),
                       ),
                     ],
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: aiBusy ? null : runAiEnhance,
+                        icon: const Icon(Icons.auto_awesome_rounded, size: 16),
+                        label: Text(
+                          aiBusy
+                              ? 'AI 识别中…'
+                              : (appState.aiReady
+                                  ? 'AI 增强识别（可选免费 BYOK）'
+                                  : 'AI 增强识别 · 免费申请 API Key'),
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    ),
                   ),
                   if (drafts.length >= 2)
                     Padding(

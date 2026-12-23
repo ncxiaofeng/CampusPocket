@@ -26,6 +26,11 @@
         android:maxSdkVersion="32" />
     <!-- 仅用于扫描慧生活798设备二维码；图片只在本地识别，不上传 -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!--
+        可选短信扫描：仅在用户主动点击「扫描近期短信」时运行时申请，只读近 14 天收件箱中
+        命中快递闸门的取件短信；拒绝后仍可用通知监听 / 剪贴板 / 分享导入。
+    -->
+    <uses-permission android:name="android.permission.READ_SMS" />
     <!-- 智慧树贴边悬浮挂课：悬浮窗 + specialUse 前台服务常驻播放 -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -42,6 +47,64 @@
         <package android:name="com.sangfor.trustclient" />
         <!-- 仅用于校园跑页一键跳转闪动校园 App，不读取其私有目录或数据库 -->
         <package android:name="com.huachenjie.shandong_school" />
+
+        <!--
+            快递取件：Android 11+ 包可见性声明，确保 resolveActivity 能发现电商 / 驿站 App，
+            并在用户显式点击「去官方 App」时按 fallbackSchemes 顺序唤起。
+        -->
+        <package android:name="com.taobao.taobao" />
+        <package android:name="com.taobao.taobao.lite" />
+        <package android:name="com.cainiao.wireless" />
+        <package android:name="com.xunmeng.pinduoduo" />
+        <package android:name="com.eg.android.AlipayGphone" />
+        <package android:name="com.jingdong.app.mall" />
+        <package android:name="com.jingdong.app.mall.lite" />
+        <package android:name="com.ss.android.ugc.aweme" />
+        <package android:name="com.ss.android.ugc.aweme.lite" />
+        <package android:name="com.achievo.vipshop" />
+        <package android:name="com.sf.activity" />
+        <package android:name="com.sf.activity.lite" />
+        <package android:name="com.fengchao.app" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="tbopen" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="taobao" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="cainiao" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="pinduoduo" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="alipays" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="openapp.jdmobile" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="snssdk1128" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="aweme" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="vipshop" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="sfexpress" />
+        </intent>
     </queries>
 
     <application
@@ -92,7 +155,44 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="campuspocket" android:host="claim" />
             </intent-filter>
+            <!--
+                快递取件深链：campuspocket://parcel/home（主页）与
+                campuspocket://parcel/codes（双平台亮码页，可带 ?provider=pdd）。
+                供实况通知点击、桌面快捷方式与外部跳转使用。
+            -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="campuspocket" android:host="parcel" />
+            </intent-filter>
+            <!-- 系统分享快递文本：其他 App 分享 text/plain 到冻小梨，导入快递页解析。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <!-- 桌面长按静态快捷方式「快递亮双码」。 -->
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
+
+        <!--
+            零 Root 快递取件通知抓码服务：
+            - 白名单包名 + 快递关键词 + 解析器三重过滤，非快递通知直接丢弃；
+            - 只读通知文本，不读取验证码 / 银行信息，不修改 / 清除通知；
+            - 必须由用户在系统「通知使用权」中主动开启。
+        -->
+        <service
+            android:name=".service.ParcelNotificationListenerService"
+            android:exported="false"
+            android:label="@string/parcel_notification_listener_label"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
 
         <service
             android:name=".service.ZhihuishuFloatingService"

@@ -13,10 +13,18 @@ import 'core/schedule_adjustments.dart';
 import 'core/schedule_exam_fusion.dart';
 import 'core/schedule_text_parser.dart';
 import 'core/semester_config.dart';
+import 'data/ai/ai_config_store.dart';
+import 'data/ai/ai_schedule_parser_client.dart';
 import 'data/auth_repository.dart';
 import 'data/claim_client.dart';
 import 'data/claim_device_key.dart';
 import 'data/models.dart';
+import 'data/parcel/parcel_api_config.dart';
+import 'data/parcel/parcel_deep_link.dart';
+import 'data/parcel/parcel_models.dart';
+import 'data/parcel/parcel_preferences.dart';
+import 'data/parcel/parcel_repository.dart';
+import 'data/parcel/parcel_web_track_extractor.dart';
 import 'data/platform_bridges.dart';
 import 'data/runtime_config.dart';
 import 'data/secure_vault.dart';
@@ -39,6 +47,9 @@ import 'network/weather_client.dart';
 class CampusAppState extends ChangeNotifier {
   CampusAppState({SecureVault? vault})
     : _vault = vault ?? KeychainSecureVault() {
+    // 初始化前先用内存兜底，保证 widget 渲染烟雾测试 / 冷启动首帧也能安全读取快递状态。
+    parcelPreferences = ParcelPreferences();
+    parcelRepository = ParcelRepository(preferences: parcelPreferences);
     authRepository = AuthRepository(_vault);
     runtimeConfigStore = RuntimeConfigStore(_vault);
     credentialVault = CredentialVault(_vault);
@@ -87,8 +98,8 @@ class CampusAppState extends ChangeNotifier {
     updateChecker = UpdateChecker(httpClient);
   }
 
-  static const String appVersion = '0.7.8';
-  static const int appBuildNumber = 25;
+  static const String appVersion = '0.8.0';
+  static const int appBuildNumber = 29;
 
   static const String _kCoursesCache = 'cp_cache_courses_v1';
   static const String _kGradesCache = 'cp_cache_grades_v1';
@@ -105,6 +116,7 @@ class CampusAppState extends ChangeNotifier {
   static const String _kZhihuishuAutoQuiz = 'zhs_auto_quiz_v1';
   static const String _kHuiLifeScanned = 'cp_huilife_scanned_devices_v1';
   static const String _kHuiLifeUid = 'cp_huilife_uid_v1';
+  static const String _kSeasonalThemeEnabled = 'cp_pref_seasonal_theme_enabled_v1';
 
   final SecureVault _vault;
   late final AuthRepository authRepository;
@@ -142,10 +154,29 @@ class CampusAppState extends ChangeNotifier {
   SharedPreferences? _prefs;
   String _chaoxingUniqueId = 'cpios000001';
 
+  // 快递取件聚合与可选免费 AI（BYOK）
+  late ParcelPreferences parcelPreferences;
+  late ParcelRepository parcelRepository;
+  late ParcelApiConfigStore parcelApiConfigStore;
+  late final AiConfigStore aiConfigStore;
+  AiScheduleParserClient? _aiClient;
+  bool aiReady = false;
+  bool parcelApiReady = false;
+  final StreamController<ParcelOpenRequest> _parcelOpenRequests =
+      StreamController<ParcelOpenRequest>.broadcast();
+
+  /// 来自 `campuspocket://parcel/...` 深链的导航请求（App 运行中）。
+  Stream<ParcelOpenRequest> get parcelOpenRequests =>
+      _parcelOpenRequests.stream;
+
   // 运行期配置与自动登录
   RuntimeConfig get runtimeConfig => runtimeConfigStore.current;
   bool autoLoginEnabled = false;
   String autoLoginUsername = '';
+
+  /// 节日限定主题（圣诞 / 农历新年）用户开关，默认开启。
+  /// 关闭后首页与二级页面立即恢复常规主题与常规天气背景。
+  bool seasonalThemeEnabled = true;
 
   // 网络与会话状态
   CampusNetworkState netState = CampusNetworkState.unknown;
@@ -241,6 +272,16 @@ class CampusAppState extends ChangeNotifier {
 
   Future<void> init() async {
     _prefs = await SharedPreferences.getInstance();
+    parcelPreferences = ParcelPreferences(_prefs!);
+    parcelApiConfigStore = ParcelApiConfigStore(_prefs!);
+    parcelRepository = ParcelRepository(
+      preferences: parcelPreferences,
+      apiConfigProvider: parcelApiConfigStore.loadConfig,
+    );
+    await parcelRepository.load();
+    parcelApiReady = await parcelApiConfigStore.isReady();
+    aiConfigStore = AiConfigStore(_prefs!);
+    aiReady = await aiConfigStore.isReady();
     await runtimeConfigStore.load();
     final autoCreds = await credentialVault.load();
     autoLoginEnabled = autoCreds?.enabled == true;
@@ -353,6 +394,7 @@ class CampusAppState extends ChangeNotifier {
     }
     zhihuishuAutoNext = prefs.getBool(_kZhihuishuAutoNext) ?? true;
     zhihuishuAutoQuiz = prefs.getBool(_kZhihuishuAutoQuiz) ?? true;
+    seasonalThemeEnabled = prefs.getBool(_kSeasonalThemeEnabled) ?? true;
   }
 
   Future<void> refreshSessionFlags() async {
@@ -408,9 +450,47 @@ class CampusAppState extends ChangeNotifier {
     final creds = await credentialVault.load();
     if (creds == null || !creds.enabled) return false;
     try {
+      if (netState == CampusNetworkState.offCampus) {
+        // 校外优先走零信任门户 CAS，登录后立即预热教务代理会话，实现自愈。
+        try {
+          await casAutoLogin.loginPortal(creds.username, creds.password);
+          await casAutoLogin.primeJwProxySession();
+          await refreshSessionFlags();
+          return true;
+        } catch (_) {
+          // 门户自动登录失败（如二次验证）时仍尝试直连 CAS，保留手动登录回退。
+        }
+      }
       await casAutoLogin.login(creds.username, creds.password);
       await refreshSessionFlags();
       return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 在已持有零信任门户会话时，后台静默预热 / 自愈教务代理会话。
+  ///
+  /// 成功返回 true；校外同步前的 [_resolveJwBaseUrls] 与门户登录完成后都会调用。
+  Future<bool> primeJwProxyIfPossible() async {
+    if (netState != CampusNetworkState.offCampus) return hasProxySession;
+    if (hasProxySession) return true;
+    final portalCred =
+        await authRepository.getCredential(CampusEndpoints.systemCas);
+    final casRows =
+        await authRepository.loadCookiesForHost(CampusEndpoints.atrustCasHost);
+    final portalRows = await authRepository
+        .loadCookiesForHost(CampusEndpoints.atrustPortalHost);
+    if (portalCred == null && casRows.isEmpty && portalRows.isEmpty) {
+      return false;
+    }
+    try {
+      await casAutoLogin.primeJwProxySession();
+      hasProxySession = (await authRepository
+              .loadCookiesForHost(CampusEndpoints.jwProxyHost))
+          .isNotEmpty;
+      notifyListeners();
+      return hasProxySession;
     } catch (_) {
       return false;
     }
@@ -425,9 +505,14 @@ class CampusAppState extends ChangeNotifier {
     if (netState != CampusNetworkState.onCampus) {
       await refreshNetwork();
     }
-    final hasProxy = (await authRepository.loadCookiesForHost(
+    var hasProxy = (await authRepository.loadCookiesForHost(
       CampusEndpoints.jwProxyHost,
     )).isNotEmpty;
+    if (!hasProxy && netState == CampusNetworkState.offCampus) {
+      // 门户会话仍在但代理会话缺失 / 过期：同步前自动预热，避免直接失败。
+      final primed = await primeJwProxyIfPossible();
+      if (primed) hasProxy = true;
+    }
     if (netState == CampusNetworkState.onCampus) {
       return [
         const JwBaseUrl(CampusEndpoints.jwBaseUrl, isProxy: false),
@@ -1382,6 +1467,16 @@ class CampusAppState extends ChangeNotifier {
 
   // ---- 天气 & 图书馆 ----
 
+  /// 切换节日限定主题。写入 SharedPreferences 并通知监听者：
+  /// `MaterialApp` 的 ThemeData 与全局 `CampusBackdrop` 会立刻改变，无需重启。
+  Future<void> updateSeasonalThemeEnabled(bool value) async {
+    if (seasonalThemeEnabled == value) return;
+    seasonalThemeEnabled = value;
+    // 先通知界面立即换肤，再把开关落盘；SharedPreferences 写入失败时仍可在本次会话内生效。
+    notifyListeners();
+    await _prefs?.setBool(_kSeasonalThemeEnabled, value);
+  }
+
   Future<void> setWeatherLocationPref(String pref) async {
     weatherLocationPref = pref;
     await _prefs?.setString(_kWeatherPref, pref);
@@ -1450,6 +1545,214 @@ class CampusAppState extends ChangeNotifier {
       notifyListeners();
     }
   }
+
+  // ---- 快递取件聚合（iOS 快捷指令 / 剪贴板 / 手动） ----
+
+  /// 接管 `campuspocket://parcel/...` 深链：
+  /// - `import?source=ios_shortcut&text=...` 解码后送入库并打开快递主页；
+  /// - `codes` 打开双平台亮码页（可带 `provider`）；
+  /// - `home` 打开快递主页。
+  Future<void> handleParcelLink(String url) async {
+    final link = ParcelDeepLink.parse(url);
+    if (link == null) return;
+    switch (link.kind) {
+      case ParcelDeepLinkKind.import:
+        final text = link.text;
+        if (text != null && text.isNotEmpty) {
+          await parcelRepository.ingestText(
+            text,
+            ParcelRawSource.iosShortcut,
+          );
+        }
+        _emitParcelOpen(const ParcelOpenRequest(target: ParcelOpenTarget.home));
+        break;
+      case ParcelDeepLinkKind.codes:
+        _emitParcelOpen(
+          ParcelOpenRequest(
+            target: ParcelOpenTarget.codes,
+            provider: link.provider,
+          ),
+        );
+        break;
+      case ParcelDeepLinkKind.home:
+        _emitParcelOpen(const ParcelOpenRequest(target: ParcelOpenTarget.home));
+        break;
+    }
+    notifyListeners();
+  }
+
+  void _emitParcelOpen(ParcelOpenRequest request) {
+    if (!_parcelOpenRequests.isClosed) _parcelOpenRequests.add(request);
+  }
+
+  Future<List<ParcelRecord>> ingestParcelText(
+    String rawText,
+    ParcelRawSource source,
+  ) async {
+    final records = await parcelRepository.ingestText(rawText, source);
+    notifyListeners();
+    return records;
+  }
+
+  Future<ParcelRecord?> addParcelTracking(
+    String raw,
+  ) async {
+    final records = await parcelRepository.ingestText(
+      raw,
+      ParcelRawSource.manual,
+    );
+    if (records.isNotEmpty) {
+      notifyListeners();
+      return records.first;
+    }
+    final added = await parcelRepository.addManualTracking(
+      trackingNo: raw,
+      phoneTail4: parcelPreferences.phoneTails.length == 1
+          ? parcelPreferences.phoneTails.first
+          : null,
+    );
+    notifyListeners();
+    return added;
+  }
+
+  Future<int> refreshParcels({bool force = true}) async {
+    final count = await parcelRepository.refreshAll(force: force);
+    notifyListeners();
+    return count;
+  }
+
+  Future<ParcelRecord?> syncParcel(String id, {bool force = true}) async {
+    final updated =
+        await parcelRepository.syncParcel(id, force: force);
+    notifyListeners();
+    return updated;
+  }
+
+  /// 把内嵌网页（百度快递 / 快递 100）提取出的真实轨迹回填到指定运单。
+  Future<ParcelWebTrackResult?> applyParcelWebTracks(
+    String id,
+    String pageText,
+  ) async {
+    final result = await parcelRepository.applyWebTrackText(id, pageText);
+    notifyListeners();
+    return result;
+  }
+
+  /// 快递查单 API 配置变更后刷新「是否已配置」状态。
+  Future<void> refreshParcelApiReady() async {
+    parcelApiReady = await parcelApiConfigStore.isReady();
+    notifyListeners();
+  }
+
+  Future<bool> markParcelPickedUp(String id) async {
+    final ok = await parcelRepository.markPickedUp(id);
+    notifyListeners();
+    return ok;
+  }
+
+  Future<int> markStationParcelsPickedUp(String stationName) async {
+    final count =
+        await parcelRepository.markPickedUpByStation(stationName);
+    notifyListeners();
+    return count;
+  }
+
+  Future<ParcelRecord?> setParcelPickupCode(String id, String code) async {
+    final updated = await parcelRepository.setPickupCode(id, code);
+    notifyListeners();
+    return updated;
+  }
+
+  Future<ParcelRecord?> restoreParcel(String id) async {
+    final updated = await parcelRepository.restoreFromPickedUp(id);
+    notifyListeners();
+    return updated;
+  }
+
+  Future<void> clearPickedUpParcels() async {
+    await parcelRepository.clearPickedUp();
+    notifyListeners();
+  }
+
+  Future<void> deleteParcel(String id) async {
+    await parcelRepository.delete(id);
+    notifyListeners();
+  }
+
+  Future<void> clearAllParcels() async {
+    await parcelRepository.clearAll();
+    notifyListeners();
+  }
+
+  Future<List<String>> addParcelPhoneTail(String raw) async {
+    final result = await parcelPreferences.addPhoneTail(raw);
+    notifyListeners();
+    return result;
+  }
+
+  Future<List<String>> removeParcelPhoneTail(String raw) async {
+    final result = await parcelPreferences.removePhoneTail(raw);
+    notifyListeners();
+    return result;
+  }
+
+  Future<Map<String, String>> setParcelStationAlias(
+    String alias,
+    String canonical,
+  ) async {
+    final result =
+        await parcelPreferences.setStationAlias(alias, canonical);
+    notifyListeners();
+    return result;
+  }
+
+  Future<Map<String, String>> removeParcelStationAlias(String alias) async {
+    final result = await parcelPreferences.removeStationAlias(alias);
+    notifyListeners();
+    return result;
+  }
+
+  Future<void> setParcelPddOpenMode(PddOpenMode mode) async {
+    await parcelPreferences.setPddOpenMode(mode);
+    notifyListeners();
+  }
+
+  /// 淘宝 / 菜鸟亮码页是否切到「网页版（实验性）」；默认 false = 官方 App 极速直达。
+  Future<void> setParcelTaobaoWebMode(bool enabled) async {
+    await parcelPreferences.setTaobaoWebMode(enabled);
+    notifyListeners();
+  }
+
+  /// 首次切换到 Scheme 模式时提示「已启用一键直达」；返回 true 表示本次应提示。
+  Future<bool> consumePddSchemeHint() async {
+    if (parcelPreferences.pddSchemeHintShown) return false;
+    await parcelPreferences.setPddSchemeHintShown(true);
+    return true;
+  }
+
+  // ---- 可选免费 AI（BYOK）识别增强 ----
+
+  AiScheduleParserClient get aiClient =>
+      _aiClient ??= AiScheduleParserClient(configSource: aiConfigStore.callConfig);
+
+  Future<void> refreshAiReady() async {
+    aiReady = await aiConfigStore.isReady();
+    notifyListeners();
+  }
+
+  /// 用文本模型增强识别课程表 / 调课 / 考试通知；未配置时由调用方回退本地规则。
+  Future<List<ParsedScheduleDraft>> parseScheduleTextWithAi(String rawText) async {
+    final start = SemesterConfig.startDate;
+    final startIso =
+        '${start.year.toString().padLeft(4, '0')}-${start.month.toString().padLeft(2, '0')}-${start.day.toString().padLeft(2, '0')}';
+    return aiClient.parseText(
+      rawText: rawText,
+      currentSemesterStartDate: startIso,
+      currentWeek: currentWeek,
+    );
+  }
+
+  Future<String> testAiConnection() => aiClient.testConnection();
 
   Timer? _liveActivityTimer;
   String? _activeLiveActivityKey;
@@ -1646,6 +1949,21 @@ class CampusAppState extends ChangeNotifier {
   @override
   void dispose() {
     _liveActivityTimer?.cancel();
+    _parcelOpenRequests.close();
     super.dispose();
   }
+}
+
+/// 快递相关深链导航目标。
+enum ParcelOpenTarget { home, codes }
+
+/// 由 `campuspocket://parcel/...` 触发的页面打开请求。
+class ParcelOpenRequest {
+  final ParcelOpenTarget target;
+  final String? provider;
+
+  const ParcelOpenRequest({
+    required this.target,
+    this.provider,
+  });
 }

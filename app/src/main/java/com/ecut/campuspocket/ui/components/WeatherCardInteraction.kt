@@ -37,6 +37,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.ecut.campuspocket.R
+import com.ecut.campuspocket.data.calendar.SeasonalTheme
+import com.ecut.campuspocket.ui.theme.ChampagneGlow
+import com.ecut.campuspocket.ui.theme.ChristmasBerry
+import com.ecut.campuspocket.ui.theme.LunarGoldGlow
+import com.ecut.campuspocket.ui.theme.LunarVermilion
+import com.ecut.campuspocket.ui.theme.LocalSeasonalTheme
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
@@ -188,9 +194,11 @@ fun WeatherForegroundOverlay(modifier: Modifier = Modifier) {
     val atmosphere by WeatherAtmosphereState.state.collectAsStateWithLifecycle()
     val registry = LocalWeatherCardRegistry.current
     val dark = isGlassDark()
+    val seasonalTheme = LocalSeasonalTheme.current
+    val seasonalActive = seasonalTheme != SeasonalTheme.NONE
     val motionEnabled = remember(context) { isWeatherMotionEnabled(context) }
     val scene = atmosphere.scene
-    val animated = motionEnabled && scene != WeatherScene.DEFAULT
+    val animated = motionEnabled && (scene != WeatherScene.DEFAULT || seasonalActive)
 
     // 前景雾缕使用的真实薄云贴图：与背景层同样**只解码一次并 remember 缓存**，
     // 绘制阶段零解码、零分配。仅 CLOUDY / FOG 会真正用到，其他场景不受影响。
@@ -199,7 +207,7 @@ fun WeatherForegroundOverlay(modifier: Modifier = Modifier) {
     // 时间只在 Draw 阶段读取；帧循环写入普通 FloatState，不触发任何重组。
     val elapsedSecState = remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(lifecycleOwner, scene, motionEnabled) {
+    LaunchedEffect(lifecycleOwner, scene, motionEnabled, seasonalActive) {
         if (!animated) return@LaunchedEffect
         val isParticleScene = scene == WeatherScene.RAIN ||
             scene == WeatherScene.THUNDER ||
@@ -303,6 +311,19 @@ fun WeatherForegroundOverlay(modifier: Modifier = Modifier) {
                 )
 
                 WeatherScene.DEFAULT -> Unit
+            }
+
+            // 限时节日前景：只画克制的暖金 / 流金微光与极轻雪粒，不挂任何描边细线；
+            // 全部限制在顶部标题区与屏幕两侧，绝不压到卡片正文。
+            if (seasonalActive) {
+                drawSeasonalForeground(
+                    theme = seasonalTheme,
+                    dark = dark,
+                    t = t,
+                    seeds = seeds,
+                    tiltX = tiltX,
+                    tiltY = tiltY
+                )
             }
         }
     }
@@ -725,40 +746,145 @@ private fun DrawScope.drawSnowCardInteraction(
 
 /** 卡片顶部圆角弧线的薄积雪高光边：顶部一条亮边 + 左右两个圆角小弧。 */
 private fun DrawScope.drawSnowRim(card: Rect, dark: Boolean) {
-    val r = AppCardShapeRadius.toPx().coerceAtMost(card.height * 0.5f)
+    val r = effectiveCardCornerRadius(card, AppCardShapeRadius.toPx())
     if (r <= 0f || card.width <= r * 2f) return
     val alpha = if (dark) 0.20f else 0.46f
     val width = 1.6f * density
-    drawLine(
-        color = Color.White.copy(alpha = alpha),
-        start = Offset(card.left + r, card.top + width * 0.5f),
-        end = Offset(card.right - r, card.top + width * 0.5f),
-        strokeWidth = width,
-        cap = StrokeCap.Round
-    )
-    drawArc(
-        color = Color.White.copy(alpha = alpha * 0.82f),
-        startAngle = 180f,
-        sweepAngle = 90f,
-        useCenter = false,
-        topLeft = Offset(card.left + width * 0.5f, card.top + width * 0.5f),
-        size = Size(r * 2f, r * 2f),
-        style = Stroke(width = width)
-    )
-    drawArc(
-        color = Color.White.copy(alpha = alpha * 0.82f),
-        startAngle = 270f,
-        sweepAngle = 90f,
-        useCenter = false,
-        topLeft = Offset(card.right - r * 2f - width * 0.5f, card.top + width * 0.5f),
-        size = Size(r * 2f, r * 2f),
-        style = Stroke(width = width)
-    )
+    // 与晴/雨分支同源的圆角裁剪：积雪高光边严格限制在 26dp 圆角卡片轮廓内，
+    // 即使描边半宽在圆角切点处有浮点误差也绝不伸出卡片外缘。
+    val cardPath = Path().apply {
+        addRoundRect(RoundRect(rect = card, radiusX = r, radiusY = r))
+    }
+    clipPath(cardPath) {
+        drawLine(
+            color = Color.White.copy(alpha = alpha),
+            start = Offset(card.left + r, card.top + width * 0.5f),
+            end = Offset(card.right - r, card.top + width * 0.5f),
+            strokeWidth = width,
+            cap = StrokeCap.Round
+        )
+        val leftArc = cardCornerArcBounds(card, AppCardShapeRadius.toPx(), CardCorner.TOP_LEFT)
+        drawArc(
+            color = Color.White.copy(alpha = alpha * 0.82f),
+            startAngle = 180f,
+            sweepAngle = 90f,
+            useCenter = false,
+            topLeft = Offset(leftArc.left + width * 0.5f, leftArc.top + width * 0.5f),
+            size = Size(leftArc.width - width, leftArc.height - width),
+            style = Stroke(width = width)
+        )
+        val rightArc = cardCornerArcBounds(card, AppCardShapeRadius.toPx(), CardCorner.TOP_RIGHT)
+        drawArc(
+            color = Color.White.copy(alpha = alpha * 0.82f),
+            startAngle = 270f,
+            sweepAngle = 90f,
+            useCenter = false,
+            topLeft = Offset(rightArc.left + width * 0.5f, rightArc.top + width * 0.5f),
+            size = Size(rightArc.width - width, rightArc.height - width),
+            style = Stroke(width = width)
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
 // 晴
 // ---------------------------------------------------------------------------
+
+/** 卡片四个圆角（前景几何辅助纯函数与绘制层共用）。 */
+internal enum class CardCorner { TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT }
+
+/** 把卡片圆角半径收敛到不超过宽高一半、且非负，避免退化卡片上的负弧长。 */
+internal fun effectiveCardCornerRadius(card: Rect, radiusPx: Float): Float =
+    radiusPx.coerceAtLeast(0f)
+        .coerceAtMost(card.width / 2f)
+        .coerceAtMost(card.height / 2f)
+
+/**
+ * 某个圆角弧所在圆的**外接矩形**（`topLeft + size` 形式），供 `drawArc` 直接使用。
+ *
+ * [insetPx] 为沿半径方向向内收的距离（用于内圈高光弧）：圆心不变、半径减小，
+ * 因而对任意 `insetPx ∈ [0, r]`，返回矩形都严格落在卡片矩形内部。
+ * 这是「弧面微光绝不越出 26dp 圆角轮廓」的纯几何契约，可在 JVM 单测中覆盖。
+ */
+internal fun cardCornerArcBounds(
+    card: Rect,
+    radiusPx: Float,
+    corner: CardCorner,
+    insetPx: Float = 0f
+): Rect {
+    val r = effectiveCardCornerRadius(card, radiusPx)
+    if (r <= 0f || card.width <= 0f || card.height <= 0f) {
+        return Rect(card.left, card.top, card.left, card.top)
+    }
+    val inset = insetPx.coerceIn(0f, r)
+    val arcRadius = r - inset
+    val centerX = when (corner) {
+        CardCorner.TOP_LEFT, CardCorner.BOTTOM_LEFT -> card.left + r
+        CardCorner.TOP_RIGHT, CardCorner.BOTTOM_RIGHT -> card.right - r
+    }
+    val centerY = when (corner) {
+        CardCorner.TOP_LEFT, CardCorner.TOP_RIGHT -> card.top + r
+        CardCorner.BOTTOM_LEFT, CardCorner.BOTTOM_RIGHT -> card.bottom - r
+    }
+    return Rect(
+        centerX - arcRadius,
+        centerY - arcRadius,
+        centerX + arcRadius,
+        centerY + arcRadius
+    )
+}
+
+/**
+ * 点是否落在 26dp 圆角卡片轮廓内部（[slopPx] 为允许的浮点误差）。
+ *
+ * 用于单测验证：迎光弧微光 / 积雪高光边的采样点与描边范围都必须在圆角卡片内，
+ * 任何「悬空在圆角外侧」的顶边细线都会在这里被判定为越界。
+ */
+internal fun isPointInsideRoundedCard(
+    card: Rect,
+    radiusPx: Float,
+    x: Float,
+    y: Float,
+    slopPx: Float = 0f
+): Boolean {
+    if (card.width <= 0f || card.height <= 0f) return false
+    val slop = slopPx.coerceAtLeast(0f)
+    if (x < card.left - slop || x > card.right + slop) return false
+    if (y < card.top - slop || y > card.bottom + slop) return false
+    val r = effectiveCardCornerRadius(card, radiusPx)
+    if (r <= 0f) return true
+    // 横向落在顶/底直边段、或纵向落在左/右直边段：矩形内即圆角矩形内。
+    if (x in (card.left + r)..(card.right - r)) return true
+    if (y in (card.top + r)..(card.bottom - r)) return true
+    val centerX = if (x < card.left + r) card.left + r else card.right - r
+    val centerY = if (y < card.top + r) card.top + r else card.bottom - r
+    val dx = x - centerX
+    val dy = y - centerY
+    val limit = r + slop
+    return dx * dx + dy * dy <= limit * limit
+}
+
+/**
+ * 圆角弧上角度为 [angleDegrees]（Compose 口径：0° 指向右、顺时针增大）的采样点。
+ * 左上圆角为 180°..270°，右上为 270°..360°。
+ */
+internal fun cardCornerArcPoint(
+    card: Rect,
+    radiusPx: Float,
+    corner: CardCorner,
+    angleDegrees: Float,
+    insetPx: Float = 0f
+): Offset {
+    val bounds = cardCornerArcBounds(card, radiusPx, corner, insetPx)
+    val arcRadius = bounds.width / 2f
+    val cx = bounds.center.x
+    val cy = bounds.center.y
+    val radians = angleDegrees * (PI / 180.0)
+    return Offset(
+        cx + arcRadius * cos(radians).toFloat(),
+        cy + arcRadius * sin(radians).toFloat()
+    )
+}
 
 /** 圆角弧上 45° 位置的三角函数常数（迎光角取点用，避免每帧重复计算）。 */
 private const val COS45 = 0.70710678f
@@ -834,21 +960,120 @@ private fun DrawScope.drawClearCardInteraction(
                 size = Size(bandW, h * 0.95f)
             )
         }
-        for (card in cards) {
-            // 冷银月光在卡片左上迎光面
-            drawLine(
-                brush = Brush.horizontalGradient(
-                    colors = listOf(
-                        moonColor.copy(alpha = if (dark) 0.22f else 0.30f),
-                        Color.Transparent
-                    ),
-                    startX = card.left,
-                    endX = card.left + card.width * 0.55f
-                ),
-                start = Offset(card.left + 2f * density, card.top + 1.4f * density),
-                end = Offset(card.left + card.width * 0.55f, card.top + 1.4f * density),
-                strokeWidth = 1.2f * density,
-                cap = StrokeCap.Round
+        // 晴夜卡片：与白天 `drawSunLiquidGlassRefraction` 完全同源的**裁剪式**液态玻璃
+        // 折射光晕 + 迎光弧面微光（`clipPath(RoundRect(card, 26dp))`）。
+        // 绝不直接对卡片顶边执行裸 drawLine —— 旧版那条从 `card.left + 2dp` 起笔、
+        // 未裁剪的冷银横线在 26dp 圆角处会伸出卡片左上轮廓，晴天夜间呈悬空灰白细线。
+        if (cards.isNotEmpty()) {
+            drawMoonLiquidGlassRefraction(
+                w = w,
+                dark = dark,
+                t = t,
+                tiltX = tiltX,
+                tiltY = tiltY,
+                cards = cards
+            )
+        }
+    }
+}
+
+/**
+ * 晴夜 → 卡片的**冷银月光液态玻璃折射**（与白天阳光版本同源、同裁剪契约）。
+ *
+ * 与 [drawSunLiquidGlassRefraction] 的唯一差别是光心/色温：
+ * - 光心在左上角（月光斜照），色温冷银 `#CFE2FF`；
+ * - 每张可见卡片仍然先 `clipPath(addRoundRect(card, 26dp))`，再在裁剪区内绘制
+ *   径向折射光晕与**贴合 26dp 圆角弧面的迎光弧微光**；
+ * - 绘制内容只有裁剪区内的径向光场与弧面描边，**没有任何一条平直顶边横线**，
+ *   不存在伸出圆角卡片轮廓的灰白细线；
+ * - 复用同一份 Path（每帧一次分配，逐卡 reset），弧面微光用纯 Color + Stroke，
+ *   循环内零 Brush 分配。
+ * - 上方横跨的柔光带是缓慢流动的整屏月光（不属于卡片顶边装饰线），保持原有观感。
+ */
+private fun DrawScope.drawMoonLiquidGlassRefraction(
+    w: Float,
+    dark: Boolean,
+    t: Float,
+    tiltX: Float,
+    tiltY: Float,
+    cards: List<Rect>
+) {
+    // 光心：左上角冷月（随陀螺仪倾角轻微流动）。
+    val lightX = w * 0.16f + tiltX * w * 0.03f
+    val lightY = size.height * 0.08f + tiltY * size.height * 0.02f
+    val moon = Color(0xFFCFE2FF)
+    val moonWarm = Color(0xFFE7F1FF)
+    // 唯一一份径向光场：以月光为圆心，半径覆盖全屏；卡片只取自己所在位置的亮度。
+    val glowBrush = Brush.radialGradient(
+        colors = listOf(
+            moon.copy(alpha = if (dark) 0.26f else 0.30f),
+            moon.copy(alpha = if (dark) 0.10f else 0.14f),
+            Color.Transparent
+        ),
+        center = Offset(lightX, lightY),
+        radius = w * 1.45f
+    )
+
+    val baseRadius = AppCardShapeRadius.toPx()
+    val breathe = 0.86f + 0.14f * sin(t * 0.36f)
+    val cardPath = Path()
+    val haloAlphaScale = if (dark) 1f else 0.86f
+
+    for (card in cards) {
+        val r = effectiveCardCornerRadius(card, baseRadius)
+        if (r <= 0f) continue
+        // 迎光角：左上圆角弧上的 45° 点（月光正对的那一小段弧）。
+        val cornerX = card.left + r * (1f - COS45)
+        val cornerY = card.top + r * (1f - COS45)
+        val dx = cornerX - lightX
+        val dy = cornerY - lightY
+        val dist = sqrt(dx * dx + dy * dy).coerceAtLeast(1f)
+        val attenuation = (1f - dist / (w * 1.55f)).coerceIn(0f, 1f)
+        if (attenuation <= 0.02f) continue
+        val falloff = attenuation * attenuation * breathe
+        val dirX = dx / dist
+        val dirY = dy / dist
+
+        cardPath.reset()
+        cardPath.addRoundRect(RoundRect(rect = card, radiusX = r, radiusY = r))
+        // 严格裁剪在 26dp 圆角卡片内部：光晕不出卡、不画任何平直横线。
+        clipPath(cardPath) {
+            // ① 冷银月光折射光晕：整块卡片按其在光场中的位置取亮度。
+            drawRect(brush = glowBrush, alpha = haloAlphaScale * falloff)
+            // ② 左上迎光弧面微光：贴合 26dp 圆角弧（约 180°..270°）的柔和弧光，
+            //    起始角随方位向量 / 倾角沿弧面流动，始终落在圆角轮廓内。
+            val cornerArc = cardCornerArcBounds(
+                card = card,
+                radiusPx = baseRadius,
+                corner = CardCorner.TOP_LEFT
+            )
+            val startAngle = 198f + dirX * 12f - tiltY * 4f
+            val sweepAngle = 30f + 10f * (1f - dirY.coerceIn(-1f, 1f)) * 0.5f
+            drawArc(
+                color = moonWarm.copy(alpha = 0.30f * falloff),
+                startAngle = startAngle,
+                sweepAngle = sweepAngle,
+                useCenter = false,
+                topLeft = cornerArc.topLeft,
+                size = cornerArc.size,
+                style = Stroke(width = 1.4f * density)
+            )
+            // ③ 弧内侧一圈更淡的冷白散光（沿半径内收 2.4dp），贴着弧面、不出卡。
+            val innerInset = 2.4f * density
+            val innerArc = cardCornerArcBounds(
+                card = card,
+                radiusPx = baseRadius,
+                corner = CardCorner.TOP_LEFT,
+                insetPx = innerInset
+            )
+            drawArc(
+                color = Color.White.copy(alpha = 0.16f * falloff),
+                startAngle = startAngle + 2f,
+                sweepAngle = sweepAngle + 8f,
+                useCenter = false,
+                topLeft = innerArc.topLeft,
+                size = innerArc.size,
+                style = Stroke(width = 2f * density)
             )
         }
     }
@@ -1093,4 +1318,110 @@ private fun DrawScope.drawMistCardInteraction(
             center = Offset(cx, cy)
         )
     }
+}
+
+/**
+ * 限时节日前景：冬日暖金微光 / 轻柔小雪（圣诞）与流金柔光 / 细金尘（农历新年）。
+ *
+ * 只覆盖顶部标题带与两侧边缘，透明度上限很低；全部是柔光圆斑与微小圆点，
+ * **不画任何线段或描边**，因此不会出现超出 26dp 卡片圆角的细线，也不遮挡正文。
+ */
+private fun DrawScope.drawSeasonalForeground(
+    theme: SeasonalTheme,
+    dark: Boolean,
+    t: Float,
+    seeds: List<ForegroundSeed>,
+    tiltX: Float,
+    tiltY: Float
+) {
+    val w = size.width
+    val h = size.height
+    if (w <= 0f || h <= 0f) return
+    val band = h * 0.32f
+
+    if (theme == SeasonalTheme.CHRISTMAS) {
+        // 顶部左右的香槟金微光，像远处窗灯透进雪夜。
+        val glowAlpha = if (dark) 0.10f else 0.07f
+        drawSeasonalGlow(
+            color = ChampagneGlow,
+            cx = w * (0.18f + tiltX * 0.02f),
+            cy = h * 0.06f + tiltY * h * 0.01f,
+            radius = w * 0.62f,
+            alpha = glowAlpha
+        )
+        drawSeasonalGlow(
+            color = ChristmasBerry,
+            cx = w * 0.92f,
+            cy = h * 0.16f,
+            radius = w * 0.48f,
+            alpha = glowAlpha * 0.7f
+        )
+        // 极轻的小雪：只在顶部 32% 的标题带内缓缓落下。
+        val count = minOf(20, seeds.size)
+        val snow = if (dark) Color(0xFFF6EFE2) else Color.White
+        for (i in 0 until count) {
+            val s = seeds[i]
+            val depth = s.depth
+            val yProgress = (s.y + t * s.speed * 0.035f) % 1f
+            val y = yProgress * band - band * 0.08f
+            val sway = sin(t * 0.55f + s.phase) * w * 0.018f
+            val x = (s.x + tiltX * 0.012f * depth) * w + sway
+            drawCircle(
+                color = snow.copy(alpha = (if (dark) 0.18f else 0.24f) * (0.35f + 0.65f * depth)),
+                radius = (0.7f + 1.3f * depth) * density,
+                center = Offset(x, y)
+            )
+        }
+        return
+    }
+
+    // 农历新年：绯红与流金的柔光斑，疏淡金尘。
+    val glowAlpha = if (dark) 0.10f else 0.07f
+    drawSeasonalGlow(
+        color = LunarVermilion,
+        cx = w * 0.16f,
+        cy = h * 0.05f + tiltY * h * 0.008f,
+        radius = w * 0.62f,
+        alpha = glowAlpha
+    )
+    drawSeasonalGlow(
+        color = LunarGoldGlow,
+        cx = w * 0.88f,
+        cy = h * 0.18f,
+        radius = w * 0.52f,
+        alpha = glowAlpha * 1.15f
+    )
+    val count = minOf(16, seeds.size)
+    val gold = if (dark) LunarGoldGlow else Color(0xFFC99A4E)
+    for (i in 0 until count) {
+        val s = seeds[i]
+        val depth = s.depth
+        val yProgress = (s.y - t * s.speed * 0.025f) % 1f
+        val y = ((yProgress + 1f) % 1f) * band - band * 0.06f
+        val sway = sin(t * 0.42f + s.phase) * w * 0.015f
+        val x = (s.x + tiltX * 0.010f * depth) * w + sway
+        drawCircle(
+            color = gold.copy(alpha = (if (dark) 0.22f else 0.26f) * (0.35f + 0.65f * depth)),
+            radius = (0.6f + 0.9f * depth) * density,
+            center = Offset(x, y)
+        )
+    }
+}
+
+private fun DrawScope.drawSeasonalGlow(
+    color: Color,
+    cx: Float,
+    cy: Float,
+    radius: Float,
+    alpha: Float
+) {
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(color.copy(alpha = alpha), Color.Transparent),
+            center = Offset(cx, cy),
+            radius = radius
+        ),
+        radius = radius,
+        center = Offset(cx, cy)
+    )
 }
